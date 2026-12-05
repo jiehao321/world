@@ -293,8 +293,10 @@ export class WorldEngine {
       crimes: new Map(),
       caravans: new Map(),
       marketOrders: new Map(),
+      openMarketOrderIds: new Set(),
       orderEscrow: new Map(),
       marketTrades: [],
+      marketDayAggregates: new Map(),
       marketClaims: new Map(),
       contracts: new Map(),
       contractEscrow: new Map(),
@@ -395,6 +397,9 @@ export class WorldEngine {
     }
     for (const order of loaded.marketOrders) {
       this.state.marketOrders.set(order.id, order);
+      if (order.status === 'open') {
+        this.state.openMarketOrderIds.add(order.id);
+      }
     }
     this.state.marketTrades.push(...loaded.marketTrades);
     rebuildPublicMarketTicksFromTrades(this.state);
@@ -893,6 +898,7 @@ export class WorldEngine {
     const prevMarketOrders = new Map(
       Array.from(this.state.marketOrders.entries()).map(([k, v]) => [k, { ...v }]),
     );
+    const prevOpenMarketOrderIds = new Set(this.state.openMarketOrderIds);
     const prevOrderEscrow = new Map(
       Array.from(this.state.orderEscrow.entries()).map(([k, v]) => [k, v.map(cloneSlot)]),
     );
@@ -925,12 +931,20 @@ export class WorldEngine {
       executeLeaveTribe(ctx, agent);
     }
 
-    // Unlock personal non-lien locked structures left behind by the deleted citizen
+    // Unlock personal non-lien locked structures left behind by the deleted citizen & clear orphaned shopListings
     for (const s of this.state.structures.values()) {
       if (s.ownerId === agent.id && s.tribeId === null && s.lienContractId === null) {
+        let changed = false;
         if (s.locked || (s.blueprint === 'gate' && !s.gateOpen)) {
           s.locked = false;
           if (s.blueprint === 'gate') s.gateOpen = true;
+          changed = true;
+        }
+        if (s.blueprint === 'shop_stall' && s.shopListings && s.shopListings.length > 0) {
+          s.shopListings.length = 0;
+          changed = true;
+        }
+        if (changed) {
           this.state.dirty.markUpsert('structures', s.id);
         }
       }
@@ -1020,6 +1034,8 @@ export class WorldEngine {
         for (const [k, v] of prevInvites.entries()) this.state.tribeInvites.set(k, v);
         this.state.marketOrders.clear();
         for (const [k, v] of prevMarketOrders.entries()) this.state.marketOrders.set(k, v);
+        this.state.openMarketOrderIds.clear();
+        for (const id of prevOpenMarketOrderIds) this.state.openMarketOrderIds.add(id);
         this.state.orderEscrow.clear();
         for (const [k, v] of prevOrderEscrow.entries()) this.state.orderEscrow.set(k, v);
         this.state.marketClaims.clear();

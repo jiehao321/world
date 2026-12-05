@@ -6,6 +6,7 @@ import {
   INTERACT_RADIUS,
   ITEM_META,
   MAX_CARRY_WEIGHT,
+  PRICE_BOARD_LINK_RADIUS,
   distance2D,
   type ActionResult,
   type CurrencyCoinId,
@@ -40,11 +41,93 @@ import {
 
 const MAX_OPEN_ORDERS_PER_AGENT_PER_MARKET = 20;
 const DEFAULT_ORDER_TTL_DAYS = 7;
-const MAX_PUBLIC_MARKET_TICKS = 500;
+const MAX_MATURE_PUBLIC_TICKS = 500;
+const MAX_PENDING_PUBLIC_TICKS = 500;
+const MAX_IN_MEMORY_MARKET_TRADES = 1000;
+const MAX_IN_MEMORY_MARKET_ORDERS = 2000;
 const MAX_MARKET_ESCROW_VALUE = 100_000_000;
 
 export function marketClaimKey(marketStructureId: string, agentId: string): string {
   return `${marketStructureId}:${agentId}`;
+}
+
+function marketDayKey(
+  marketStructureId: string,
+  item: ItemId,
+  currency: CurrencyCoinId,
+  day: number,
+): string {
+  return `${marketStructureId}|${item}|${currency}|${day}`;
+}
+
+/**
+ * Deterministically finds the nearest intact `market_hall` within `PRICE_BOARD_LINK_RADIUS (16)`
+ * using distance + lexicographical `id` tie-breaking.
+ */
+export function findNearestMarketHall(
+  state: WorldRuntimeState,
+  x: number,
+  z: number,
+  excludeMarketId?: string,
+): StructureEntity | null {
+  let best: StructureEntity | null = null;
+  let bestDist = Infinity;
+  for (const s of state.structures.values()) {
+    if (s.blueprint !== 'market_hall' || s.hp <= 0 || s.id === excludeMarketId) continue;
+    const d = distance2D(x, z, s.x, s.z);
+    if (d > PRICE_BOARD_LINK_RADIUS) continue;
+    if (
+      d < bestDist - 1e-6 ||
+      (Math.abs(d - bestDist) <= 1e-6 && best !== null && s.id < best.id)
+    ) {
+      bestDist = d;
+      best = s;
+    }
+  }
+  return best;
+}
+
+/**
+ * Returns true if `marketStructureId` currently holds any open order OR unclaimed `marketClaims`
+ * belonging to a citizen OTHER than `actorId` (blocks zero-crime rug-pull `demolish`!).
+ */
+export function hasForeignMarketCustody(
+  state: WorldRuntimeState,
+  marketStructureId: string,
+  actorId: string,
+): boolean {
+  for (const orderId of state.openMarketOrderIds) {
+    const order = state.marketOrders.get(orderId);
+    if (
+      order &&
+      order.marketStructureId === marketStructureId &&
+      order.status === 'open' &&
+      order.agentId !== actorId
+    ) {
+      return true;
+    }
+  }
+  const prefix = `${marketStructureId}:`;
+  for (const [key, slots] of state.marketClaims.entries()) {
+    if (!key.startsWith(prefix)) continue;
+    const claimantId = key.slice(prefix.length);
+    if (claimantId !== actorId && slots.some((s) => s.qty > 0)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Prunes already-flushed terminal orders from RAM once map exceeds `MAX_IN_MEMORY_MARKET_ORDERS`. */
+function pruneTerminalMarketOrders(state: WorldRuntimeState): void {
+  if (state.marketOrders.size <= MAX_IN_MEMORY_MARKET_ORDERS) return;
+  const dirtyUpserts = state.dirty.buckets.marketOrders.upsert;
+  for (const [id, order] of state.marketOrders.entries()) {
+    if (state.marketOrders.size <= MAX_IN_MEMORY_MARKET_ORDERS) break;
+    if (order.status !== 'open' && !state.openMarketOrderIds.has(id) && !dirtyUpserts.has(id)) {
+      state.marketOrders.delete(id);
+    }
+  }
 }
 
 function addSlotsToMarketClaims(
@@ -104,31 +187,97 @@ function sliceExactSlotsFromEscrow(escrow: InventorySlot[], qty: number): Invent
   return taken;
 }
 
+/**
+ * DoS-resistant compaction of `state.publicMarketTicks`:
+ * - Mature entries (`tick <= cutoffTick`) are deduplicated to latest snapshot per `(market, item, currency, day)`
+ *   and protected in their own quota (`MAX_MATURE_PUBLIC_TICKS`) so pending micro-trade spam inside the 240s delay
+ *   window can NEVER evict already-public mature market history!
+ * - Pending entries (`tick > cutoffTick`) are bounded separately (`MAX_PENDING_PUBLIC_TICKS`), dropping only redundant
+ *   intermediate snapshots from the most-flooded key first so distinct unspammed pairs remain preserved.
+ */
+function compactPublicMarketTicks(state: WorldRuntimeState): void {
+  const delayTicks = Math.round(state.config.marketPublicDelaySec / state.dt);
+  const cutoffTick = state.tick - delayTicks;
+
+  const matureByKey = new Map<string, PublicMarketTick>();
+  const pending: PublicMarketTick[] = [];
+
+  for (const entry of state.publicMarketTicks) {
+    if (entry.tick <= cutoffTick) {
+      const k = marketDayKey(entry.marketStructureId, entry.item, entry.currency, entry.day);
+      const prev = matureByKey.get(k);
+      if (!prev || entry.tick >= prev.tick) {
+        matureByKey.set(k, entry);
+      }
+    } else {
+      pending.push(entry);
+    }
+  }
+
+  let matureList = Array.from(matureByKey.values()).sort((a, b) => a.tick - b.tick);
+  if (matureList.length > MAX_MATURE_PUBLIC_TICKS) {
+    matureList = matureList.slice(matureList.length - MAX_MATURE_PUBLIC_TICKS);
+  }
+
+  // Bound pending buffer separately without touching mature entries
+  if (pending.length > MAX_PENDING_PUBLIC_TICKS) {
+    const counts = new Map<string, number>();
+    for (const p of pending) {
+      const k = marketDayKey(p.marketStructureId, p.item, p.currency, p.day);
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    while (pending.length > MAX_PENDING_PUBLIC_TICKS) {
+      // Find the most-flooded key (preferring keys with > 1 pending snapshots)
+      let topKey = '';
+      let topCount = 0;
+      for (const [k, cnt] of counts.entries()) {
+        if (cnt > topCount) {
+          topCount = cnt;
+          topKey = k;
+        }
+      }
+      if (topCount > 1) {
+        const dropIdx = pending.findIndex(
+          (p) => marketDayKey(p.marketStructureId, p.item, p.currency, p.day) === topKey,
+        );
+        if (dropIdx >= 0) {
+          pending.splice(dropIdx, 1);
+          counts.set(topKey, topCount - 1);
+          continue;
+        }
+      }
+      // Only reached if > MAX_PENDING_PUBLIC_TICKS distinct keys exist within 240s
+      const removed = pending.shift();
+      if (removed) {
+        const rk = marketDayKey(
+          removed.marketStructureId,
+          removed.item,
+          removed.currency,
+          removed.day,
+        );
+        counts.set(rk, Math.max(0, (counts.get(rk) ?? 1) - 1));
+      }
+    }
+  }
+
+  state.publicMarketTicks.length = 0;
+  state.publicMarketTicks.push(...matureList, ...pending);
+}
+
 function appendPublicMarketTick(
   state: WorldRuntimeState,
   market: StructureEntity,
   trade: MarketTradeRecord,
 ): void {
-  // Compute running same-day aggregate for (market, item, currency) up to this trade
-  let totalValue = 0;
-  let totalVolume = 0;
-  let tradeCount = 0;
+  // O(1) running same-day aggregate per (market, item, currency, day)
+  const key = marketDayKey(trade.marketStructureId, trade.item, trade.currency, trade.day);
+  const agg = state.marketDayAggregates.get(key) ?? { value: 0, volume: 0, count: 0 };
+  agg.value += trade.qty * trade.unitPrice;
+  agg.volume += trade.qty;
+  agg.count += 1;
+  state.marketDayAggregates.set(key, agg);
 
-  for (const t of state.marketTrades) {
-    if (
-      t.marketStructureId === trade.marketStructureId &&
-      t.item === trade.item &&
-      t.currency === trade.currency &&
-      t.day === trade.day
-    ) {
-      totalValue += t.qty * t.unitPrice;
-      totalVolume += t.qty;
-      tradeCount += 1;
-    }
-  }
-
-  const avgPrice =
-    totalVolume > 0 ? Number((totalValue / totalVolume).toFixed(2)) : trade.unitPrice;
+  const avgPrice = agg.volume > 0 ? Number((agg.value / agg.volume).toFixed(2)) : trade.unitPrice;
   const tickEntry: PublicMarketTick = {
     marketStructureId: market.id,
     marketName: `${market.ownerName}的城市交易所`,
@@ -136,34 +285,50 @@ function appendPublicMarketTick(
     currency: trade.currency,
     avgPrice,
     lastPrice: trade.unitPrice,
-    volume: totalVolume,
-    tradeCount,
+    volume: agg.volume,
+    tradeCount: agg.count,
     day: trade.day,
     tick: trade.tick,
   };
 
+  // Coalesce multiple fills on the exact same (market, item, currency, day, tick) in-place
+  for (let i = state.publicMarketTicks.length - 1; i >= 0; i -= 1) {
+    const existing = state.publicMarketTicks[i];
+    if (!existing || existing.tick < trade.tick) break;
+    if (
+      existing.tick === trade.tick &&
+      existing.marketStructureId === trade.marketStructureId &&
+      existing.item === trade.item &&
+      existing.currency === trade.currency &&
+      existing.day === trade.day
+    ) {
+      state.publicMarketTicks[i] = tickEntry;
+      return;
+    }
+  }
+
   state.publicMarketTicks.push(tickEntry);
-  if (state.publicMarketTicks.length > MAX_PUBLIC_MARKET_TICKS) {
-    state.publicMarketTicks.splice(0, state.publicMarketTicks.length - MAX_PUBLIC_MARKET_TICKS);
+  if (state.publicMarketTicks.length > MAX_MATURE_PUBLIC_TICKS + MAX_PENDING_PUBLIC_TICKS) {
+    compactPublicMarketTicks(state);
   }
 }
 
-/** Rebuilds delayed public market tick history from persisted `marketTrades` after server restart. */
+/** Rebuilds delayed public market tick history & O(1) day aggregates from persisted `marketTrades`. */
 export function rebuildPublicMarketTicksFromTrades(state: WorldRuntimeState): void {
   state.publicMarketTicks.length = 0;
-  const running = new Map<string, { value: number; volume: number; count: number }>();
+  state.marketDayAggregates.clear();
 
   for (const trade of state.marketTrades) {
     const market = state.structures.get(trade.marketStructureId);
     const marketName = market ? `${market.ownerName}的城市交易所` : '城市交易所';
-    const key = `${trade.marketStructureId}|${trade.item}|${trade.currency}|${trade.day}`;
-    const agg = running.get(key) ?? { value: 0, volume: 0, count: 0 };
+    const key = marketDayKey(trade.marketStructureId, trade.item, trade.currency, trade.day);
+    const agg = state.marketDayAggregates.get(key) ?? { value: 0, volume: 0, count: 0 };
     agg.value += trade.qty * trade.unitPrice;
     agg.volume += trade.qty;
     agg.count += 1;
-    running.set(key, agg);
+    state.marketDayAggregates.set(key, agg);
 
-    state.publicMarketTicks.push({
+    const tickEntry: PublicMarketTick = {
       marketStructureId: trade.marketStructureId,
       marketName,
       item: trade.item,
@@ -174,12 +339,25 @@ export function rebuildPublicMarketTicksFromTrades(state: WorldRuntimeState): vo
       tradeCount: agg.count,
       day: trade.day,
       tick: trade.tick,
-    });
+    };
+
+    const lastIdx = state.publicMarketTicks.length - 1;
+    const prev = lastIdx >= 0 ? state.publicMarketTicks[lastIdx] : undefined;
+    if (
+      prev &&
+      prev.tick === trade.tick &&
+      prev.marketStructureId === trade.marketStructureId &&
+      prev.item === trade.item &&
+      prev.currency === trade.currency &&
+      prev.day === trade.day
+    ) {
+      state.publicMarketTicks[lastIdx] = tickEntry;
+    } else {
+      state.publicMarketTicks.push(tickEntry);
+    }
   }
 
-  if (state.publicMarketTicks.length > MAX_PUBLIC_MARKET_TICKS) {
-    state.publicMarketTicks.splice(0, state.publicMarketTicks.length - MAX_PUBLIC_MARKET_TICKS);
-  }
+  compactPublicMarketTicks(state);
 }
 
 /**
@@ -249,10 +427,12 @@ export function executeMarketOrder(
     };
   }
 
-  // Enforce per-agent open order limit at this market hall
+  // Enforce per-agent open order limit at this market hall (O(open orders))
   let ownOpenCount = 0;
-  for (const existing of state.marketOrders.values()) {
+  for (const orderId of state.openMarketOrderIds) {
+    const existing = state.marketOrders.get(orderId);
     if (
+      existing &&
       existing.marketStructureId === market.id &&
       existing.agentId === agent.id &&
       existing.status === 'open'
@@ -273,8 +453,10 @@ export function executeMarketOrder(
   const oppositeSide: MarketOrderSide = side === 'buy' ? 'sell' : 'buy';
   const restingOpposite: MarketOrder[] = [];
 
-  for (const existing of state.marketOrders.values()) {
+  for (const orderId of state.openMarketOrderIds) {
+    const existing = state.marketOrders.get(orderId);
     if (
+      !existing ||
       existing.marketStructureId !== market.id ||
       existing.status !== 'open' ||
       existing.remainingQty <= 0 ||
@@ -366,6 +548,7 @@ export function executeMarketOrder(
 
   const incomingEscrow: InventorySlot[] = taken.taken.map(cloneSlot);
   state.marketOrders.set(incoming.id, incoming);
+  state.openMarketOrderIds.add(incoming.id);
   state.orderEscrow.set(incoming.id, incomingEscrow);
 
   // Price-time priority sort for resting opposite orders
@@ -446,6 +629,7 @@ export function executeMarketOrder(
       maker.status = 'filled';
       maker.remainingQty = 0;
       maker.escrowedQty = 0;
+      state.openMarketOrderIds.delete(maker.id);
       state.orderEscrow.delete(maker.id);
     }
     state.dirty.markUpsert('marketOrders', maker.id);
@@ -467,6 +651,9 @@ export function executeMarketOrder(
     };
 
     state.marketTrades.push(tradeRecord);
+    if (state.marketTrades.length > MAX_IN_MEMORY_MARKET_TRADES) {
+      state.marketTrades.splice(0, state.marketTrades.length - MAX_IN_MEMORY_MARKET_TRADES);
+    }
     state.dirty.addMarketTrade(tradeRecord);
     appendPublicMarketTick(state, market, tradeRecord);
 
@@ -503,12 +690,14 @@ export function executeMarketOrder(
     incoming.status = 'filled';
     incoming.remainingQty = 0;
     incoming.escrowedQty = 0;
+    state.openMarketOrderIds.delete(incoming.id);
     state.orderEscrow.delete(incoming.id);
   }
 
   state.dirty.markUpsert('marketOrders', incoming.id);
   state.dirty.markUpsert('agents', agent.id);
   state.dirty.markMeta();
+  pruneTerminalMarketOrders(state);
 
   const summaryMsg =
     filledTotalQty === 0
@@ -587,6 +776,7 @@ export function executeMarketCancelOrder(
   order.status = 'cancelled';
   order.remainingQty = 0;
   order.escrowedQty = 0;
+  state.openMarketOrderIds.delete(order.id);
   state.orderEscrow.delete(order.id);
   state.dirty.markUpsert('marketOrders', order.id);
 
@@ -602,6 +792,11 @@ export function executeMarketCancelOrder(
 
   if (overflow.length > 0) {
     addSlotsToMarketClaims(state, market.id, agent.id, overflow);
+  }
+
+  syncEquippedPointers(agent);
+  if (agent.standingOrders.autoEquipBestGear) {
+    autoEquipBestGear(agent);
   }
 
   state.dirty.markUpsert('agents', agent.id);
@@ -723,14 +918,19 @@ export function executeMarketClaim(
 /** Expires timed-out open market orders cleanly into each owner's `marketClaims` bucket. */
 export function stepMarketOrdersExpiration(ctx: WorldExtensionContext): void {
   const { state } = ctx;
-  for (const order of state.marketOrders.values()) {
-    if (order.status !== 'open') continue;
+  for (const orderId of Array.from(state.openMarketOrderIds)) {
+    const order = state.marketOrders.get(orderId);
+    if (!order || order.status !== 'open') {
+      state.openMarketOrderIds.delete(orderId);
+      continue;
+    }
     if (state.tick < order.expiresAtTick) continue;
 
     const escrowSlots = getOrSynthesizeOrderEscrow(state, order);
     order.status = 'expired';
     order.remainingQty = 0;
     order.escrowedQty = 0;
+    state.openMarketOrderIds.delete(order.id);
     state.orderEscrow.delete(order.id);
 
     if (escrowSlots.length > 0) {
@@ -761,8 +961,10 @@ export function buildLocalMarketQuotes(
   const bidsByPair = new Map<string, Map<number, MarketPriceLevel>>();
   const asksByPair = new Map<string, Map<number, MarketPriceLevel>>();
 
-  for (const order of state.marketOrders.values()) {
+  for (const orderId of state.openMarketOrderIds) {
+    const order = state.marketOrders.get(orderId);
     if (
+      !order ||
       order.marketStructureId !== market.id ||
       order.status !== 'open' ||
       order.remainingQty <= 0
@@ -849,18 +1051,20 @@ export function onMarketHallDestroyed(
 
   const { state } = ctx;
 
-  // Unlink any price_boards referencing this destroyed market_hall
+  // Re-link any price_boards pointing to this market_hall to nearest remaining market_hall within 16 tiles (or null)
   for (const s of state.structures.values()) {
     if (s.blueprint === 'price_board' && s.linkedMarketId === structure.id) {
-      s.linkedMarketId = null;
+      const fallbackMarket = findNearestMarketHall(state, s.x, s.z, structure.id);
+      s.linkedMarketId = fallbackMarket ? fallbackMarket.id : null;
       state.dirty.markUpsert('structures', s.id);
     }
   }
 
   const pooledSlots: InventorySlot[] = [];
 
-  for (const order of state.marketOrders.values()) {
-    if (order.marketStructureId !== structure.id || order.status !== 'open') continue;
+  for (const orderId of Array.from(state.openMarketOrderIds)) {
+    const order = state.marketOrders.get(orderId);
+    if (!order || order.marketStructureId !== structure.id || order.status !== 'open') continue;
     const escrowSlots = getOrSynthesizeOrderEscrow(state, order);
     for (const slot of escrowSlots) {
       if (slot.qty > 0) pooledSlots.push(cloneSlot(slot));
@@ -868,6 +1072,7 @@ export function onMarketHallDestroyed(
     order.status = 'cancelled';
     order.remainingQty = 0;
     order.escrowedQty = 0;
+    state.openMarketOrderIds.delete(order.id);
     state.orderEscrow.delete(order.id);
     state.dirty.markUpsert('marketOrders', order.id);
   }
@@ -930,26 +1135,35 @@ export function onMarketHallDestroyed(
 }
 
 /**
- * Cancels all open market orders & returns unclaimed marketClaims back into `agent.inventory`
- * when `deleteAgent` retires a citizen (ensuring zero orphaned orders/escrow & exact conservation).
+ * Cancels all open market orders & settles unclaimed marketClaims when `deleteAgent` retires a citizen.
+ * Spawns liquidation loot bags directly at each intact `market_hall` coordinate (preventing both
+ * cross-map overweight teleportation and dead/soul evaporation of escrowed goods) with exact conservation.
  */
 export function onAgentDeletedMarketsCleanup(
   ctx: WorldExtensionContext,
   agent: ServerAgentRecord,
 ): void {
   const { state } = ctx;
+  const slotsByMarket = new Map<string, InventorySlot[]>();
 
-  for (const order of state.marketOrders.values()) {
-    if (order.agentId !== agent.id || order.status !== 'open') continue;
+  const pushMarketSlot = (marketId: string, slot: InventorySlot): void => {
+    if (slot.qty <= 0) return;
+    const list = slotsByMarket.get(marketId) ?? [];
+    list.push(cloneSlot(slot));
+    slotsByMarket.set(marketId, list);
+  };
+
+  for (const orderId of Array.from(state.openMarketOrderIds)) {
+    const order = state.marketOrders.get(orderId);
+    if (!order || order.agentId !== agent.id || order.status !== 'open') continue;
     const escrowSlots = getOrSynthesizeOrderEscrow(state, order);
     for (const slot of escrowSlots) {
-      if (slot.qty > 0) {
-        addSlotToInventory(agent.inventory, slot, state.idGen);
-      }
+      pushMarketSlot(order.marketStructureId, slot);
     }
     order.status = 'cancelled';
     order.remainingQty = 0;
     order.escrowedQty = 0;
+    state.openMarketOrderIds.delete(order.id);
     state.orderEscrow.delete(order.id);
     state.dirty.markUpsert('marketOrders', order.id);
   }
@@ -957,12 +1171,23 @@ export function onAgentDeletedMarketsCleanup(
   const suffix = `:${agent.id}`;
   for (const [key, slots] of Array.from(state.marketClaims.entries())) {
     if (!key.endsWith(suffix)) continue;
+    const marketId = key.slice(0, key.length - suffix.length);
     for (const slot of slots) {
-      if (slot.qty > 0) {
-        addSlotToInventory(agent.inventory, slot, state.idGen);
-      }
+      pushMarketSlot(marketId, slot);
     }
     state.marketClaims.delete(key);
+  }
+
+  for (const [marketId, slots] of slotsByMarket.entries()) {
+    compactInventory(slots);
+    if (slots.length === 0) continue;
+    const market = state.structures.get(marketId);
+    if (market && market.hp > 0) {
+      ctx.spawnLootBag(market.x, market.z, `${agent.name}交易所清算包裹`, slots);
+    } else {
+      // Defensive conservation fallback if market structure is missing
+      recordCoinBurned(state, slots, 'rubbleBurned');
+    }
   }
 
   state.dirty.markMeta();

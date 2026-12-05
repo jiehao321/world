@@ -296,7 +296,7 @@ export function startCraftChannel(
   for (const ing of recipe.ingredients) {
     const check = checkItemAvailability(
       agent.inventory,
-      { item: ing.item, allowBoundGenesis: true },
+      { item: ing.item, allowBoundGenesis: false, activeSurvivalSec: agent.activeSurvivalSec },
       ing.qty,
     );
     if (!check.ok) {
@@ -366,7 +366,7 @@ export function completeCraftChannel(ctx: WorldExtensionContext, agent: ServerAg
   for (const ing of recipe.ingredients) {
     const check = checkItemAvailability(
       agent.inventory,
-      { item: ing.item, allowBoundGenesis: true },
+      { item: ing.item, allowBoundGenesis: false, activeSurvivalSec: agent.activeSurvivalSec },
       ing.qty,
     );
     if (!check.ok) {
@@ -392,7 +392,11 @@ export function completeCraftChannel(ctx: WorldExtensionContext, agent: ServerAg
   }
 
   for (const ing of recipe.ingredients) {
-    takeMatchingItems(agent.inventory, { item: ing.item, allowBoundGenesis: true }, ing.qty);
+    takeMatchingItems(
+      agent.inventory,
+      { item: ing.item, allowBoundGenesis: false, activeSurvivalSec: agent.activeSurvivalSec },
+      ing.qty,
+    );
   }
 
   const outMeta = ITEM_META[recipe.outputItem];

@@ -256,7 +256,7 @@ describe('Step 3b Economy — Shops, Market Order Book, Treasury Tax & Wildernes
         }).ok,
       ).toBe(true);
 
-      // Permission checks on shop_set_listing: member & stranger rejected, elder & owner allowed
+      // Permission checks on shop_set_listing: member, elder & stranger ALL rejected; ONLY owner allowed!
       engine.teleportAgent(member.id, shop.x + 1, shop.z);
       const memberSet = engine.executeAction(member.id, {
         type: 'shop_set_listing',
@@ -268,6 +268,18 @@ describe('Step 3b Economy — Shops, Market Order Book, Treasury Tax & Wildernes
       });
       expect(memberSet.ok).toBe(false);
       expect(memberSet.code).toBe(ERROR_CODES.NO_PERMISSION);
+
+      engine.teleportAgent(elder.id, shop.x + 1, shop.z);
+      const elderSet = engine.executeAction(elder.id, {
+        type: 'shop_set_listing',
+        structureId: shop.id,
+        item: 'wood',
+        priceItem: 'silver_coin',
+        unitPrice: 5,
+        maxQty: 10,
+      });
+      expect(elderSet.ok).toBe(false);
+      expect(elderSet.code).toBe(ERROR_CODES.NO_PERMISSION);
 
       engine.teleportAgent(buyer.id, shop.x + 1, shop.z);
       const strangerSet = engine.executeAction(buyer.id, {
@@ -304,9 +316,8 @@ describe('Step 3b Economy — Shops, Market Order Book, Treasury Tax & Wildernes
       expect(sameCoinList.ok).toBe(false);
       expect(sameCoinList.code).toBe(ERROR_CODES.INVALID_PAYLOAD);
 
-      // Elder sets listing: wood @ 5 silver, maxQty 10 (stock = 12 => availableQty = 10)
-      engine.teleportAgent(elder.id, shop.x + 1, shop.z);
-      const elderSet = engine.executeAction(elder.id, {
+      // Owner sets listing: wood @ 5 silver, maxQty 10 (stock = 12 => availableQty = 10)
+      const ownerSet = engine.executeAction(leader.id, {
         type: 'shop_set_listing',
         structureId: shop.id,
         item: 'wood',
@@ -314,7 +325,7 @@ describe('Step 3b Economy — Shops, Market Order Book, Treasury Tax & Wildernes
         unitPrice: 5,
         maxQty: 10,
       });
-      expect(elderSet.ok).toBe(true);
+      expect(ownerSet.ok).toBe(true);
       expect(shop.shopListings).toHaveLength(1);
       expect(shop.shopListings![0]).toMatchObject({
         item: 'wood',
@@ -1086,6 +1097,8 @@ describe('Step 3b Economy — Shops, Market Order Book, Treasury Tax & Wildernes
       addSlotToInventory(trader.inventory, { item: 'wood', qty: 50 }, engine.state.idGen);
 
       // 1. Agent buys 2 spiced_ration (@ 6 silver each = 12 silver) using BOUND GENESIS coins!
+      // Bound GENESIS coins exit circulation cleanly (`caravanSalesReceived`), MUST NOT expand buybackBudgetSilver,
+      // and purchased rations inherit `boundUntilActiveSec` (self-use allowed, transfer forbidden).
       const buyRes = engine.executeAction(trader.id, {
         type: 'caravan_trade',
         caravanId: caravan.id,
@@ -1095,40 +1108,48 @@ describe('Step 3b Economy — Shops, Market Order Book, Treasury Tax & Wildernes
         currency: 'silver_coin',
       });
       expect(buyRes.ok).toBe(true);
-      expect(countMatchingItems(trader.inventory, { item: 'spiced_ration' })).toBe(2);
+      expect(
+        countMatchingItems(trader.inventory, { item: 'spiced_ration', allowBoundGenesis: true }),
+      ).toBe(2);
+      expect(
+        countMatchingItems(trader.inventory, {
+          item: 'spiced_ration',
+          allowBoundGenesis: false,
+          activeSurvivalSec: trader.activeSurvivalSec,
+        }),
+      ).toBe(0);
       expect(
         countMatchingItems(trader.inventory, { item: 'silver_coin', allowBoundGenesis: true }),
       ).toBe(3);
       expect(engine.getMetrics().silver.caravanSalesReceived).toBe(12);
-      // buybackBudget expanded by floor(0.5 * 12) = +6 -> 36 silver!
-      expect(caravan.totalSalesSilver).toBe(12);
-      expect(caravan.buybackBudgetSilver).toBe(36);
+      expect(caravan.totalSalesSilver).toBe(0);
+      expect(caravan.buybackBudgetSilver).toBe(30);
       expect(engine.assertMonetaryConservation().ok).toBe(true);
 
-      // 2. Agent attempts to sell 37 wood (@ 1 silver each = 37 > 36 budget) -> CARAVAN_BUDGET_EMPTY!
+      // 2. Agent attempts to sell 31 wood (@ 1 silver each = 31 > 30 budget) -> CARAVAN_BUDGET_EMPTY!
       const overSell = engine.executeAction(trader.id, {
         type: 'caravan_trade',
         caravanId: caravan.id,
         side: 'sell',
         item: 'wood',
-        qty: 37,
+        qty: 31,
         currency: 'silver_coin',
       });
       expect(overSell.ok).toBe(false);
       expect(overSell.code).toBe(ERROR_CODES.CARAVAN_BUDGET_EMPTY);
 
-      // 3. Agent sells exact 36 wood -> receives 36 silver (CARAVAN mintMark), budget drops to 0!
+      // 3. Agent sells exact 30 wood -> receives 30 silver (CARAVAN mintMark), budget drops to 0!
       const exactSell = engine.executeAction(trader.id, {
         type: 'caravan_trade',
         caravanId: caravan.id,
         side: 'sell',
         item: 'wood',
-        qty: 36,
+        qty: 30,
         currency: 'silver_coin',
       });
       expect(exactSell.ok).toBe(true);
       expect(caravan.buybackBudgetSilver).toBe(0);
-      expect(engine.getMetrics().silver.caravanBuybackPaid).toBe(36);
+      expect(engine.getMetrics().silver.caravanBuybackPaid).toBe(30);
       expect(
         countMatchingItems(trader.inventory, {
           item: 'silver_coin',
@@ -1136,10 +1157,10 @@ describe('Step 3b Economy — Shops, Market Order Book, Treasury Tax & Wildernes
           allowBoundGenesis: false,
           activeSurvivalSec: trader.activeSurvivalSec,
         }),
-      ).toBe(36);
+      ).toBe(30);
       expect(engine.assertMonetaryConservation().ok).toBe(true);
 
-      // 4. Subsequent sell of 1 wood fails with CARAVAN_BUDGET_EMPTY until someone buys more!
+      // 4. Subsequent sell of 1 wood fails with CARAVAN_BUDGET_EMPTY until someone buys with unbound coins!
       const emptySell = engine.executeAction(trader.id, {
         type: 'caravan_trade',
         caravanId: caravan.id,
@@ -1151,7 +1172,8 @@ describe('Step 3b Economy — Shops, Market Order Book, Treasury Tax & Wildernes
       expect(emptySell.ok).toBe(false);
       expect(emptySell.code).toBe(ERROR_CODES.CARAVAN_BUDGET_EMPTY);
 
-      // 5. Buying steel_pickaxe (30 silver) adds floor(0.5*(12+30)) - 6 = 15 to buybackBudget!
+      // 5. Buying steel_pickaxe (30 silver) consumes 3 bound GENESIS + 27 unbound CARAVAN coins:
+      // ONLY the 27 unbound coins expand buybackBudget by floor(0.5 * 27) = +13!
       const buyTool = engine.executeAction(trader.id, {
         type: 'caravan_trade',
         caravanId: caravan.id,
@@ -1161,7 +1183,8 @@ describe('Step 3b Economy — Shops, Market Order Book, Treasury Tax & Wildernes
         currency: 'silver_coin',
       });
       expect(buyTool.ok).toBe(true);
-      expect(caravan.buybackBudgetSilver).toBe(15);
+      expect(caravan.totalSalesSilver).toBe(27);
+      expect(caravan.buybackBudgetSilver).toBe(13);
       expect(trader.equippedTool).toBe('steel_pickaxe');
       expect(engine.assertMonetaryConservation().ok).toBe(true);
 
@@ -1580,7 +1603,8 @@ describe('Step 3b Economy — Shops, Market Order Book, Treasury Tax & Wildernes
         }).ok,
       ).toBe(true);
 
-      // Spawn caravan and perform both buy & sell before restart
+      // Spawn caravan and perform both buy (with unbound coins) & sell before restart
+      buyer.activeSurvivalSec = GENESIS_BIND_ACTIVE_SECONDS + 10;
       const caravan = engine1.spawnCaravan({
         gx: patch.gx + 2,
         gz: patch.gz + 1,
@@ -1697,6 +1721,643 @@ describe('Step 3b Economy — Shops, Market Order Book, Treasury Tax & Wildernes
 
       expect(engine2.assertMonetaryConservation().ok).toBe(true);
       engine2.close();
+    });
+  });
+
+  describe('7. Audit #36 Regression Suite (All 3 P0 + 3 P1 + 3 P2 Fixes)', () => {
+    it('P0-1: blocks 0s sybil GENESIS laundering via caravan buyback expansion, transfers, crafting, building, and deleteAgent', () => {
+      const engine = createBareEngine();
+      const patch = findOpenMeadowPatch(engine);
+      const caravan = engine.spawnCaravan(patch);
+
+      // Main account drains initial 30 silver buyback budget to 0
+      const main = engine.createAgent({
+        name: '套利主号',
+        spawnPos: { x: caravan.x + 1, z: caravan.z },
+      }).agent;
+      addSlotToInventory(main.inventory, { item: 'wood', qty: 60 }, engine.state.idGen);
+      expect(
+        engine.executeAction(main.id, {
+          type: 'caravan_trade',
+          caravanId: caravan.id,
+          side: 'sell',
+          item: 'wood',
+          qty: 30,
+          currency: 'silver_coin',
+        }).ok,
+      ).toBe(true);
+      expect(caravan.buybackBudgetSilver).toBe(0);
+
+      // 0s sybil spends bound GENESIS coins to buy iron (15 silver = 5 iron)
+      const sybilRes = engine.createAgent({
+        name: '零秒小号甲',
+        spawnPos: { x: caravan.x + 1, z: caravan.z + 1 },
+      });
+      const sybil = sybilRes.agent;
+      expect(
+        engine.executeAction(sybil.id, {
+          type: 'caravan_trade',
+          caravanId: caravan.id,
+          side: 'buy',
+          item: 'iron',
+          qty: 5,
+          currency: 'silver_coin',
+        }).ok,
+      ).toBe(true);
+
+      // Buyback budget MUST stay 0 (bound GENESIS coins never unlock CARAVAN silver cashout!)
+      expect(caravan.buybackBudgetSilver).toBe(0);
+      expect(caravan.totalSalesSilver).toBe(0);
+
+      // Sybil cannot launder bound caravan iron via give_item, craft, or build!
+      const launderGive = engine.executeAction(sybil.id, {
+        type: 'give_item',
+        targetAgentId: main.id,
+        item: 'iron',
+        qty: 5,
+      });
+      expect(launderGive.ok).toBe(false);
+      expect(launderGive.code).toBe(ERROR_CODES.GENESIS_COIN_BOUND);
+
+      addSlotToInventory(sybil.inventory, { item: 'wood', qty: 10 }, engine.state.idGen);
+      const buildPos = gridToWorld(patch.gx - 1, patch.gz - 1);
+      engine.teleportAgent(sybil.id, buildPos.x - 2, buildPos.z);
+      const launderBuild = engine.executeAction(sybil.id, {
+        type: 'build',
+        blueprint: 'storage',
+        gx: patch.gx - 1,
+        gz: patch.gz - 1,
+      });
+      expect(launderBuild.ok).toBe(false);
+      expect(launderBuild.code).toBe(ERROR_CODES.GENESIS_COIN_BOUND);
+
+      // Also verify bound caravan iron cannot be laundered via crafting at a workbench!
+      const bench = buildStructureSync(engine, main, 'workbench', patch.gx - 2, patch.gz - 2, [
+        { item: 'wood', qty: 8 },
+        { item: 'stone', qty: 4 },
+      ]);
+      sybil.skills.smithing.level = 3;
+      engine.teleportAgent(sybil.id, bench.x + 1, bench.z);
+      const launderCraft = engine.executeAction(sybil.id, {
+        type: 'craft',
+        recipeId: 'craft_iron_pickaxe',
+      });
+      expect(launderCraft.ok).toBe(false);
+      expect(launderCraft.code).toBe(ERROR_CODES.GENESIS_COIN_BOUND);
+
+      // Sybil CAN eat bound spiced_ration themselves, and deleting sybil destroys bound iron without dropping a loot bag!
+      const lootBeforeDelete = engine.state.lootBags.size;
+      expect(engine.deleteAgent(sybil.id, sybilRes.ownerSecret).ok).toBe(true);
+      // Only sybil's unbound 10 wood drops (NOT the 5 bound iron!)
+      expect(engine.state.lootBags.size).toBe(lootBeforeDelete + 1);
+      const dropBag = Array.from(engine.state.lootBags.values())[0]!;
+      expect(countMatchingItems(dropBag.items, { item: 'iron', allowBoundGenesis: true })).toBe(0);
+      expect(countMatchingItems(dropBag.items, { item: 'wood' })).toBe(10);
+
+      // Second sybil uses bound GENESIS + borrowed unbound silver to buy steel_pickaxe -> pickaxe inherits binding!
+      const sybil2Res = engine.createAgent({
+        name: '零秒小号乙',
+        spawnPos: { x: caravan.x - 1, z: caravan.z },
+      });
+      const sybil2 = sybil2Res.agent;
+      grantMintedCoins(engine, sybil2, 'silver_coin', 15);
+      expect(
+        engine.executeAction(sybil2.id, {
+          type: 'caravan_trade',
+          caravanId: caravan.id,
+          side: 'buy',
+          item: 'steel_pickaxe',
+          qty: 1,
+          currency: 'silver_coin',
+        }).ok,
+      ).toBe(true);
+      // Only the 15 unbound silver expanded budget (floor(0.5 * 15) = +7), NOT the 15 bound GENESIS
+      expect(caravan.totalSalesSilver).toBe(15);
+      expect(caravan.buybackBudgetSilver).toBe(7);
+      // Sybil2 can equip steel_pickaxe for self-use, but cannot transfer it!
+      expect(sybil2.equippedTool).toBe('steel_pickaxe');
+      engine.teleportAgent(main.id, sybil2.x + 1, sybil2.z);
+      const givePick = engine.executeAction(sybil2.id, {
+        type: 'give_item',
+        targetAgentId: main.id,
+        item: 'steel_pickaxe',
+        qty: 1,
+      });
+      expect(givePick.ok).toBe(false);
+      expect(givePick.code).toBe(ERROR_CODES.GENESIS_COIN_BOUND);
+
+      expect(engine.assertMonetaryConservation().ok).toBe(true);
+    });
+
+    it('P0-2: blocks zero-crime rug-pull voluntary demolish of market_hall holding foreign open orders or unclaimed claims', () => {
+      const engine = createBareEngine();
+      const patch = findOpenMeadowPatch(engine);
+      const owner = engine.createAgent({
+        name: '城主甲',
+        spawnPos: { x: patch.x - 4, z: patch.z },
+      }).agent;
+      const merchant = engine.createAgent({
+        name: '客商乙',
+        spawnPos: { x: patch.x - 4, z: patch.z + 2 },
+      }).agent;
+
+      const market = buildStructureSync(engine, owner, 'market_hall', patch.gx, patch.gz, [
+        { item: 'wood', qty: 18 },
+        { item: 'stone', qty: 12 },
+        { item: 'iron', qty: 6 },
+      ]);
+
+      grantMintedCoins(engine, merchant, 'silver_coin', 200);
+      engine.teleportAgent(merchant.id, market.x + 1, market.z);
+      engine.teleportAgent(owner.id, market.x - 1, market.z);
+
+      // Merchant posts open buy order (200 silver escrowed)
+      expect(
+        engine.executeAction(merchant.id, {
+          type: 'market_order',
+          structureId: market.id,
+          side: 'buy',
+          item: 'iron',
+          qty: 20,
+          currency: 'silver_coin',
+          limitPrice: 10,
+        }).ok,
+      ).toBe(true);
+
+      // Owner attempts rug-pull demolish -> BLOCKED with COLLATERAL_LOCKED!
+      owner.stamina = 100;
+      const blockedStart = engine.executeAction(owner.id, {
+        type: 'demolish',
+        structureId: market.id,
+      });
+      expect(blockedStart.ok).toBe(false);
+      expect(blockedStart.code).toBe(ERROR_CODES.COLLATERAL_LOCKED);
+
+      // Even if order fills leaving unclaimed marketClaims for merchant, demolish is STILL blocked!
+      addSlotToInventory(owner.inventory, { item: 'iron', qty: 20 }, engine.state.idGen);
+      expect(
+        engine.executeAction(owner.id, {
+          type: 'market_order',
+          structureId: market.id,
+          side: 'sell',
+          item: 'iron',
+          qty: 20,
+          currency: 'silver_coin',
+          limitPrice: 10,
+        }).ok,
+      ).toBe(true);
+      const blockedClaims = engine.executeAction(owner.id, {
+        type: 'demolish',
+        structureId: market.id,
+      });
+      expect(blockedClaims.ok).toBe(false);
+      expect(blockedClaims.code).toBe(ERROR_CODES.COLLATERAL_LOCKED);
+
+      // Merchant claims everything -> now owner starts demolish, then merchant sneaks in a new order mid-channel -> aborts safely!
+      expect(
+        engine.executeAction(merchant.id, { type: 'market_claim', structureId: market.id }).ok,
+      ).toBe(true);
+      const startOk = engine.executeAction(owner.id, {
+        type: 'demolish',
+        structureId: market.id,
+      });
+      expect(startOk.ok).toBe(true);
+      addSlotToInventory(merchant.inventory, { item: 'wood', qty: 1 }, engine.state.idGen);
+      expect(
+        engine.executeAction(merchant.id, {
+          type: 'market_order',
+          structureId: market.id,
+          side: 'sell',
+          item: 'wood',
+          qty: 1,
+          currency: 'silver_coin',
+          limitPrice: 5,
+        }).ok,
+      ).toBe(true);
+      engine.step(40);
+      expect(engine.state.structures.has(market.id)).toBe(true); // Aborted mid-channel!
+      expect(engine.assertMonetaryConservation().ok).toBe(true);
+    });
+
+    it('P0-3: restricts locked personal shop_stall inventory, take/store/lock/demolish, and perception strictly to owner', () => {
+      const engine = createBareEngine();
+      const patch = findOpenMeadowPatch(engine);
+      const { leader, member } = setupTribeWithTreasury(engine, patch, 0, 0);
+
+      // Member builds personal shop_stall inside tribe and stocks 50 silver revenue + wood
+      const shop = buildStructureSync(engine, member, 'shop_stall', patch.gx, patch.gz + 1, [
+        { item: 'wood', qty: 8 },
+        { item: 'stone', qty: 2 },
+      ]);
+      grantMintedCoins(engine, member, 'silver_coin', 50);
+      engine.teleportAgent(member.id, shop.x - 1, shop.z);
+      expect(
+        engine.executeAction(member.id, {
+          type: 'store_item',
+          structureId: shop.id,
+          item: 'silver_coin',
+          qty: 50,
+        }).ok,
+      ).toBe(true);
+
+      // Even same-tribe leader CANNOT view inventory in perception, take_item, store_item, unlock, or demolish!
+      engine.teleportAgent(leader.id, shop.x + 1, shop.z);
+      const leaderPerception = engine.buildPerception(leader.id)!;
+      const shopView = leaderPerception.nearbyStructures.find((s) => s.id === shop.id)!;
+      expect(shopView.canAccess).toBe(false);
+      expect(shopView.inventory).toBeUndefined();
+
+      expect(
+        engine.executeAction(leader.id, {
+          type: 'take_item',
+          structureId: shop.id,
+          item: 'silver_coin',
+          qty: 10,
+        }).code,
+      ).toBe(ERROR_CODES.NO_PERMISSION);
+      expect(
+        engine.executeAction(leader.id, {
+          type: 'lock_toggle',
+          structureId: shop.id,
+          locked: false,
+        }).code,
+      ).toBe(ERROR_CODES.NO_PERMISSION);
+      expect(
+        engine.executeAction(leader.id, {
+          type: 'demolish',
+          structureId: shop.id,
+        }).code,
+      ).toBe(ERROR_CODES.NO_PERMISSION);
+
+      // Owner DOES see inventory in perception
+      const ownerPerception = engine.buildPerception(member.id)!;
+      const ownerShopView = ownerPerception.nearbyStructures.find((s) => s.id === shop.id)!;
+      expect(ownerShopView.canAccess).toBe(true);
+      expect(ownerShopView.inventory).toHaveLength(1);
+    });
+
+    it('P1-1: preserves exact same-tick multi-level trade order and lastPrice across SQLite WAL restart', () => {
+      const dbPath = makeTempDbPath();
+      const storage1 = new SqliteWorldStorage(dbPath);
+      const engine1 = createBareEngine({ persister: storage1 });
+      const patch = findOpenMeadowPatch(engine1);
+
+      const seller1 = engine1.createAgent({
+        name: '档位卖甲',
+        spawnPos: { x: patch.x - 4, z: patch.z },
+      }).agent;
+      const seller2 = engine1.createAgent({
+        name: '档位卖乙',
+        spawnPos: { x: patch.x - 4, z: patch.z + 2 },
+      }).agent;
+      const buyer = engine1.createAgent({
+        name: '扫单买丙',
+        spawnPos: { x: patch.x - 4, z: patch.z - 2 },
+      }).agent;
+
+      const market = buildStructureSync(engine1, seller1, 'market_hall', patch.gx, patch.gz, [
+        { item: 'wood', qty: 18 },
+        { item: 'stone', qty: 12 },
+        { item: 'iron', qty: 6 },
+      ]);
+
+      addSlotToInventory(seller1.inventory, { item: 'iron', qty: 1 }, engine1.state.idGen);
+      addSlotToInventory(seller2.inventory, { item: 'iron', qty: 1 }, engine1.state.idGen);
+      grantMintedCoins(engine1, buyer, 'silver_coin', 100);
+
+      engine1.teleportAgent(seller1.id, market.x - 1, market.z);
+      engine1.teleportAgent(seller2.id, market.x + 1, market.z);
+      engine1.teleportAgent(buyer.id, market.x, market.z + 1);
+
+      expect(
+        engine1.executeAction(seller1.id, {
+          type: 'market_order',
+          structureId: market.id,
+          side: 'sell',
+          item: 'iron',
+          qty: 1,
+          currency: 'silver_coin',
+          limitPrice: 10,
+        }).ok,
+      ).toBe(true);
+      expect(
+        engine1.executeAction(seller2.id, {
+          type: 'market_order',
+          structureId: market.id,
+          side: 'sell',
+          item: 'iron',
+          qty: 1,
+          currency: 'silver_coin',
+          limitPrice: 25,
+        }).ok,
+      ).toBe(true);
+      // Single buy sweeps 10 then 25 on the EXACT SAME TICK!
+      expect(
+        engine1.executeAction(buyer.id, {
+          type: 'market_order',
+          structureId: market.id,
+          side: 'buy',
+          item: 'iron',
+          qty: 2,
+          currency: 'silver_coin',
+          limitPrice: 30,
+        }).ok,
+      ).toBe(true);
+
+      const delayTicks = Math.round(MARKET_PUBLIC_DELAY_SEC / engine1.state.dt);
+      engine1.state.tick += delayTicks;
+      const prePrices = engine1.state.marketTrades.map((t) => t.unitPrice);
+      const prePublic = engine1.getPublicMarketTicks()[0]!;
+      expect(prePrices).toEqual([10, 25]);
+      expect(prePublic.lastPrice).toBe(25);
+      expect(prePublic.avgPrice).toBe(17.5);
+      engine1.close();
+
+      // Reopen and verify identical chronological sequence & lastPrice === 25!
+      const storage2 = new SqliteWorldStorage(dbPath);
+      const engine2 = createBareEngine({ persister: storage2 });
+      const postPrices = engine2.state.marketTrades.map((t) => t.unitPrice);
+      const postPublic = engine2.getPublicMarketTicks()[0]!;
+      expect(postPrices).toEqual([10, 25]);
+      expect(postPublic.lastPrice).toBe(25);
+      expect(postPublic.avgPrice).toBe(17.5);
+      expect(engine2.assertMonetaryConservation().ok).toBe(true);
+      engine2.close();
+    });
+
+    it('P1-2: drops deleted agent market escrow/claims at intact market_hall location (no cross-map teleport, no soul evaporation)', () => {
+      const engine = createBareEngine();
+      const patch = findOpenMeadowPatch(engine);
+      const owner = engine.createAgent({
+        name: '市场管理员',
+        spawnPos: { x: patch.x - 4, z: patch.z },
+      }).agent;
+      const awakeRes = engine.createAgent({
+        name: '跨图跑商',
+        spawnPos: { x: patch.x - 4, z: patch.z + 2 },
+      });
+      const soulRes = engine.createAgent({
+        name: '魂魄商客',
+        spawnPos: { x: patch.x - 4, z: patch.z - 2 },
+      });
+
+      const market = buildStructureSync(engine, owner, 'market_hall', patch.gx, patch.gz, [
+        { item: 'wood', qty: 18 },
+        { item: 'stone', qty: 12 },
+        { item: 'iron', qty: 6 },
+      ]);
+
+      // Awake trader escrows 32 iron (80 weight) then walks 30 tiles away and deletes!
+      addSlotToInventory(awakeRes.agent.inventory, { item: 'iron', qty: 32 }, engine.state.idGen);
+      engine.teleportAgent(awakeRes.agent.id, market.x + 1, market.z);
+      expect(
+        engine.executeAction(awakeRes.agent.id, {
+          type: 'market_order',
+          structureId: market.id,
+          side: 'sell',
+          item: 'iron',
+          qty: 32,
+          currency: 'silver_coin',
+          limitPrice: 10,
+        }).ok,
+      ).toBe(true);
+      engine.teleportAgent(awakeRes.agent.id, market.x + 30, market.z + 30);
+      expect(engine.deleteAgent(awakeRes.agent.id, awakeRes.ownerSecret).ok).toBe(true);
+
+      const marketBags = Array.from(engine.state.lootBags.values()).filter(
+        (b) => Math.hypot(b.x - market.x, b.z - market.z) < 0.01,
+      );
+      expect(marketBags).toHaveLength(1);
+      expect(countMatchingItems(marketBags[0]!.items, { item: 'iron' })).toBe(32);
+
+      // Soul trader escrows tempered_blade + 40 silver at market, enters soul state, and deletes -> preserved at market!
+      addSlotToInventory(
+        soulRes.agent.inventory,
+        { item: 'tempered_blade', qty: 1, quality: 'masterwork' },
+        engine.state.idGen,
+      );
+      grantMintedCoins(engine, soulRes.agent, 'silver_coin', 40);
+      engine.teleportAgent(soulRes.agent.id, market.x - 1, market.z);
+      expect(
+        engine.executeAction(soulRes.agent.id, {
+          type: 'market_order',
+          structureId: market.id,
+          side: 'sell',
+          item: 'tempered_blade',
+          qty: 1,
+          currency: 'silver_coin',
+          limitPrice: 50,
+        }).ok,
+      ).toBe(true);
+      expect(
+        engine.executeAction(soulRes.agent.id, {
+          type: 'market_order',
+          structureId: market.id,
+          side: 'buy',
+          item: 'stone',
+          qty: 4,
+          currency: 'silver_coin',
+          limitPrice: 10,
+        }).ok,
+      ).toBe(true);
+      soulRes.agent.status = 'soul';
+      soulRes.agent.hp = 0;
+
+      expect(engine.deleteAgent(soulRes.agent.id, soulRes.ownerSecret).ok).toBe(true);
+      const soulMarketBag = Array.from(engine.state.lootBags.values()).find(
+        (b) =>
+          Math.hypot(b.x - market.x, b.z - market.z) < 0.01 &&
+          b.items.some((s) => s.item === 'tempered_blade'),
+      );
+      expect(soulMarketBag).toBeDefined();
+      expect(
+        countMatchingItems(soulMarketBag!.items, { item: 'silver_coin', allowBoundGenesis: true }),
+      ).toBe(40);
+      expect(engine.assertMonetaryConservation().ok).toBe(true);
+    });
+
+    it('P1-3: protects mature publicMarketTicks from 600+ micro-trade delay-window spam DoS', () => {
+      const engine = createBareEngine();
+      const patch = findOpenMeadowPatch(engine);
+      const seller = engine.createAgent({
+        name: '微单卖方',
+        spawnPos: { x: patch.x - 4, z: patch.z },
+      }).agent;
+      const buyer = engine.createAgent({
+        name: '微单买方',
+        spawnPos: { x: patch.x - 4, z: patch.z + 2 },
+      }).agent;
+
+      const market = buildStructureSync(engine, seller, 'market_hall', patch.gx, patch.gz, [
+        { item: 'wood', qty: 18 },
+        { item: 'stone', qty: 12 },
+        { item: 'iron', qty: 6 },
+      ]);
+
+      engine.teleportAgent(seller.id, market.x - 1, market.z);
+      engine.teleportAgent(buyer.id, market.x + 1, market.z);
+      addSlotToInventory(seller.inventory, { item: 'wood', qty: 1 }, engine.state.idGen);
+      grantMintedCoins(engine, buyer, 'silver_coin', 1000);
+
+      // Legitimate baseline trade (wood @ 10) matures after 240s
+      expect(
+        engine.executeAction(seller.id, {
+          type: 'market_order',
+          structureId: market.id,
+          side: 'sell',
+          item: 'wood',
+          qty: 1,
+          currency: 'silver_coin',
+          limitPrice: 10,
+        }).ok,
+      ).toBe(true);
+      expect(
+        engine.executeAction(buyer.id, {
+          type: 'market_order',
+          structureId: market.id,
+          side: 'buy',
+          item: 'wood',
+          qty: 1,
+          currency: 'silver_coin',
+          limitPrice: 10,
+        }).ok,
+      ).toBe(true);
+
+      const delayTicks = Math.round(MARKET_PUBLIC_DELAY_SEC / engine.state.dt);
+      engine.state.tick += delayTicks;
+      expect(engine.getPublicMarketTicks()).toHaveLength(1);
+      expect(engine.getPublicMarketTicks()[0]!.item).toBe('wood');
+
+      // Spam 600 distinct-tick micro-trades of stone @ 1 inside the < 240s delay window!
+      for (let i = 0; i < 600; i += 1) {
+        engine.state.tick += 1;
+        addSlotToInventory(seller.inventory, { item: 'stone', qty: 1 }, engine.state.idGen);
+        expect(
+          engine.executeAction(seller.id, {
+            type: 'market_order',
+            structureId: market.id,
+            side: 'sell',
+            item: 'stone',
+            qty: 1,
+            currency: 'silver_coin',
+            limitPrice: 1,
+          }).ok,
+        ).toBe(true);
+        expect(
+          engine.executeAction(buyer.id, {
+            type: 'market_order',
+            structureId: market.id,
+            side: 'buy',
+            item: 'stone',
+            qty: 1,
+            currency: 'silver_coin',
+            limitPrice: 1,
+          }).ok,
+        ).toBe(true);
+      }
+
+      // Mature wood tick MUST NOT have been evicted by pending micro-trade spam!
+      const visibleAfterSpam = engine.getPublicMarketTicks();
+      expect(visibleAfterSpam.some((t) => t.item === 'wood' && t.lastPrice === 10)).toBe(true);
+      expect(engine.state.publicMarketTicks.length).toBeLessThanOrEqual(1000);
+      expect(engine.state.openMarketOrderIds.size).toBe(0);
+      expect(engine.assertMonetaryConservation().ok).toBe(true);
+    });
+
+    it('P2-1, P2-2 & P2-3: auto-relinks price_board on market destruction, clears orphaned shopListings on deleteAgent, and immediately re-equips gear on order cancel', () => {
+      const engine = createBareEngine();
+      const patch = findOpenMeadowPatch(engine);
+      const builderRes = engine.createAgent({
+        name: '多市营建者',
+        spawnPos: { x: patch.x - 4, z: patch.z },
+      });
+      const builder = builderRes.agent;
+
+      const m1 = buildStructureSync(engine, builder, 'market_hall', patch.gx - 1, patch.gz, [
+        { item: 'wood', qty: 18 },
+        { item: 'stone', qty: 12 },
+        { item: 'iron', qty: 6 },
+      ]);
+      const m2 = buildStructureSync(engine, builder, 'market_hall', patch.gx + 2, patch.gz, [
+        { item: 'wood', qty: 18 },
+        { item: 'stone', qty: 12 },
+        { item: 'iron', qty: 6 },
+      ]);
+      const board = buildStructureSync(engine, builder, 'price_board', patch.gx, patch.gz, [
+        { item: 'wood', qty: 4 },
+        { item: 'stone', qty: 2 },
+      ]);
+      expect(board.linkedMarketId).toBe(m1.id);
+
+      // P2-3: Listing & cancelling a tempered_blade immediately re-equips it on the same tick!
+      addSlotToInventory(
+        builder.inventory,
+        { item: 'tempered_blade', qty: 1, quality: 'fine' },
+        engine.state.idGen,
+      );
+      engine.teleportAgent(builder.id, m1.x - 1, m1.z);
+      expect(
+        engine.executeAction(builder.id, {
+          type: 'market_order',
+          structureId: m1.id,
+          side: 'sell',
+          item: 'tempered_blade',
+          qty: 1,
+          currency: 'silver_coin',
+          limitPrice: 60,
+        }).ok,
+      ).toBe(true);
+      expect(builder.equippedWeapon).toBeNull();
+      const bladeOrderId = Array.from(engine.state.openMarketOrderIds)[0]!;
+      expect(
+        engine.executeAction(builder.id, {
+          type: 'market_cancel_order',
+          structureId: m1.id,
+          orderId: bladeOrderId,
+        }).ok,
+      ).toBe(true);
+      expect(builder.equippedWeapon).toBe('tempered_blade');
+
+      // P2-1: Demolishing m1 automatically re-links board to nearby intact m2!
+      builder.stamina = 100;
+      expect(engine.executeAction(builder.id, { type: 'demolish', structureId: m1.id }).ok).toBe(
+        true,
+      );
+      engine.step(40);
+      expect(engine.state.structures.has(m1.id)).toBe(false);
+      expect(board.linkedMarketId).toBe(m2.id);
+
+      // P2-2: Deleting shop owner unlocks orphaned shop_stall AND clears its shopListings!
+      const shop = buildStructureSync(engine, builder, 'shop_stall', patch.gx, patch.gz + 1, [
+        { item: 'wood', qty: 8 },
+        { item: 'stone', qty: 2 },
+      ]);
+      addSlotToInventory(builder.inventory, { item: 'wood', qty: 5 }, engine.state.idGen);
+      engine.teleportAgent(builder.id, shop.x - 1, shop.z);
+      expect(
+        engine.executeAction(builder.id, {
+          type: 'store_item',
+          structureId: shop.id,
+          item: 'wood',
+          qty: 5,
+        }).ok,
+      ).toBe(true);
+      expect(
+        engine.executeAction(builder.id, {
+          type: 'shop_set_listing',
+          structureId: shop.id,
+          item: 'wood',
+          priceItem: 'silver_coin',
+          unitPrice: 4,
+          maxQty: 5,
+        }).ok,
+      ).toBe(true);
+      expect(shop.shopListings).toHaveLength(1);
+
+      expect(engine.deleteAgent(builder.id, builderRes.ownerSecret).ok).toBe(true);
+      expect(shop.locked).toBe(false);
+      expect(shop.shopListings).toHaveLength(0);
+      expect(engine.assertMonetaryConservation().ok).toBe(true);
     });
   });
 });

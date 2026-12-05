@@ -25,6 +25,7 @@ import {
   autoEquipBestGear,
   canFitWeightDelta,
   checkItemAvailability,
+  isSlotBoundGenesis,
   syncEquippedPointers,
   takeMatchingItems,
 } from './inventory.js';
@@ -293,8 +294,34 @@ export function executeCaravanTrade(
       return { ok: false, code: taken.code, message: taken.message, serverTick: state.tick };
     }
 
+    // Anti-sybil bound-GENESIS laundering guard:
+    // 1. Bound GENESIS coins spent at caravan exit circulation cleanly (`caravanSalesReceived`),
+    //    but MUST NOT expand `buybackBudgetSilver` (prevents 0s sybil -> CARAVAN coin cash-out).
+    // 2. Any goods purchased partially or fully with bound GENESIS coins inherit the maximum
+    //    `boundUntilActiveSec` so they remain self-use-only until 480s awake survival!
+    let boundCoinsSpent = 0;
+    let maxBoundUntilActiveSec: number | undefined;
+    for (const coinSlot of taken.taken) {
+      if (isSlotBoundGenesis(coinSlot, agent.activeSurvivalSec)) {
+        boundCoinsSpent += coinSlot.qty;
+        if (
+          coinSlot.boundUntilActiveSec !== undefined &&
+          (maxBoundUntilActiveSec === undefined ||
+            coinSlot.boundUntilActiveSec > maxBoundUntilActiveSec)
+        ) {
+          maxBoundUntilActiveSec = coinSlot.boundUntilActiveSec;
+        }
+      }
+    }
+    const unboundCoinsSpent = Math.max(0, totalCoins - boundCoinsSpent);
+    const unboundSilverEquiv =
+      unboundCoinsSpent * (currency === 'gold_coin' ? CARAVAN_GOLD_SILVER_ANCHOR : 1);
+
     const meta = ITEM_META[item];
     const purchasedSlot: InventorySlot = { item, qty };
+    if (maxBoundUntilActiveSec !== undefined) {
+      purchasedSlot.boundUntilActiveSec = maxBoundUntilActiveSec;
+    }
     if (meta.supportsQuality) {
       purchasedSlot.quality = 'common';
       purchasedSlot.craftedBy = caravan.name;
@@ -312,11 +339,13 @@ export function executeCaravanTrade(
 
     offer.stockRemaining -= qty;
 
-    // Expand buyback budget incrementally: buybackBudget = 30 + floor(0.5 * totalSalesSilver) - spent
-    const prevBonus = Math.floor(CARAVAN_SALES_BUYBACK_RATIO * caravan.totalSalesSilver);
-    caravan.totalSalesSilver += silverEquiv;
-    const nextBonus = Math.floor(CARAVAN_SALES_BUYBACK_RATIO * caravan.totalSalesSilver);
-    caravan.buybackBudgetSilver += nextBonus - prevBonus;
+    // Expand buyback budget incrementally ONLY from unbound coin sales
+    if (unboundSilverEquiv > 0) {
+      const prevBonus = Math.floor(CARAVAN_SALES_BUYBACK_RATIO * caravan.totalSalesSilver);
+      caravan.totalSalesSilver += unboundSilverEquiv;
+      const nextBonus = Math.floor(CARAVAN_SALES_BUYBACK_RATIO * caravan.totalSalesSilver);
+      caravan.buybackBudgetSilver += nextBonus - prevBonus;
+    }
 
     // Coins exit circulation cleanly (monetary sink)
     addCaravanCoinMetric(state, currency, 'caravanSalesReceived', totalCoins);

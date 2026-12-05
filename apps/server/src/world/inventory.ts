@@ -1,6 +1,5 @@
 import {
   ERROR_CODES,
-  GENESIS_MINT_MARK,
   ITEM_META,
   MAX_CARRY_WEIGHT,
   calculateSlotsWeight,
@@ -207,7 +206,8 @@ export function checkItemAvailability(
       return {
         ok: false,
         code: ERROR_CODES.GENESIS_COIN_BOUND,
-        message: '初始 GENESIS 启动银币尚在 2 个游戏日（480s 清醒存活）绑定保护期内，暂不可转出。',
+        message:
+          '处于初始 2 游戏日（480s 清醒存活）绑定保护期内的启动币或商队物资暂不可转出或用于合成建造。',
       };
     }
   }
@@ -543,9 +543,9 @@ export function recordCoinBurned(
 }
 
 /**
- * Splits out ONLY currently bound GENESIS coins (`isSlotBoundGenesis === true`) for burning
- * on `deleteAgent` (GAME_DESIGN.md §6.1 & PROTOCOL.md §3). Unbound GENESIS coins and any
- * player-minted coins remain in `remaining`.
+ * Splits out ALL currently bound startup slots (`isSlotBoundGenesis === true`, covering BOTH bound
+ * GENESIS coins AND caravan-purchased items that inherited `boundUntilActiveSec`) for destruction
+ * on `deleteAgent` (GAME_DESIGN.md §6.1 & PROTOCOL.md §3). Unbound coins/items remain in `remaining`.
  */
 export function extractBoundGenesisCoins(
   slots: InventorySlot[],
@@ -558,11 +558,7 @@ export function extractBoundGenesisCoins(
   const remaining: InventorySlot[] = [];
   for (const slot of slots) {
     if (slot.qty <= 0) continue;
-    if (
-      (slot.item === 'silver_coin' || slot.item === 'gold_coin') &&
-      slot.mintMark === GENESIS_MINT_MARK &&
-      isSlotBoundGenesis(slot, activeSurvivalSec)
-    ) {
+    if (isSlotBoundGenesis(slot, activeSurvivalSec)) {
       boundGenesisRemoved.push(slot);
     } else {
       remaining.push(slot);
@@ -596,8 +592,9 @@ export function auditMonetaryConservation(state: WorldRuntimeState): MonetaryAud
   for (const bag of state.lootBags.values()) {
     tally(bag.items);
   }
-  for (const order of state.marketOrders.values()) {
-    if (order.status === 'open' && order.escrowedQty > 0) {
+  for (const orderId of state.openMarketOrderIds) {
+    const order = state.marketOrders.get(orderId);
+    if (order && order.status === 'open' && order.escrowedQty > 0) {
       if (order.side === 'buy') {
         if (order.currency === 'silver_coin') silverActual += order.escrowedQty;
         else if (order.currency === 'gold_coin') goldActual += order.escrowedQty;

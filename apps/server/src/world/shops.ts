@@ -26,12 +26,7 @@ import { type ServerAgentRecord, type WorldExtensionContext } from './types.js';
 const MAX_LISTINGS_PER_SHOP = 16;
 
 function isShopManager(agent: ServerAgentRecord, shop: StructureEntity): boolean {
-  if (shop.ownerId === agent.id) return true;
-  return (
-    shop.tribeId !== null &&
-    shop.tribeId === agent.tribeId &&
-    (agent.tribeRole === 'leader' || agent.tribeRole === 'elder')
-  );
+  return shop.ownerId === agent.id;
 }
 
 /** Keeps each `ShopListing.availableQty` in sync with actual stocked units inside `shop.inventory`. */
@@ -85,7 +80,7 @@ export function executeShopSetListing(
     return {
       ok: false,
       code: ERROR_CODES.NO_PERMISSION,
-      message: '仅店主或所属部落首领/长老可调整商铺定价。',
+      message: '仅个人商铺店主本人可调整商铺定价。',
       serverTick: state.tick,
     };
   }

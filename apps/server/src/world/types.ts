@@ -503,8 +503,10 @@ export interface WorldRuntimeState {
   readonly crimes: Map<string, CrimeRecord>;
   readonly caravans: Map<string, CaravanEntity>;
   readonly marketOrders: Map<string, MarketOrder>;
+  readonly openMarketOrderIds: Set<string>;
   readonly orderEscrow: Map<string, InventorySlot[]>;
   readonly marketTrades: MarketTradeRecord[];
+  readonly marketDayAggregates: Map<string, { value: number; volume: number; count: number }>;
   readonly marketClaims: Map<string, InventorySlot[]>;
   readonly contracts: Map<string, ContractEntity>;
   readonly contractEscrow: Map<string, InventorySlot[]>;

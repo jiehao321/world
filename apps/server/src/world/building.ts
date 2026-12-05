@@ -43,6 +43,7 @@ import {
   syncEquippedPointers,
   takeMatchingItems,
 } from './inventory.js';
+import { findNearestMarketHall, hasForeignMarketCustody } from './markets.js';
 import { syncShopListingAvailability } from './shops.js';
 import { findNearestTribeTreasuryWithCapacity } from './tax.js';
 import {
@@ -302,11 +303,11 @@ function validateBuildPreconditions(
     }
   }
 
-  // Blueprint material costs
+  // Blueprint material costs (strictly forbid bound GENESIS / caravan-purchased materials!)
   for (const cost of bp.costs) {
     const check = checkItemAvailability(
       agent.inventory,
-      { item: cost.item, allowBoundGenesis: true },
+      { item: cost.item, allowBoundGenesis: false, activeSurvivalSec: agent.activeSurvivalSec },
       cost.qty,
     );
     if (!check.ok) {
@@ -430,7 +431,11 @@ export function completeBuildChannel(ctx: WorldExtensionContext, agent: ServerAg
   }
 
   for (const cost of bp.costs) {
-    takeMatchingItems(agent.inventory, { item: cost.item, allowBoundGenesis: true }, cost.qty);
+    takeMatchingItems(
+      agent.inventory,
+      { item: cost.item, allowBoundGenesis: false, activeSurvivalSec: agent.activeSurvivalSec },
+      cost.qty,
+    );
   }
 
   const pos = gridToWorld(task.gx, task.gz);
@@ -440,19 +445,11 @@ export function completeBuildChannel(ctx: WorldExtensionContext, agent: ServerAg
   );
   const structId = state.idGen.next('str');
 
-  // Auto-link price_board to nearest market_hall within 16 tiles
+  // Auto-link price_board to nearest market_hall within 16 tiles (deterministic ID tie-break)
   let linkedMarketId: string | null = null;
   if (task.blueprint === 'price_board') {
-    let bestDist = Infinity;
-    for (const s of state.structures.values()) {
-      if (s.blueprint === 'market_hall' && s.hp > 0) {
-        const d = distance2D(pos.x, pos.z, s.x, s.z);
-        if (d <= PRICE_BOARD_LINK_RADIUS && d < bestDist) {
-          bestDist = d;
-          linkedMarketId = s.id;
-        }
-      }
-    }
+    const nearestMarket = findNearestMarketHall(state, pos.x, pos.z);
+    linkedMarketId = nearestMarket ? nearestMarket.id : null;
   }
 
   const structure: StructureEntity = {
@@ -649,7 +646,7 @@ export function startRepairChannel(
     const mat: ItemId = bp.material;
     const matCheck = checkItemAvailability(
       agent.inventory,
-      { item: mat, allowBoundGenesis: true },
+      { item: mat, allowBoundGenesis: false, activeSurvivalSec: agent.activeSurvivalSec },
       1,
     );
     if (!matCheck.ok) {
@@ -688,7 +685,7 @@ export function startRepairChannel(
     const mat = getGearRepairMaterial(slot.item);
     const matCheck = checkItemAvailability(
       agent.inventory,
-      { item: mat, allowBoundGenesis: true },
+      { item: mat, allowBoundGenesis: false, activeSurvivalSec: agent.activeSurvivalSec },
       1,
     );
     if (!matCheck.ok) {
@@ -754,7 +751,7 @@ export function completeRepairChannel(ctx: WorldExtensionContext, agent: ServerA
     const bp = getBlueprint(structure.blueprint);
     const taken = takeMatchingItems(
       agent.inventory,
-      { item: bp.material, allowBoundGenesis: true },
+      { item: bp.material, allowBoundGenesis: false, activeSurvivalSec: agent.activeSurvivalSec },
       1,
     );
     if (!taken.ok) {
@@ -784,7 +781,11 @@ export function completeRepairChannel(ctx: WorldExtensionContext, agent: ServerA
       return;
     }
     const mat = getGearRepairMaterial(slot.item);
-    const taken = takeMatchingItems(agent.inventory, { item: mat, allowBoundGenesis: true }, 1);
+    const taken = takeMatchingItems(
+      agent.inventory,
+      { item: mat, allowBoundGenesis: false, activeSurvivalSec: agent.activeSurvivalSec },
+      1,
+    );
     if (!taken.ok) {
       ctx.pushEvent(agent, { kind: 'system', code: taken.code, message: taken.message });
       return;
@@ -828,11 +829,18 @@ export function startDemolishChannel(
     };
   }
 
-  if (!isOwnerOrTribeOfficer(agent, structure)) {
+  const canDemolish =
+    structure.blueprint === 'shop_stall'
+      ? structure.ownerId === agent.id
+      : isOwnerOrTribeOfficer(agent, structure);
+  if (!canDemolish) {
     return {
       ok: false,
       code: ERROR_CODES.NO_PERMISSION,
-      message: '仅所有者或部落首领/长老可以拆除该建筑。',
+      message:
+        structure.blueprint === 'shop_stall'
+          ? '仅个人商铺店主本人可拆除该商铺。'
+          : '仅所有者或部落首领/长老可以拆除该建筑。',
       serverTick: state.tick,
     };
   }
@@ -843,6 +851,32 @@ export function startDemolishChannel(
       ok: false,
       code: ERROR_CODES.COLLATERAL_LOCKED,
       message: '该建筑正处于契约抵押留置状态，禁止主动拆除。',
+      serverTick: state.tick,
+    };
+  }
+
+  // Anti-rug-pull custody lock: block voluntary demolish while holding other citizens' market escrow/claims or banknotes!
+  if (
+    structure.blueprint === 'market_hall' &&
+    hasForeignMarketCustody(state, structure.id, agent.id)
+  ) {
+    return {
+      ok: false,
+      code: ERROR_CODES.COLLATERAL_LOCKED,
+      message: '该城市交易所仍有其他公民的未成交挂单或待领款货，结清前禁止主动拆除。',
+      serverTick: state.tick,
+    };
+  }
+  if (
+    structure.blueprint === 'bank' &&
+    structure.bankState &&
+    !structure.bankState.insolvent &&
+    (structure.bankState.issuedSilverNotes > 0 || structure.bankState.issuedGoldNotes > 0)
+  ) {
+    return {
+      ok: false,
+      code: ERROR_CODES.COLLATERAL_LOCKED,
+      message: '该钱庄仍有未兑付的流通银票，结清前禁止主动拆除。',
       serverTick: state.tick,
     };
   }
@@ -892,9 +926,39 @@ export function completeDemolishChannel(
     !structure ||
     structure.hp <= 0 ||
     structure.lienContractId !== null ||
-    !isOwnerOrTribeOfficer(agent, structure) ||
     distance2D(agent.x, agent.z, structure.x, structure.z) > INTERACT_RADIUS + 0.5
   ) {
+    return;
+  }
+  const canDemolish =
+    structure.blueprint === 'shop_stall'
+      ? structure.ownerId === agent.id
+      : isOwnerOrTribeOfficer(agent, structure);
+  if (!canDemolish) {
+    return;
+  }
+  if (
+    structure.blueprint === 'market_hall' &&
+    hasForeignMarketCustody(state, structure.id, agent.id)
+  ) {
+    ctx.pushEvent(agent, {
+      kind: 'system',
+      code: ERROR_CODES.COLLATERAL_LOCKED,
+      message: '该城市交易所仍有其他公民的未成交挂单或待领款货，拆除已中止。',
+    });
+    return;
+  }
+  if (
+    structure.blueprint === 'bank' &&
+    structure.bankState &&
+    !structure.bankState.insolvent &&
+    (structure.bankState.issuedSilverNotes > 0 || structure.bankState.issuedGoldNotes > 0)
+  ) {
+    ctx.pushEvent(agent, {
+      kind: 'system',
+      code: ERROR_CODES.COLLATERAL_LOCKED,
+      message: '该钱庄仍有未兑付的流通银票，拆除已中止。',
+    });
     return;
   }
 
@@ -1009,11 +1073,18 @@ export function executeLockToggle(
       serverTick: state.tick,
     };
   }
-  if (!isOwnerOrTribeOfficer(agent, structure)) {
+  const canToggleLock =
+    structure.blueprint === 'shop_stall'
+      ? structure.ownerId === agent.id
+      : isOwnerOrTribeOfficer(agent, structure);
+  if (!canToggleLock) {
     return {
       ok: false,
       code: ERROR_CODES.NO_PERMISSION,
-      message: '仅所有者或部落首领/长老可切换门锁。',
+      message:
+        structure.blueprint === 'shop_stall'
+          ? '仅个人商铺店主本人可切换门锁。'
+          : '仅所有者或部落首领/长老可切换门锁。',
       serverTick: state.tick,
     };
   }
@@ -1125,7 +1196,12 @@ export function executeStoreItem(
     };
   }
 
-  if (!canAccessStructure(structure, agent.id, agent.tribeId)) {
+  // Personal shop_stall inventory is strictly owner-only while locked (prevents tribe member theft/wash-trading!)
+  const canStore =
+    structure.blueprint === 'shop_stall'
+      ? structure.ownerId === agent.id || !structure.locked
+      : canAccessStructure(structure, agent.id, agent.tribeId);
+  if (!canStore) {
     return {
       ok: false,
       code: ERROR_CODES.NO_PERMISSION,
@@ -1266,8 +1342,11 @@ export function executeTakeItem(
     };
   }
 
-  // Enforce strict vault access on bank / treasury (owner or tribe leader/elder only)
-  const hasAccess = canAccessVaultStructure(structure, agent.id, agent.tribeId, agent.tribeRole);
+  // Enforce strict vault access on bank/treasury (owner or tribe leader/elder) and owner-only access on locked personal shop_stall!
+  const hasAccess =
+    structure.blueprint === 'shop_stall'
+      ? structure.ownerId === agent.id || !structure.locked
+      : canAccessVaultStructure(structure, agent.id, agent.tribeId, agent.tribeRole);
   if (!hasAccess) {
     return {
       ok: false,
