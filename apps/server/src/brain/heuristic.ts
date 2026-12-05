@@ -1,0 +1,1419 @@
+import {
+  ATTACK_RADIUS,
+  ATTACK_STAMINA_COST,
+  BLUEPRINTS,
+  CAMPFIRE_WARMTH_RADIUS,
+  COMFORT_TEMP_THRESHOLD,
+  GRID_SIZE,
+  INTERACT_RADIUS,
+  ITEM_META,
+  SHELTER_WARMTH_RADIUS,
+  SPEAK_RADIUS,
+  WORLD_HALF_EXTENT,
+  distance2D,
+  gridToWorld,
+  sanitizeWorldText,
+  type ActionResult,
+  type AgentPersonality,
+  type BlueprintId,
+  type InventorySlot,
+  type ItemId,
+  type MemoryEntry,
+  type NearbyAgentView,
+  type NearbyResourceView,
+  type NearbyStructureView,
+  type PerceptionPacket,
+  type RelationshipEntry,
+  type ResourceKind,
+} from '@world/shared';
+import { type BrainDecision } from './prompt-guard.js';
+
+export interface HeuristicContext {
+  stepCount?: number;
+  lastActionResult?: ActionResult | null;
+}
+
+const FOOD_PRIORITY_COLD: readonly ItemId[] = [
+  'spiced_ration',
+  'cooked_meat',
+  'bread',
+  'berry',
+  'raw_meat',
+];
+const FOOD_PRIORITY_NORMAL: readonly ItemId[] = [
+  'cooked_meat',
+  'bread',
+  'spiced_ration',
+  'berry',
+  'raw_meat',
+];
+
+const ADJACENT_OFFSETS: ReadonlyArray<readonly [number, number]> = [
+  [1, 0],
+  [0, 1],
+  [-1, 0],
+  [0, -1],
+  [1, 1],
+  [-1, 1],
+  [1, -1],
+  [-1, -1],
+];
+
+const EXPLORE_VECTORS: ReadonlyArray<readonly [number, number]> = [
+  [14, 6],
+  [-6, 14],
+  [-14, -6],
+  [6, -14],
+  [12, -12],
+  [-12, 12],
+  [16, 0],
+  [0, -16],
+];
+
+function countItem(inventory: readonly InventorySlot[], item: ItemId): number {
+  let total = 0;
+  for (const slot of inventory) {
+    if (slot.item === item && slot.qty > 0) {
+      total += slot.qty;
+    }
+  }
+  return total;
+}
+
+function countUnboundItem(inventory: readonly InventorySlot[], item: ItemId): number {
+  let total = 0;
+  for (const slot of inventory) {
+    if (slot.item === item && slot.qty > 0 && slot.boundUntilActiveSec === undefined) {
+      total += slot.qty;
+    }
+  }
+  return total;
+}
+
+function hasBlueprintMaterials(
+  inventory: readonly InventorySlot[],
+  blueprint: BlueprintId,
+): boolean {
+  const bp = BLUEPRINTS[blueprint];
+  for (const cost of bp.costs) {
+    if (countItem(inventory, cost.item) < cost.qty) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function findNearbyStructure(
+  structures: readonly NearbyStructureView[],
+  predicate: (s: NearbyStructureView) => boolean,
+): NearbyStructureView | null {
+  let best: NearbyStructureView | null = null;
+  for (const s of structures) {
+    if (!predicate(s)) continue;
+    if (!best || s.distance < best.distance) {
+      best = s;
+    }
+  }
+  return best;
+}
+
+function isNearWarmRefuge(perception: PerceptionPacket): boolean {
+  for (const s of perception.nearbyStructures) {
+    if (s.blueprint === 'shelter' && s.canAccess && s.distance <= SHELTER_WARMTH_RADIUS) {
+      return true;
+    }
+    if (s.blueprint === 'campfire' && s.lit && s.fuel > 0 && s.distance <= CAMPFIRE_WARMTH_RADIUS) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findValidBuildTile(
+  perception: PerceptionPacket,
+  stepCount: number,
+): { gx: number; gz: number } | null {
+  const occupied = new Set<string>();
+  occupied.add(`${perception.self.gx},${perception.self.gz}`);
+  for (const s of perception.nearbyStructures) {
+    occupied.add(`${s.gx},${s.gz}`);
+  }
+  for (const r of perception.nearbyResources) {
+    occupied.add(`${r.gx},${r.gz}`);
+  }
+
+  const startIdx = Math.abs(stepCount) % ADJACENT_OFFSETS.length;
+  for (let i = 0; i < ADJACENT_OFFSETS.length; i += 1) {
+    const offset = ADJACENT_OFFSETS[(startIdx + i) % ADJACENT_OFFSETS.length]!;
+    const gx = perception.self.gx + offset[0];
+    const gz = perception.self.gz + offset[1];
+    if (gx < 2 || gx > GRID_SIZE - 3 || gz < 2 || gz > GRID_SIZE - 3) continue;
+    if (occupied.has(`${gx},${gz}`)) continue;
+    const pos = gridToWorld(gx, gz);
+    if (distance2D(perception.self.x, perception.self.z, pos.x, pos.z) <= INTERACT_RADIUS - 0.1) {
+      return { gx, gz };
+    }
+  }
+  return null;
+}
+
+function clampWorldCoord(v: number): number {
+  return Number(Math.max(-WORLD_HALF_EXTENT + 4, Math.min(WORLD_HALF_EXTENT - 4, v)).toFixed(2));
+}
+
+function computeFleePoint(
+  selfX: number,
+  selfZ: number,
+  threatX: number,
+  threatZ: number,
+): { x: number; z: number } {
+  const dx = selfX - threatX;
+  const dz = selfZ - threatZ;
+  const len = Math.hypot(dx, dz);
+  const nx = len > 0.05 ? dx / len : 1;
+  const nz = len > 0.05 ? dz / len : 0;
+  return {
+    x: clampWorldCoord(selfX + nx * 12),
+    z: clampWorldCoord(selfZ + nz * 12),
+  };
+}
+
+function pickBestFood(
+  inventory: readonly InventorySlot[],
+  hunger: number,
+  hp: number,
+  isCold: boolean,
+): ItemId | null {
+  const order = isCold ? FOOD_PRIORITY_COLD : FOOD_PRIORITY_NORMAL;
+  for (const food of order) {
+    if (food === 'raw_meat' && (hunger > 18 || hp <= 20)) continue;
+    if (countItem(inventory, food) > 0) {
+      return food;
+    }
+  }
+  return null;
+}
+
+function getArchetypeFlags(personality: AgentPersonality): {
+  isSmith: boolean;
+  isFarmer: boolean;
+  isHunter: boolean;
+  isMerchant: boolean;
+  isGuardian: boolean;
+  isRogue: boolean;
+  isMiner: boolean;
+  isScholar: boolean;
+} {
+  const text = `${personality.archetype} ${personality.temperament} ${personality.traits.join(' ')}`;
+  return {
+    isSmith: /锻造|匠|铁匠|工坊/.test(text),
+    isFarmer: /农|粮|耕|林/.test(text),
+    isHunter: /猎|兽|狩/.test(text),
+    isMerchant: /商|账|钱庄|套利|贸易/.test(text),
+    isGuardian: /卫|城防|法典|正义|守/.test(text),
+    isRogue: /浪客|叛逆|狡黠|劫|机会/.test(text) || personality.rebelliousness >= 0.78,
+    isMiner: /矿|岩|银矿|金矿/.test(text),
+    isScholar: /学者|编年史|外交|博学/.test(text),
+  };
+}
+
+function pickPreferredResource(
+  perception: PerceptionPacket,
+  preferredKinds: readonly ResourceKind[],
+): NearbyResourceView | null {
+  let best: NearbyResourceView | null = null;
+  let bestScore = -Infinity;
+
+  for (const res of perception.nearbyResources) {
+    if (res.amount <= 0) continue;
+    const prefIdx = preferredKinds.indexOf(res.kind);
+    const kindWeight = prefIdx >= 0 ? (preferredKinds.length - prefIdx) * 4 : 1;
+    const score = kindWeight - res.distance * 0.45 + Math.min(3, res.amount * 0.25);
+    if (score > bestScore) {
+      bestScore = score;
+      best = res;
+    }
+  }
+  return best;
+}
+
+function hashSeed(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function buildArchetypeTribeMeta(
+  name: string,
+  personality: AgentPersonality,
+): { name: string; motto: string } {
+  const suffix = Array.from(sanitizeWorldText(name, 6)).slice(0, 2).join('') || '荒野';
+  const flags = getArchetypeFlags(personality);
+  if (flags.isSmith) {
+    return { name: `${suffix}铁炉盟`, motto: '以炉火锻铁铸币，以契约立业安身。' };
+  }
+  if (flags.isMerchant) {
+    return { name: `${suffix}通商行`, motto: '货通四方，银票为信，互利共生。' };
+  }
+  if (flags.isGuardian) {
+    return { name: `${suffix}霜盾城`, motto: '立碑明法，守望相助，犯境必究。' };
+  }
+  if (flags.isFarmer) {
+    return { name: `${suffix}青禾庄`, motto: '广积粮草，薪火相传，共度严冬。' };
+  }
+  if (flags.isScholar) {
+    return { name: `${suffix}萤火阁`, motto: '记史明理，以法止争，求同存异。' };
+  }
+  return { name: `${suffix}开拓团`, motto: '开荒立火，互助御寒。' };
+}
+
+function buildGreetingMessage(
+  perception: PerceptionPacket,
+  personality: AgentPersonality,
+  target: NearbyAgentView,
+  affinity: number,
+): string {
+  const flags = getArchetypeFlags(personality);
+  if (affinity <= -35) {
+    return `${target.name}，我们的旧账还没算清，别轻易靠近我的营地！`;
+  }
+  if (perception.worldTime.weather === 'blizzard') {
+    return `${target.name}，暴雪太冷了，快靠篝火或木屋取暖！`;
+  }
+  if (perception.nearbyCaravans.length > 0) {
+    return `${target.name}，荒野商队到了，快去看看有没有香料干粮和好货。`;
+  }
+  if (flags.isMerchant) {
+    return `${target.name}，手头若有富余原木、兽皮或矿石，不妨议个好价钱！`;
+  }
+  if (flags.isGuardian) {
+    return `${target.name}，荒野虽险，守法互助方能长久立足。`;
+  }
+  if (flags.isSmith) {
+    return `${target.name}，炉火正旺，铁料和石料永远不嫌多。`;
+  }
+  if (flags.isScholar) {
+    return `${target.name}，今天荒野上可有什么新鲜见闻或商路消息？`;
+  }
+  if (flags.isRogue) {
+    return `${target.name}，这片荒野只认实力和筹码，自己留神点。`;
+  }
+  return `${target.name}，日安！一起把营地和火堆守好。`;
+}
+
+/**
+ * Rich personality-driven zero-token utility brain for seeded citizens, fallback mode,
+ * and circuit-breaker survival (ARCHITECTURE.md §3.1 & §4.2).
+ */
+export function decideHeuristicAction(
+  perception: PerceptionPacket,
+  personality: AgentPersonality,
+  _memories: readonly MemoryEntry[],
+  relationships: ReadonlyMap<string, RelationshipEntry>,
+  context: HeuristicContext = {},
+): BrainDecision {
+  const { self, worldTime } = perception;
+  const stepCount = context.stepCount ?? Math.floor(perception.tick / 10);
+  const flags = getArchetypeFlags(personality);
+
+  if (self.status !== 'awake') {
+    return { action: { type: 'idle', reason: '静候苏醒' }, thought: '当前非清醒状态，静待时机。' };
+  }
+
+  // Let active channeling task finish unless in immediate frostbite or under direct attack
+  if (self.activeTask !== null && self.temperature >= 34.5 && self.inCombatSecondsLeft <= 0) {
+    return {
+      action: { type: 'idle', reason: '专注完成手头工作' },
+      thought: `正在进行 ${self.activeTask.kind}，先稳稳做完。`,
+    };
+  }
+
+  // 1. Immediate Combat Defense / Counterattack
+  if (self.inCombatSecondsLeft > 0) {
+    const hostiles = perception.nearbyAgents
+      .filter((a) => {
+        if (a.status !== 'awake') return false;
+        const rel = relationships.get(a.id);
+        return a.aggressor || (rel !== undefined && rel.affinity <= -25);
+      })
+      .sort((a, b) => a.distance - b.distance);
+    const threat = hostiles[0];
+    if (threat) {
+      const lowHp = self.hp <= Math.max(30, self.standingOrders.fleeHpThreshold);
+      if (lowHp || self.standingOrders.onAttacked === 'flee') {
+        const flee = computeFleePoint(self.x, self.z, threat.x, threat.z);
+        return {
+          action: { type: 'move_to', x: flee.x, z: flee.z },
+          thought: `局势危急，先拉开与 ${threat.name} 的距离保全性命。`,
+        };
+      }
+      if (threat.distance <= ATTACK_RADIUS && self.stamina >= ATTACK_STAMINA_COST) {
+        return {
+          action: { type: 'attack', targetKind: 'agent', targetId: threat.id },
+          thought: `绝不退缩，正面反击袭击者 ${threat.name}！`,
+        };
+      }
+      if (threat.distance <= 10) {
+        return {
+          action: { type: 'move_to', x: threat.x, z: threat.z },
+          thought: `追近 ${threat.name} 准备反击。`,
+        };
+      }
+    }
+  }
+
+  const isCold =
+    self.temperature < 35.6 ||
+    worldTime.weather === 'blizzard' ||
+    (worldTime.ambientTemp < COMFORT_TEMP_THRESHOLD && !isNearWarmRefuge(perception));
+
+  // 2. Hunger Survival
+  if (self.hunger < 48) {
+    const food = pickBestFood(self.inventory, self.hunger, self.hp, isCold);
+    if (food !== null) {
+      return {
+        action: { type: 'eat', item: food },
+        thought: `肚子饿了（饱食 ${Math.round(self.hunger)}），先吃点 ${ITEM_META[food].name}。`,
+      };
+    }
+    const litFire = findNearbyStructure(
+      perception.nearbyStructures,
+      (s) => s.blueprint === 'campfire' && s.lit && s.fuel > 0,
+    );
+    if (litFire && self.stamina >= 8) {
+      if (countItem(self.inventory, 'raw_meat') >= 1) {
+        if (litFire.distance <= INTERACT_RADIUS) {
+          return {
+            action: { type: 'craft', recipeId: 'cook_meat' },
+            thought: '趁着篝火旺，把生肉烤熟充饥。',
+          };
+        }
+        return {
+          action: { type: 'move_to', x: litFire.x, z: litFire.z },
+          thought: '走到篝火旁烤肉。',
+        };
+      }
+      if (countItem(self.inventory, 'wheat') >= 2) {
+        if (litFire.distance <= INTERACT_RADIUS) {
+          return {
+            action: { type: 'craft', recipeId: 'bake_bread' },
+            thought: '用小麦在篝火旁烤块麦饼。',
+          };
+        }
+        return {
+          action: { type: 'move_to', x: litFire.x, z: litFire.z },
+          thought: '去篝火旁烘烤麦饼。',
+        };
+      }
+    }
+    const foodNode = pickPreferredResource(perception, ['berry_bush', 'wild_game']);
+    if (foodNode && (foodNode.kind === 'berry_bush' || foodNode.kind === 'wild_game')) {
+      if (foodNode.distance <= INTERACT_RADIUS && self.stamina >= 10) {
+        return {
+          action: { type: 'gather', resourceId: foodNode.id },
+          thought: '储备粮告急，赶紧采集些食物。',
+        };
+      }
+      return {
+        action: { type: 'move_to', x: foodNode.x, z: foodNode.z },
+        thought: '前往附近的浆果丛或猎物点觅食。',
+      };
+    }
+  }
+
+  // 3. Cold / Blizzard / Night Warmth Survival
+  if (isCold) {
+    // Equip cold-resistant armor if carrying one unequipped
+    if (self.equippedArmor !== 'caravan_parka' && countItem(self.inventory, 'caravan_parka') > 0) {
+      return {
+        action: { type: 'equip', item: 'caravan_parka' },
+        thought: '天寒地冻，立刻换上极地大衣御寒。',
+      };
+    }
+    if (
+      self.equippedArmor !== 'caravan_parka' &&
+      self.equippedArmor !== 'fur_cloak' &&
+      countItem(self.inventory, 'fur_cloak') > 0
+    ) {
+      return {
+        action: { type: 'equip', item: 'fur_cloak' },
+        thought: '披上毛皮斗篷抵御寒风。',
+      };
+    }
+    if (
+      self.equippedArmor === null &&
+      countItem(self.inventory, 'fur') >= 3 &&
+      countItem(self.inventory, 'wood') >= 1 &&
+      self.stamina >= 8
+    ) {
+      return {
+        action: { type: 'craft', recipeId: 'craft_fur_cloak' },
+        thought: '趁现在把兽皮缝成毛皮斗篷防冻。',
+      };
+    }
+
+    // Light unlit nearby campfire with fuel, or refuel low-fuel fire
+    const unlitFire = findNearbyStructure(
+      perception.nearbyStructures,
+      (s) => s.blueprint === 'campfire' && !s.lit && s.fuel > 0 && s.canAccess,
+    );
+    if (unlitFire) {
+      if (unlitFire.distance <= INTERACT_RADIUS) {
+        return {
+          action: { type: 'toggle_fire', structureId: unlitFire.id, lit: true },
+          thought: '把熄灭的篝火重新点旺。',
+        };
+      }
+      return {
+        action: { type: 'move_to', x: unlitFire.x, z: unlitFire.z },
+        thought: '去点燃那堆还有木柴的篝火。',
+      };
+    }
+
+    const lowFuelFire = findNearbyStructure(
+      perception.nearbyStructures,
+      (s) =>
+        s.blueprint === 'campfire' &&
+        s.fuel <= 1 &&
+        (s.ownerId === self.id || (s.tribeId !== null && s.tribeId === self.tribeId)),
+    );
+    if (lowFuelFire && countItem(self.inventory, 'wood') >= 1) {
+      if (lowFuelFire.distance <= INTERACT_RADIUS) {
+        return {
+          action: { type: 'store_item', structureId: lowFuelFire.id, item: 'wood', qty: 1 },
+          thought: '篝火快燃尽了，添一根原木续火。',
+        };
+      }
+      return {
+        action: { type: 'move_to', x: lowFuelFire.x, z: lowFuelFire.z },
+        thought: '走近篝火添柴保暖。',
+      };
+    }
+
+    // Seek accessible shelter or lit campfire if not already warm
+    if (!isNearWarmRefuge(perception)) {
+      const refuge = findNearbyStructure(
+        perception.nearbyStructures,
+        (s) =>
+          (s.blueprint === 'shelter' && s.canAccess) ||
+          (s.blueprint === 'campfire' && s.lit && s.fuel > 0),
+      );
+      if (refuge) {
+        return {
+          action: { type: 'move_to', x: refuge.x, z: refuge.z },
+          thought:
+            worldTime.weather === 'blizzard'
+              ? '暴雪来袭，快赶往最近的木屋或篝火避寒！'
+              : '夜寒渐重，先去暖和的地方烤烤火。',
+        };
+      }
+
+      // Build a campfire if we have materials and stamina
+      if (hasBlueprintMaterials(self.inventory, 'campfire') && self.stamina >= 18) {
+        const tile = findValidBuildTile(perception, stepCount);
+        if (tile) {
+          return {
+            action: { type: 'build', blueprint: 'campfire', gx: tile.gx, gz: tile.gz },
+            thought: '周围没有热源，就地架起一堆篝火保命！',
+          };
+        }
+      }
+
+      // Gather wood/stone urgently to build a campfire
+      const needWood = countItem(self.inventory, 'wood') < 4;
+      const matNode = pickPreferredResource(
+        perception,
+        needWood
+          ? ['pine_tree', 'oak_tree', 'stone_vein']
+          : ['stone_vein', 'pine_tree', 'oak_tree'],
+      );
+      if (matNode) {
+        if (matNode.distance <= INTERACT_RADIUS && self.stamina >= 10) {
+          return {
+            action: { type: 'gather', resourceId: matNode.id },
+            thought: '抓紧凑齐生火所需的木柴与石料。',
+          };
+        }
+        return {
+          action: { type: 'move_to', x: matNode.x, z: matNode.z },
+          thought: '去采集生火用的木材和石料。',
+        };
+      }
+    }
+  }
+
+  // 4. Owner Whispers (modulated by personality.rebelliousness)
+  const pendingWhisper = perception.whispers[0];
+  if (pendingWhisper) {
+    const roll = ((hashSeed(pendingWhisper.id) + perception.tick) % 100) / 100;
+    const obeys = roll >= personality.rebelliousness;
+    if (!obeys) {
+      return {
+        action: { type: 'idle', reason: '坚持己见' },
+        thought: `耳边响起一道声音「${sanitizeWorldText(pendingWhisper.text, 40)}」，但我向来凭自己判断行事，不必盲从。`,
+      };
+    }
+    const wText = pendingWhisper.text;
+    if (/休眠|睡觉|休息|sleep/i.test(wText) && self.inCombatSecondsLeft <= 0) {
+      return {
+        action: { type: 'sleep' },
+        thought: `听从心中的指引，先找个稳妥处休眠养神。`,
+      };
+    }
+    if (/部落|建城|招人|tribe/i.test(wText) && self.tribeId === null) {
+      const meta = buildArchetypeTribeMeta(self.name, personality);
+      return {
+        action: { type: 'create_tribe', name: meta.name, motto: meta.motto },
+        thought: `心声提醒我早日聚众立业，今天就创立「${meta.name}」！`,
+      };
+    }
+    if (/商队|交易|caravan/i.test(wText) && perception.nearbyCaravans[0]) {
+      const c = perception.nearbyCaravans[0];
+      return {
+        action: { type: 'move_to', x: c.x, z: c.z },
+        thought: '按心声提示，前往荒野商队看看行情。',
+      };
+    }
+    if (
+      /火|暖|篝火|fire/i.test(wText) &&
+      hasBlueprintMaterials(self.inventory, 'campfire') &&
+      self.stamina >= 18
+    ) {
+      const tile = findValidBuildTile(perception, stepCount);
+      if (tile) {
+        return {
+          action: { type: 'build', blueprint: 'campfire', gx: tile.gx, gz: tile.gz },
+          thought: '听从托梦提醒，先把篝火架起来。',
+        };
+      }
+    }
+  }
+
+  // 5. Evidence-based Crime Reporting (lawful / non-rogue citizens)
+  if (personality.rebelliousness < 0.72) {
+    const unreported = perception.witnessedCrimes.find(
+      (cr) => !cr.alreadyReportedBySelf && !cr.resolved && cr.perpetratorId !== self.id,
+    );
+    if (unreported) {
+      return {
+        action: {
+          type: 'report_crime',
+          crimeId: unreported.id,
+          reason: `亲眼目击 ${unreported.perpetratorName} 实施 ${unreported.kind}`,
+        },
+        thought: `亲眼目击了 ${unreported.perpetratorName} 的恶行，立即提交罪证维护公道！`,
+      };
+    }
+  }
+
+  // 6. Pick up nearby loot bags
+  if (perception.nearbyLoot.length > 0 && self.carryWeight < 85) {
+    const bag = [...perception.nearbyLoot].sort((a, b) => a.distance - b.distance)[0];
+    if (bag) {
+      if (bag.distance <= INTERACT_RADIUS) {
+        return {
+          action: { type: 'loot_bag', lootId: bag.id },
+          thought: '附近有遗落行囊，先收起物资避免白白损毁。',
+        };
+      }
+      if (bag.distance <= 10) {
+        return {
+          action: { type: 'move_to', x: bag.x, z: bag.z },
+          thought: '去看看那边遗落的物资包。',
+        };
+      }
+    }
+  }
+
+  // 7. Pending Tribe Invites
+  if (
+    self.tribeId === null &&
+    perception.pendingTribeInvites.length > 0 &&
+    personality.rebelliousness < 0.75
+  ) {
+    const invite = perception.pendingTribeInvites.find((inv) => {
+      const rel = relationships.get(inv.inviterId);
+      return !rel || rel.affinity >= -15;
+    });
+    if (invite) {
+      return {
+        action: { type: 'accept_invite', tribeId: invite.tribeId },
+        thought: `${invite.inviterName} 邀我加入「${invite.tribeName}」，荒野抱团更稳妥。`,
+      };
+    }
+  }
+
+  // 8. Incoming Tier-1 Trades
+  const incomingTrade = perception.pendingTrades.find((t) => t.toAgentId === self.id);
+  if (incomingTrade) {
+    const canPay = incomingTrade.want.every(
+      (req) => countUnboundItem(self.inventory, req.item) >= req.qty,
+    );
+    const giveValue = incomingTrade.give.reduce((acc, item) => acc + item.qty, 0);
+    const wantValue = incomingTrade.want.reduce((acc, item) => acc + item.qty, 0);
+    if (canPay && giveValue >= wantValue) {
+      const partner = perception.nearbyAgents.find((a) => a.id === incomingTrade.fromAgentId);
+      if (partner && partner.distance <= INTERACT_RADIUS) {
+        return {
+          action: { type: 'trade_accept', tradeId: incomingTrade.id },
+          thought: `${incomingTrade.fromAgentName} 的报价很公道，成交！`,
+        };
+      }
+      if (partner) {
+        return {
+          action: { type: 'move_to', x: partner.x, z: partner.z },
+          thought: `靠近 ${partner.name} 完成这笔交易。`,
+        };
+      }
+    } else if (!canPay || wantValue > giveValue * 2) {
+      return {
+        action: { type: 'cancel_trade', tradeId: incomingTrade.id },
+        thought: `这笔交易条件不划算或手头货不够，先回绝。`,
+      };
+    }
+  }
+
+  // 9. Active Contracts (claim collateral on default or fulfill due debt)
+  const claimableContract = perception.activeContracts.find(
+    (c) => c.status === 'defaulted' && c.creditorId === self.id && c.collateral !== null,
+  );
+  if (claimableContract) {
+    return {
+      action: { type: 'contract_claim_collateral', contractId: claimableContract.id },
+      thought: `${claimableContract.debtorName} 逾期违约，按契约没收抵押物。`,
+    };
+  }
+
+  const dueContract = perception.activeContracts.find(
+    (c) =>
+      c.status === 'active' &&
+      c.debtorId === self.id &&
+      worldTime.day >= c.dueDay &&
+      countUnboundItem(self.inventory, c.obligationItem) >=
+        Math.max(1, c.obligationQty - c.paidQty),
+  );
+  if (dueContract) {
+    const creditor = perception.nearbyAgents.find((a) => a.id === dueContract.creditorId);
+    const remaining = Math.max(1, dueContract.obligationQty - dueContract.paidQty);
+    if (creditor) {
+      if (creditor.distance <= INTERACT_RADIUS) {
+        return {
+          action: { type: 'contract_fulfill', contractId: dueContract.id, payQty: remaining },
+          thought: `契约到期，按约向 ${creditor.name} 履约结清。`,
+        };
+      }
+      return {
+        action: { type: 'move_to', x: creditor.x, z: creditor.z },
+        thought: `去找债权人 ${creditor.name} 履行契约。`,
+      };
+    }
+  }
+
+  // 10. Wilderness Caravan Trading
+  const caravan = perception.nearbyCaravans[0];
+  if (caravan) {
+    const totalFood =
+      countItem(self.inventory, 'cooked_meat') +
+      countItem(self.inventory, 'bread') +
+      countItem(self.inventory, 'spiced_ration') +
+      countItem(self.inventory, 'berry');
+    const silverTotal = countItem(self.inventory, 'silver_coin');
+    const rationOffer = caravan.offers.find(
+      (o) => o.side === 'sell' && o.item === 'spiced_ration' && o.stockRemaining > 0,
+    );
+    const surplusWood = countUnboundItem(self.inventory, 'wood');
+    const woodBuyOffer = caravan.offers.find(
+      (o) => o.side === 'buy' && o.item === 'wood' && o.stockRemaining > 0,
+    );
+
+    const wantsToBuyRation = rationOffer && totalFood < 2 && silverTotal >= rationOffer.unitPrice;
+    const wantsToSellWood =
+      woodBuyOffer &&
+      surplusWood >= 14 &&
+      caravan.buybackBudgetSilver >= woodBuyOffer.unitPrice * 4;
+
+    if (wantsToBuyRation || wantsToSellWood) {
+      if (caravan.distance <= INTERACT_RADIUS) {
+        if (wantsToBuyRation && rationOffer) {
+          return {
+            action: {
+              type: 'caravan_trade',
+              caravanId: caravan.id,
+              side: 'buy',
+              item: 'spiced_ration',
+              qty: 1,
+              currency: rationOffer.currency,
+            },
+            thought: '向荒野商队买份香料干粮，既顶饿又能御寒。',
+          };
+        }
+        if (wantsToSellWood && woodBuyOffer) {
+          const sellQty = Math.min(4, woodBuyOffer.stockRemaining, surplusWood - 8);
+          if (sellQty > 0) {
+            return {
+              action: {
+                type: 'caravan_trade',
+                caravanId: caravan.id,
+                side: 'sell',
+                item: 'wood',
+                qty: sellQty,
+                currency: 'silver_coin',
+              },
+              thought: '把富余的原木卖给荒野商队换几枚银币。',
+            };
+          }
+        }
+      } else if (caravan.distance <= 12) {
+        return {
+          action: { type: 'move_to', x: caravan.x, z: caravan.z },
+          thought: '荒野商队难得造访，过去做笔买卖。',
+        };
+      }
+    }
+  }
+
+  // 11. Stamina Recovery
+  if (self.stamina < 18) {
+    return {
+      action: { type: 'idle', reason: '休整回气' },
+      thought: '体力有些透支，原地歇息片刻恢复体力。',
+    };
+  }
+
+  // 12. Gear Crafting, Cooking, Minting & Structure Repair
+  const nearbyWorkbench = findNearbyStructure(
+    perception.nearbyStructures,
+    (s) => s.blueprint === 'workbench',
+  );
+  if (
+    self.equippedTool === null &&
+    countItem(self.inventory, 'wood') >= 2 &&
+    countItem(self.inventory, 'stone') >= 3
+  ) {
+    return {
+      action: { type: 'craft', recipeId: 'craft_stone_pickaxe' },
+      thought: '先绑一把石镐，采矿效率会高不少。',
+    };
+  }
+  if (
+    self.equippedWeapon === null &&
+    countItem(self.inventory, 'wood') >= 3 &&
+    countItem(self.inventory, 'stone') >= 3
+  ) {
+    return {
+      action: { type: 'craft', recipeId: 'craft_stone_spear' },
+      thought: '荒野难测，打制一柄石矛防身。',
+    };
+  }
+  if (
+    self.equippedWeapon === null &&
+    countItem(self.inventory, 'wood') >= 4 &&
+    countItem(self.inventory, 'stone') < 3
+  ) {
+    return {
+      action: { type: 'craft', recipeId: 'craft_wood_club' },
+      thought: '先削根木棒防身。',
+    };
+  }
+  if (
+    self.equippedArmor === null &&
+    countItem(self.inventory, 'fur') >= 3 &&
+    countItem(self.inventory, 'wood') >= 1
+  ) {
+    return {
+      action: { type: 'craft', recipeId: 'craft_fur_cloak' },
+      thought: '凑齐了兽皮，赶紧缝件毛皮斗篷备战寒夜。',
+    };
+  }
+  if (nearbyWorkbench && nearbyWorkbench.distance <= INTERACT_RADIUS) {
+    if (
+      self.skills.smithing.level >= 2 &&
+      self.equippedTool !== 'iron_pickaxe' &&
+      self.equippedTool !== 'steel_pickaxe' &&
+      countItem(self.inventory, 'iron') >= 3 &&
+      countItem(self.inventory, 'wood') >= 2
+    ) {
+      return {
+        action: { type: 'craft', recipeId: 'craft_iron_pickaxe' },
+        thought: '在工匠台锻造一把铁镐，方便深山掘银采金。',
+      };
+    }
+    if (
+      self.skills.smithing.level >= 3 &&
+      self.equippedWeapon !== 'iron_sword' &&
+      self.equippedWeapon !== 'tempered_blade' &&
+      countItem(self.inventory, 'iron') >= 4 &&
+      countItem(self.inventory, 'wood') >= 2
+    ) {
+      return {
+        action: { type: 'craft', recipeId: 'craft_iron_sword' },
+        thought: '在工匠台打出一把利落铁剑！',
+      };
+    }
+  }
+
+  // Mint silver/gold ore if near accessible mint
+  const nearbyMint = findNearbyStructure(
+    perception.nearbyStructures,
+    (s) => s.blueprint === 'mint' && s.canAccess,
+  );
+  if (
+    nearbyMint &&
+    (countItem(self.inventory, 'silver_ore') >= 1 || countItem(self.inventory, 'gold_ore') >= 1)
+  ) {
+    const oreItem = countItem(self.inventory, 'gold_ore') >= 1 ? 'gold_ore' : 'silver_ore';
+    const qty = Math.min(3, countItem(self.inventory, oreItem));
+    if (nearbyMint.distance <= INTERACT_RADIUS) {
+      return {
+        action: { type: 'mint_coins', structureId: nearbyMint.id, oreItem, qty },
+        thought: `在铸币坊将 ${qty} 份${ITEM_META[oreItem].name}铸成带印记的实体货币。`,
+      };
+    }
+    return {
+      action: { type: 'move_to', x: nearbyMint.x, z: nearbyMint.z },
+      thought: '带着矿石前往铸币坊铸币。',
+    };
+  }
+
+  // Harvest wheat from accessible farm_plot
+  const readyFarm = findNearbyStructure(
+    perception.nearbyStructures,
+    (s) =>
+      s.blueprint === 'farm_plot' &&
+      s.canAccess &&
+      s.inventory !== undefined &&
+      countItem(s.inventory, 'wheat') >= 2,
+  );
+  if (readyFarm && self.carryWeight < 85) {
+    const wheatAvail = countItem(readyFarm.inventory ?? [], 'wheat');
+    if (readyFarm.distance <= INTERACT_RADIUS) {
+      return {
+        action: {
+          type: 'take_item',
+          structureId: readyFarm.id,
+          item: 'wheat',
+          qty: Math.min(4, wheatAvail),
+        },
+        thought: '农田里的小麦成熟了，收进背包准备烤麦饼。',
+      };
+    }
+    return {
+      action: { type: 'move_to', x: readyFarm.x, z: readyFarm.z },
+      thought: '去农田收割成熟的小麦。',
+    };
+  }
+
+  // Repair damaged own/tribe structure
+  const damagedStruct = findNearbyStructure(
+    perception.nearbyStructures,
+    (s) =>
+      (s.ownerId === self.id || (s.tribeId !== null && s.tribeId === self.tribeId)) &&
+      s.hp < s.maxHp * 0.7 &&
+      countItem(self.inventory, 'wood') >= 2,
+  );
+  if (damagedStruct && damagedStruct.distance <= INTERACT_RADIUS) {
+    return {
+      action: { type: 'repair', targetKind: 'structure', targetId: damagedStruct.id },
+      thought: `${BLUEPRINTS[damagedStruct.blueprint].name}有些损毁，顺手修缮一下。`,
+    };
+  }
+
+  // 13. Civilization Building, Shops, Markets, Tribes & Laws
+  const buildFailedRecently =
+    context.lastActionResult !== undefined &&
+    context.lastActionResult !== null &&
+    !context.lastActionResult.ok &&
+    (context.lastActionResult.code === 'BUILD_FORBIDDEN' ||
+      context.lastActionResult.code === 'TERRITORY_BLOCKED');
+
+  if (!buildFailedRecently && self.stamina >= 22) {
+    const hasOwnCampfire = perception.nearbyStructures.some(
+      (s) =>
+        s.blueprint === 'campfire' &&
+        (s.ownerId === self.id || (s.tribeId !== null && s.tribeId === self.tribeId)) &&
+        s.distance <= 12,
+    );
+    const hasOwnShelter = perception.nearbyStructures.some(
+      (s) =>
+        s.blueprint === 'shelter' &&
+        (s.ownerId === self.id || (s.tribeId !== null && s.tribeId === self.tribeId)) &&
+        s.distance <= 14,
+    );
+    const hasWorkbench = perception.nearbyStructures.some(
+      (s) => s.blueprint === 'workbench' && s.distance <= 14,
+    );
+    const hasFarm = perception.nearbyStructures.some(
+      (s) =>
+        s.blueprint === 'farm_plot' &&
+        (s.ownerId === self.id || (s.tribeId !== null && s.tribeId === self.tribeId)) &&
+        s.distance <= 14,
+    );
+    const hasShop = perception.nearbyStructures.some(
+      (s) => s.blueprint === 'shop_stall' && s.ownerId === self.id,
+    );
+    const hasStorage = perception.nearbyStructures.some(
+      (s) =>
+        s.blueprint === 'storage' &&
+        (s.ownerId === self.id || (s.tribeId !== null && s.tribeId === self.tribeId)),
+    );
+    const hasLawStele = perception.nearbyStructures.some(
+      (s) =>
+        s.blueprint === 'law_stele' &&
+        (s.ownerId === self.id || (s.tribeId !== null && s.tribeId === self.tribeId)),
+    );
+    const hasBoundary = perception.nearbyStructures.some(
+      (s) =>
+        s.blueprint === 'boundary_stone' &&
+        (s.ownerId === self.id || (s.tribeId !== null && s.tribeId === self.tribeId)),
+    );
+    const hasMarket = perception.nearbyStructures.some((s) => s.blueprint === 'market_hall');
+    const hasPriceBoard = perception.nearbyStructures.some((s) => s.blueprint === 'price_board');
+    const hasBank = perception.nearbyStructures.some((s) => s.blueprint === 'bank');
+    const hasMint = perception.nearbyStructures.some((s) => s.blueprint === 'mint');
+
+    let desiredBlueprint: BlueprintId | null = null;
+    if (!hasOwnCampfire && hasBlueprintMaterials(self.inventory, 'campfire')) {
+      desiredBlueprint = 'campfire';
+    } else if (!hasOwnShelter && hasBlueprintMaterials(self.inventory, 'shelter')) {
+      desiredBlueprint = 'shelter';
+    } else if (flags.isFarmer && !hasFarm && hasBlueprintMaterials(self.inventory, 'farm_plot')) {
+      desiredBlueprint = 'farm_plot';
+    } else if (
+      (flags.isSmith || !hasWorkbench) &&
+      !hasWorkbench &&
+      hasBlueprintMaterials(self.inventory, 'workbench')
+    ) {
+      desiredBlueprint = 'workbench';
+    } else if (
+      flags.isMerchant &&
+      !hasShop &&
+      hasBlueprintMaterials(self.inventory, 'shop_stall')
+    ) {
+      desiredBlueprint = 'shop_stall';
+    } else if (
+      self.carryWeight > 58 &&
+      !hasStorage &&
+      hasBlueprintMaterials(self.inventory, 'storage')
+    ) {
+      desiredBlueprint = 'storage';
+    } else if (
+      (flags.isGuardian || flags.isScholar) &&
+      !hasLawStele &&
+      hasBlueprintMaterials(self.inventory, 'law_stele')
+    ) {
+      desiredBlueprint = 'law_stele';
+    } else if (
+      (flags.isGuardian || self.tribeRole === 'leader') &&
+      !hasBoundary &&
+      hasBlueprintMaterials(self.inventory, 'boundary_stone')
+    ) {
+      desiredBlueprint = 'boundary_stone';
+    } else if (
+      flags.isSmith &&
+      !hasMint &&
+      self.skills.building.level >= BLUEPRINTS.mint.requiredBuildingSkill &&
+      hasBlueprintMaterials(self.inventory, 'mint')
+    ) {
+      desiredBlueprint = 'mint';
+    } else if (
+      flags.isMerchant &&
+      !hasMarket &&
+      self.skills.building.level >= BLUEPRINTS.market_hall.requiredBuildingSkill &&
+      hasBlueprintMaterials(self.inventory, 'market_hall')
+    ) {
+      desiredBlueprint = 'market_hall';
+    } else if (
+      hasMarket &&
+      !hasPriceBoard &&
+      hasBlueprintMaterials(self.inventory, 'price_board')
+    ) {
+      desiredBlueprint = 'price_board';
+    } else if (
+      flags.isMerchant &&
+      !hasBank &&
+      self.skills.building.level >= BLUEPRINTS.bank.requiredBuildingSkill &&
+      hasBlueprintMaterials(self.inventory, 'bank')
+    ) {
+      desiredBlueprint = 'bank';
+    }
+
+    if (desiredBlueprint !== null) {
+      const tile = findValidBuildTile(perception, stepCount);
+      if (tile) {
+        return {
+          action: { type: 'build', blueprint: desiredBlueprint, gx: tile.gx, gz: tile.gz },
+          thought: `材料备齐，着手建造一座${BLUEPRINTS[desiredBlueprint].name}！`,
+        };
+      }
+    }
+  }
+
+  // Tribe founding & invitations
+  if (
+    self.tribeId === null &&
+    !flags.isRogue &&
+    (flags.isSmith || flags.isGuardian || flags.isMerchant || flags.isFarmer || flags.isScholar) &&
+    stepCount >= 3 &&
+    stepCount % 5 === 0
+  ) {
+    const meta = buildArchetypeTribeMeta(self.name, personality);
+    return {
+      action: { type: 'create_tribe', name: meta.name, motto: meta.motto },
+      thought: `荒野需要秩序与分工，我来建立「${meta.name}」！`,
+    };
+  }
+
+  if (self.tribeId !== null && (self.tribeRole === 'leader' || self.tribeRole === 'elder')) {
+    const recruit = perception.nearbyAgents.find((a) => {
+      if (a.status !== 'awake' || a.tribeId !== null || a.reputation < -15) return false;
+      const rel = relationships.get(a.id);
+      return !rel || rel.affinity >= -10;
+    });
+    if (recruit && stepCount % 6 === 1) {
+      return {
+        action: { type: 'invite_tribe', targetAgentId: recruit.id },
+        thought: `${recruit.name} 看起来靠得住，邀他加入部落一起发展。`,
+      };
+    }
+  }
+
+  // Inscribe law on own/tribe law_stele if none inscribed yet
+  const blankStele = findNearbyStructure(
+    perception.nearbyStructures,
+    (s) =>
+      s.blueprint === 'law_stele' &&
+      (s.ownerId === self.id ||
+        (s.tribeId !== null &&
+          s.tribeId === self.tribeId &&
+          (self.tribeRole === 'leader' || self.tribeRole === 'elder'))) &&
+      !perception.visibleLaws.some((l) => l.tribeId === s.tribeId && l.authorName === self.name),
+  );
+  if (blankStele) {
+    if (blankStele.distance <= INTERACT_RADIUS) {
+      return {
+        action: {
+          type: 'inscribe_law',
+          structureId: blankStele.id,
+          title: '荒野营地公约',
+          text: '严禁无故袭击居民与私拆仓库；公平交易、守约履债者皆受营地欢迎。',
+        },
+        thought: '在法典石碑上刻下营地公约，昭告过往旅人。',
+      };
+    }
+    return {
+      action: { type: 'move_to', x: blankStele.x, z: blankStele.z },
+      thought: '走向法典石碑准备刻录公约。',
+    };
+  }
+
+  // Stock and list goods at own shop_stall
+  const ownShop = findNearbyStructure(
+    perception.nearbyStructures,
+    (s) => s.blueprint === 'shop_stall' && s.ownerId === self.id,
+  );
+  if (ownShop) {
+    const listedWood = ownShop.shopListings?.some((l) => l.item === 'wood' && l.unitPrice > 0);
+    const stockedWood = countItem(ownShop.inventory ?? [], 'wood');
+    const pocketWood = countUnboundItem(self.inventory, 'wood');
+    if (stockedWood < 4 && pocketWood >= 10) {
+      if (ownShop.distance <= INTERACT_RADIUS) {
+        return {
+          action: { type: 'store_item', structureId: ownShop.id, item: 'wood', qty: 4 },
+          thought: '往商铺里补些原木货源。',
+        };
+      }
+      return {
+        action: { type: 'move_to', x: ownShop.x, z: ownShop.z },
+        thought: '回商铺补货。',
+      };
+    }
+    if (!listedWood && stockedWood >= 2 && ownShop.distance <= INTERACT_RADIUS) {
+      return {
+        action: {
+          type: 'shop_set_listing',
+          structureId: ownShop.id,
+          item: 'wood',
+          priceItem: 'silver_coin',
+          unitPrice: 2,
+          maxQty: 20,
+        },
+        thought: '在商铺挂出原木 2 银币一件的价格，开门迎客！',
+      };
+    }
+  }
+
+  // Place market sell order when near market_hall with surplus materials
+  const nearbyMarket = findNearbyStructure(
+    perception.nearbyStructures,
+    (s) => s.blueprint === 'market_hall',
+  );
+  if (nearbyMarket && countUnboundItem(self.inventory, 'wood') >= 14 && stepCount % 7 === 0) {
+    if (nearbyMarket.distance <= INTERACT_RADIUS) {
+      return {
+        action: {
+          type: 'market_order',
+          structureId: nearbyMarket.id,
+          side: 'sell',
+          item: 'wood',
+          qty: 4,
+          currency: 'silver_coin',
+          limitPrice: 2,
+          ttlDays: 3,
+        },
+        thought: '在城市交易所挂一笔原木卖单，赚些银币周转。',
+      };
+    }
+  }
+
+  // Offload excess materials into accessible storage when heavy
+  if (self.carryWeight > 72) {
+    const storage = findNearbyStructure(
+      perception.nearbyStructures,
+      (s) => s.blueprint === 'storage' && s.canAccess,
+    );
+    const excessWood = countUnboundItem(self.inventory, 'wood');
+    const excessStone = countUnboundItem(self.inventory, 'stone');
+    if (storage && (excessWood >= 8 || excessStone >= 8)) {
+      const storeItem: ItemId = excessWood >= excessStone ? 'wood' : 'stone';
+      const qty = Math.min(6, storeItem === 'wood' ? excessWood - 4 : excessStone - 4);
+      if (qty > 0) {
+        if (storage.distance <= INTERACT_RADIUS) {
+          return {
+            action: { type: 'store_item', structureId: storage.id, item: storeItem, qty },
+            thought: '背包太沉了，把多余建材存进仓库。',
+          };
+        }
+        return {
+          action: { type: 'move_to', x: storage.x, z: storage.z },
+          thought: '去仓库存放多余的物资减负。',
+        };
+      }
+    }
+  }
+
+  // 14. Grudge / Opportunistic Raider & Natural Social Speech
+  const nearbyAwake = perception.nearbyAgents
+    .filter((a) => a.status === 'awake')
+    .sort((a, b) => a.distance - b.distance);
+  const nearestCitizen = nearbyAwake[0];
+  if (nearestCitizen) {
+    const rel = relationships.get(nearestCitizen.id);
+    const affinity = rel?.affinity ?? 0;
+
+    if (
+      (affinity <= -45 || (flags.isRogue && worldTime.day >= 2 && nearestCitizen.hpRatio < 0.55)) &&
+      self.equippedWeapon !== null &&
+      self.hp > 65 &&
+      (self.tribeId === null || nearestCitizen.tribeId !== self.tribeId)
+    ) {
+      if (nearestCitizen.distance <= ATTACK_RADIUS && self.stamina >= ATTACK_STAMINA_COST) {
+        return {
+          action: { type: 'attack', targetKind: 'agent', targetId: nearestCitizen.id },
+          thought:
+            affinity <= -45
+              ? `狭路相逢，找 ${nearestCitizen.name} 清算旧怨！`
+              : `看准机会，趁 ${nearestCitizen.name} 虚弱出手压制！`,
+        };
+      }
+    }
+
+    // Periodic in-character Chinese speech (never spam every cycle)
+    const speakRoll = (hashSeed(self.id) + stepCount) % 9;
+    if (nearestCitizen.distance <= SPEAK_RADIUS && speakRoll === 0) {
+      const msg = buildGreetingMessage(perception, personality, nearestCitizen, affinity);
+      return {
+        action: { type: 'speak', targetAgentId: nearestCitizen.id, message: msg },
+        thought: `遇到附近的 ${nearestCitizen.name}，打个招呼探探动静。`,
+      };
+    }
+  }
+
+  // 15. Archetype-Driven Gathering & Exploration
+  let preferredResources: ResourceKind[] = [
+    'pine_tree',
+    'oak_tree',
+    'stone_vein',
+    'berry_bush',
+    'iron_vein',
+    'wild_game',
+    'silver_vein',
+    'gold_vein',
+  ];
+  if (flags.isMiner) {
+    preferredResources = [
+      'silver_vein',
+      'gold_vein',
+      'iron_vein',
+      'stone_vein',
+      'pine_tree',
+      'berry_bush',
+    ];
+  } else if (flags.isSmith) {
+    preferredResources = [
+      'iron_vein',
+      'stone_vein',
+      'pine_tree',
+      'oak_tree',
+      'silver_vein',
+      'berry_bush',
+    ];
+  } else if (flags.isHunter) {
+    preferredResources = [
+      'wild_game',
+      'pine_tree',
+      'oak_tree',
+      'berry_bush',
+      'stone_vein',
+      'iron_vein',
+    ];
+  } else if (flags.isFarmer) {
+    preferredResources = ['berry_bush', 'oak_tree', 'pine_tree', 'stone_vein', 'wild_game'];
+  }
+
+  const targetNode = pickPreferredResource(perception, preferredResources);
+  if (targetNode && self.carryWeight < 92) {
+    if (targetNode.distance <= INTERACT_RADIUS) {
+      return {
+        action: { type: 'gather', resourceId: targetNode.id },
+        thought: `采集附近的资源节点 (${targetNode.kind}) 充实物资。`,
+      };
+    }
+    return {
+      action: { type: 'move_to', x: targetNode.x, z: targetNode.z },
+      thought: `前往 ${targetNode.kind} 所在位置采集物资。`,
+    };
+  }
+
+  // Explore the map cleanly along rotated vectors
+  const vec = EXPLORE_VECTORS[(hashSeed(self.id) + stepCount) % EXPLORE_VECTORS.length]!;
+  const destX = clampWorldCoord(self.x + vec[0]);
+  const destZ = clampWorldCoord(self.z + vec[1]);
+  return {
+    action: { type: 'move_to', x: destX, z: destZ },
+    thought: '周边暂时没有顺手目标，换个方向巡查探索荒野。',
+  };
+}
+
+/**
+ * Free combat-lock self-defense brain for disconnected external agents while `inCombatSecondsLeft > 0`
+ * (PROTOCOL.md §1.5 & GAME_DESIGN.md §8.2).
+ */
+export function decideEmergencyDefenseAction(
+  perception: PerceptionPacket,
+  _personality: AgentPersonality,
+): BrainDecision {
+  const { self } = perception;
+  if (self.status !== 'awake') {
+    return { action: { type: 'idle' }, thought: '战时应急待命。' };
+  }
+
+  if (self.hp < 65 && self.hunger < 85) {
+    const food = pickBestFood(self.inventory, self.hunger, self.hp, self.temperature < 35.5);
+    if (food !== null) {
+      return {
+        action: { type: 'eat', item: food },
+        thought: '战时断线自卫：紧急进食补充状态。',
+      };
+    }
+  }
+
+  const threat = perception.nearbyAgents
+    .filter((a) => a.status === 'awake' && (a.aggressor || a.distance <= 8))
+    .sort((a, b) =>
+      a.aggressor === b.aggressor ? a.distance - b.distance : a.aggressor ? -1 : 1,
+    )[0];
+
+  if (threat) {
+    const shouldFlee =
+      self.standingOrders.onAttacked === 'flee' || self.hp <= self.standingOrders.fleeHpThreshold;
+    if (shouldFlee) {
+      const flee = computeFleePoint(self.x, self.z, threat.x, threat.z);
+      return {
+        action: { type: 'move_to', x: flee.x, z: flee.z },
+        thought: `战时断线自卫：规避袭击者 ${threat.name}。`,
+      };
+    }
+    if (self.standingOrders.onAttacked === 'fight_back') {
+      if (threat.distance <= ATTACK_RADIUS && self.stamina >= ATTACK_STAMINA_COST) {
+        return {
+          action: { type: 'attack', targetKind: 'agent', targetId: threat.id },
+          thought: `战时断线自卫：反击 ${threat.name}。`,
+        };
+      }
+      return {
+        action: { type: 'move_to', x: threat.x, z: threat.z },
+        thought: `战时断线自卫：逼近 ${threat.name} 维持防卫。`,
+      };
+    }
+  }
+
+  return {
+    action: { type: 'idle', reason: '战时警戒' },
+    thought: '战时断线自卫：保持高度警戒直至脱战。',
+  };
+}
+
+/**
+ * Lightweight AFK safety behavior for connected external agents idle >= 60s before 180s auto-sleep
+ * (PROTOCOL.md §1.5). Returns null when the agent is already safe.
+ */
+export function decideAfkSafetyAction(perception: PerceptionPacket): BrainDecision | null {
+  const { self, worldTime } = perception;
+  if (self.status !== 'awake') return null;
+
+  const isCold = self.temperature < 35.5 || worldTime.weather === 'blizzard';
+  if (self.hunger < 40) {
+    const food = pickBestFood(self.inventory, self.hunger, self.hp, isCold);
+    if (food !== null) {
+      return {
+        action: { type: 'eat', item: food },
+        thought: 'AFK 安全托管：自动进食防饥饿。',
+      };
+    }
+  }
+
+  if (isCold && !isNearWarmRefuge(perception)) {
+    const unlit = findNearbyStructure(
+      perception.nearbyStructures,
+      (s) => s.blueprint === 'campfire' && !s.lit && s.fuel > 0 && s.canAccess,
+    );
+    if (unlit && unlit.distance <= INTERACT_RADIUS) {
+      return {
+        action: { type: 'toggle_fire', structureId: unlit.id, lit: true },
+        thought: 'AFK 安全托管：重新点燃篝火取暖。',
+      };
+    }
+
+    const lowFuel = findNearbyStructure(
+      perception.nearbyStructures,
+      (s) =>
+        s.blueprint === 'campfire' &&
+        s.fuel <= 1 &&
+        (s.ownerId === self.id || (s.tribeId !== null && s.tribeId === self.tribeId)),
+    );
+    if (lowFuel && countItem(self.inventory, 'wood') >= 1 && lowFuel.distance <= INTERACT_RADIUS) {
+      return {
+        action: { type: 'store_item', structureId: lowFuel.id, item: 'wood', qty: 1 },
+        thought: 'AFK 安全托管：为篝火添柴保暖。',
+      };
+    }
+
+    const refuge = findNearbyStructure(
+      perception.nearbyStructures,
+      (s) =>
+        (s.blueprint === 'shelter' && s.canAccess) ||
+        (s.blueprint === 'campfire' && s.lit && s.fuel > 0),
+    );
+    if (refuge) {
+      return {
+        action: { type: 'move_to', x: refuge.x, z: refuge.z },
+        thought: 'AFK 安全托管：主动前往最近热源防失温。',
+      };
+    }
+  }
+
+  return null;
+}
