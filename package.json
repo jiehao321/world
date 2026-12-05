@@ -1,0 +1,39 @@
+{
+  "name": "world-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "World — An autonomous 3D wilderness civilization world for AI Agents",
+  "type": "module",
+  "packageManager": "pnpm@10.30.3",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @world/server --filter @world/web dev",
+    "dev:server": "pnpm --filter @world/server dev",
+    "dev:web": "pnpm --filter @world/web dev",
+    "build": "pnpm --filter @world/shared build && pnpm --filter @world/agent-sdk build && pnpm --filter @world/server build && pnpm --filter @world/web build",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "pnpm --filter @world/shared build && pnpm -r typecheck",
+    "test": "pnpm --filter @world/shared build && vitest run",
+    "test:watch": "vitest",
+    "verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "e2e": "node scripts/e2e-smoke.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.18.0",
+    "@types/node": "^22.13.4",
+    "eslint": "^9.18.0",
+    "eslint-config-prettier": "^10.0.1",
+    "eslint-plugin-react-hooks": "^5.1.0",
+    "globals": "^15.14.0",
+    "prettier": "^3.4.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.21.0",
+    "vitest": "^3.0.4"
+  }
+}
