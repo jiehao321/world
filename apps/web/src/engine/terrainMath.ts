@@ -77,7 +77,9 @@ export function buildTerrainHeightSampler(terrain: TerrainSummary): TerrainHeigh
 }
 
 /**
- * Samples the continuous bilinear surface elevation matching the rendered terrain mesh at world `(x, z)`.
+ * Samples the exact faceted triangle-plane surface elevation matching `TerrainMesh` at world `(x, z)`.
+ * Matches the quad diagonal split `(x0,z0)-(x0,z1)-(x1,z0)` (`tx + tz <= 1`) and
+ * `(x1,z0)-(x0,z1)-(x1,z1)` (`tx + tz > 1`) with zero saddle-point error on steep slopes.
  */
 export function sampleTerrainHeight(
   sampler: TerrainHeightSampler | null,
@@ -100,7 +102,8 @@ export function sampleTerrainHeight(
   const h01 = vertexHeights[(gz + 1) * stride + gx] ?? 0;
   const h11 = vertexHeights[(gz + 1) * stride + (gx + 1)] ?? 0;
 
-  const top = h00 * (1 - tx) + h10 * tx;
-  const bot = h01 * (1 - tx) + h11 * tx;
-  return top * (1 - tz) + bot * tz;
+  if (tx + tz <= 1) {
+    return h00 + (h10 - h00) * tx + (h01 - h00) * tz;
+  }
+  return h11 + (h01 - h11) * (1 - tx) + (h10 - h11) * (1 - tz);
 }

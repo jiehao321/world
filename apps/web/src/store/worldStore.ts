@@ -50,6 +50,7 @@ export interface WorldState {
   speeches: SpeechBubble[];
   combatEffects: CombatEffect[];
   ownerDetails: Map<string, OwnerAgentDetail>;
+  ownerTicks: Map<string, number>;
 }
 
 const MAX_LIVE_CHRONICLES = 300;
@@ -84,6 +85,7 @@ export function createInitialWorldState(): WorldState {
     speeches: [],
     combatEffects: [],
     ownerDetails: new Map(),
+    ownerTicks: new Map(),
   };
 }
 
@@ -171,11 +173,16 @@ export function applyWorldInit(state: WorldState, payload: WorldInitPayload): Wo
     laws.set(l.id, l);
   }
 
-  // Keep owner details only for agents still existing in this snapshot
+  // Keep owner details & ticks only for agents still existing in this snapshot
   const ownerDetails = new Map<string, OwnerAgentDetail>();
+  const ownerTicks = new Map<string, number>();
   for (const [id, detail] of state.ownerDetails.entries()) {
     if (agents.has(id)) {
       ownerDetails.set(id, detail);
+      const prevTick = state.ownerTicks.get(id);
+      if (prevTick !== undefined) {
+        ownerTicks.set(id, prevTick);
+      }
     }
   }
 
@@ -200,15 +207,18 @@ export function applyWorldInit(state: WorldState, payload: WorldInitPayload): Wo
     speeches: payload.speeches.map((s) => ({ ...s })),
     combatEffects: [],
     ownerDetails,
+    ownerTicks,
   };
 }
 
 export function applyWorldTick(state: WorldState, payload: WorldTickPayload): WorldState {
   const agents = new Map(state.agents);
   const ownerDetails = new Map(state.ownerDetails);
+  const ownerTicks = new Map(state.ownerTicks);
   for (const removeId of payload.agentsDelta.removeIds) {
     agents.delete(removeId);
     ownerDetails.delete(removeId);
+    ownerTicks.delete(removeId);
   }
   for (const agent of payload.agentsDelta.upsert) {
     agents.set(agent.id, agent);
@@ -282,15 +292,26 @@ export function applyWorldTick(state: WorldState, payload: WorldTickPayload): Wo
     speeches: payload.speeches.map((s) => ({ ...s })),
     combatEffects: payload.combatEffects.map((e) => ({ ...e })),
     ownerDetails,
+    ownerTicks,
   };
 }
 
-export function applyOwnerDetail(state: WorldState, detail: OwnerAgentDetail): WorldState {
+export function applyOwnerDetail(
+  state: WorldState,
+  detail: OwnerAgentDetail,
+  ownerTick?: number,
+): WorldState {
   const ownerDetails = new Map(state.ownerDetails);
   ownerDetails.set(detail.id, detail);
+  let ownerTicks = state.ownerTicks;
+  if (ownerTick !== undefined) {
+    ownerTicks = new Map(state.ownerTicks);
+    ownerTicks.set(detail.id, ownerTick);
+  }
   return {
     ...state,
     ownerDetails,
+    ownerTicks,
   };
 }
 

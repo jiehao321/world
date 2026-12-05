@@ -40,7 +40,8 @@ export class InputPicker {
 
   private downX = 0;
   private downY = 0;
-  private isPrimaryDown = false;
+  private activePointerId: number | null = null;
+  private dragged = false;
 
   constructor(
     domElement: HTMLElement,
@@ -54,27 +55,53 @@ export class InputPicker {
     this.onSelect = onSelect;
 
     this.domElement.addEventListener('pointerdown', this.handlePointerDown);
+    this.domElement.addEventListener('pointermove', this.handlePointerMove);
     this.domElement.addEventListener('pointerup', this.handlePointerUp);
+    this.domElement.addEventListener('pointercancel', this.handlePointerCancel);
   }
 
   dispose(): void {
     this.domElement.removeEventListener('pointerdown', this.handlePointerDown);
+    this.domElement.removeEventListener('pointermove', this.handlePointerMove);
     this.domElement.removeEventListener('pointerup', this.handlePointerUp);
+    this.domElement.removeEventListener('pointercancel', this.handlePointerCancel);
   }
 
   private readonly handlePointerDown = (event: PointerEvent): void => {
     if (event.button !== 0) return;
-    this.isPrimaryDown = true;
+    if (this.activePointerId !== null) {
+      // Multi-touch gesture (pinch/pan) cancels pending single click
+      this.dragged = true;
+      return;
+    }
+    this.activePointerId = event.pointerId;
+    this.dragged = false;
     this.downX = event.clientX;
     this.downY = event.clientY;
   };
 
-  private readonly handlePointerUp = (event: PointerEvent): void => {
-    if (!this.isPrimaryDown || event.button !== 0) return;
-    this.isPrimaryDown = false;
-
+  private readonly handlePointerMove = (event: PointerEvent): void => {
+    if (this.activePointerId !== event.pointerId || this.dragged) return;
     const dist = Math.hypot(event.clientX - this.downX, event.clientY - this.downY);
     if (dist > CLICK_DRAG_THRESHOLD_PX) {
+      this.dragged = true;
+    }
+  };
+
+  private readonly handlePointerCancel = (event: PointerEvent): void => {
+    if (this.activePointerId === event.pointerId) {
+      this.activePointerId = null;
+      this.dragged = false;
+    }
+  };
+
+  private readonly handlePointerUp = (event: PointerEvent): void => {
+    if (this.activePointerId !== event.pointerId || event.button !== 0) return;
+    this.activePointerId = null;
+
+    const endDist = Math.hypot(event.clientX - this.downX, event.clientY - this.downY);
+    if (this.dragged || endDist > CLICK_DRAG_THRESHOLD_PX) {
+      this.dragged = false;
       return;
     }
 

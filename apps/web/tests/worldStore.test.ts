@@ -17,6 +17,7 @@ import {
   type WorldTickPayload,
 } from '@world/shared';
 import { buildTerrainHeightSampler, sampleTerrainHeight } from '../src/engine/terrainMath.js';
+import { ObserverWsClient } from '../src/lib/wsClient.js';
 import {
   getOwnerSecret,
   listOwnedAgentIds,
@@ -275,8 +276,9 @@ describe('worldStore reducers', () => {
       llmConfigured: false,
       circuitBreakerActive: false,
     };
-    state = applyOwnerDetail(state, ownerDetail);
+    state = applyOwnerDetail(state, ownerDetail, 240);
     expect(state.ownerDetails.has('agt_01')).toBe(true);
+    expect(state.ownerTicks.get('agt_01')).toBe(240);
 
     const loot: PublicLootBagSummary = {
       id: 'loot_01',
@@ -426,6 +428,7 @@ describe('worldStore reducers', () => {
     expect(next.worldTime.weather).toBe('blizzard');
     expect(next.agents.has('agt_01')).toBe(false);
     expect(next.ownerDetails.has('agt_01')).toBe(false);
+    expect(next.ownerTicks.has('agt_01')).toBe(false);
     expect(next.agents.size).toBe(2);
     expect(getCitizenCounts(next.agents)).toEqual({
       total: 2,
@@ -586,5 +589,94 @@ describe('market aggregation & terrain height math', () => {
     expect(meadowY).toBeGreaterThan(0.1);
     expect(riverY).toBeLessThan(fordY);
     expect(sampleTerrainHeight(null, 0, 0)).toBe(0);
+  });
+
+  it('matches exact faceted triangle-plane height on both quad diagonals (zero saddle error)', () => {
+    const terrain = makeTerrain(2);
+    const sampler = buildTerrainHeightSampler(terrain);
+    // Construct a sharp 1-tile saddle (h00=0, h10=2, h01=2, h11=4? use h00=0, h10=2, h01=2, h11=0)
+    // Grid size=2, tileSize=2, halfExtent=2 -> tile (0,0) spans x in [-2,0], z in [-2,0]
+    const stride = sampler.gridSize + 1;
+    sampler.vertexHeights[0 * stride + 0] = 0; // h00
+    sampler.vertexHeights[0 * stride + 1] = 2; // h10
+    sampler.vertexHeights[1 * stride + 0] = 2; // h01
+    sampler.vertexHeights[1 * stride + 1] = 0; // h11
+
+    // Center (tx=0.5, tz=0.5) lies directly on diagonal (x1,z0)-(x0,z1) with height 2.0 (NOT bilinear 1.0!)
+    expect(sampleTerrainHeight(sampler, -1, -1)).toBeCloseTo(2.0, 5);
+    // Upper-left triangle (tx=0.25, tz=0.25 -> tx+tz=0.5 <= 1): 0 + 2*0.25 + 2*0.25 = 1.0
+    expect(sampleTerrainHeight(sampler, -1.5, -1.5)).toBeCloseTo(1.0, 5);
+    // Lower-right triangle (tx=0.75, tz=0.75 -> tx+tz=1.5 > 1): 0 + 2*0.25 + 2*0.25 = 1.0
+    expect(sampleTerrainHeight(sampler, -0.5, -0.5)).toBeCloseTo(1.0, 5);
+  });
+});
+
+describe('ObserverWsClient REST-bootstrap & ownerDetail sync (P1-1 regression)', () => {
+  it('keeps hydrated world entities intact when ingestOwnerDetail runs after ingestWorldInit', () => {
+    let engineInitCount = 0;
+    let latestHudAgents = 0;
+    let latestOwnerTick: number | undefined;
+
+    const client = new ObserverWsClient(
+      {
+        onEngineInit: () => {
+          engineInitCount += 1;
+        },
+        onHudState: (st) => {
+          latestHudAgents = st.agents.size;
+          latestOwnerTick = st.ownerTicks.get('agt_01');
+        },
+      },
+      'ws://127.0.0.1:8787/ws/observer',
+    );
+
+    const init = makeWorldInit();
+    client.ingestWorldInit(init);
+    expect(engineInitCount).toBe(1);
+    expect(client.getState().initialized).toBe(true);
+    expect(latestHudAgents).toBe(1);
+
+    const detail: OwnerAgentDetail = {
+      ...makeAgent({ id: 'agt_01' }),
+      hunger: 80,
+      temperature: 37,
+      stamina: 95,
+      carryWeight: 5,
+      maxCarryWeight: 100,
+      aggressorSecondsLeft: 0,
+      respawnGraceSecondsLeft: 0,
+      personality: {
+        archetype: '开拓者',
+        temperament: '沉着',
+        traits: ['守信'],
+        habits: ['生火'],
+        backstory: '荒野拓荒',
+        rebelliousness: 0.25,
+        thinkIntervalSec: 15,
+      },
+      skills: createInitialSkills(),
+      inventory: [{ item: 'silver_coin', qty: 15, mintMark: 'GENESIS' }],
+      standingOrders: { ...DEFAULT_STANDING_ORDERS },
+      activeTask: null,
+      lastThought: '先建篝火',
+      recentThoughts: [],
+      memories: [],
+      relationships: [],
+      activeContracts: [],
+      pendingWhispersCount: 0,
+      whisperCooldownLeftSec: 0,
+      llmConfigured: false,
+      circuitBreakerActive: false,
+    };
+
+    // Must NOT wipe out agents/structures/terrain previously hydrated by REST overview!
+    client.ingestOwnerDetail(detail, 145);
+    expect(client.getState().agents.size).toBe(1);
+    expect(client.getState().structures.size).toBe(1);
+    expect(client.getState().ownerDetails.get('agt_01')?.lastThought).toBe('先建篝火');
+    expect(latestHudAgents).toBe(1);
+    expect(latestOwnerTick).toBe(145);
+
+    client.dispose();
   });
 });

@@ -9,7 +9,21 @@ import {
   type PublicStructureSummary,
   type TribeEntity,
 } from '@world/shared';
-import { disposeMaterial, disposeObject3D } from './dispose.js';
+import { disableRaycast, disposeMaterial, disposeObject3D } from './dispose.js';
+
+const POINT_LIGHT_POOL_SIZE = 8;
+const MAX_COMBAT_EFFECTS = 64;
+
+interface LightCandidate {
+  x: number;
+  y: number;
+  z: number;
+  color: number;
+  intensity: number;
+  distance: number;
+  decay: number;
+  distSq: number;
+}
 
 interface StructureVisualRecord {
   id: string;
@@ -18,7 +32,6 @@ interface StructureVisualRecord {
   data: PublicStructureSummary;
   flameOuter?: THREE.Mesh;
   flameInner?: THREE.Mesh;
-  fireLight?: THREE.PointLight;
   lockBadge?: THREE.Mesh;
   gateLeaf?: THREE.Group;
   territoryRing?: THREE.Mesh;
@@ -43,7 +56,6 @@ interface LootBagVisualRecord {
 interface CaravanVisualRecord {
   id: string;
   root: THREE.Group;
-  lanternLight?: THREE.PointLight;
   pennant?: THREE.Mesh;
 }
 
@@ -75,6 +87,8 @@ export class StructureRenderer {
   private readonly caravans = new Map<string, CaravanVisualRecord>();
   private readonly effects: TransientCombatVisual[] = [];
   private readonly seenEffectIds = new Set<string>();
+  private readonly lightPool: THREE.PointLight[] = [];
+  private readonly lightCandidates: LightCandidate[] = [];
 
   private selectionRing: THREE.Mesh;
   private selectedKind: 'structure' | 'caravan' | 'loot' | null = null;
@@ -237,7 +251,18 @@ export class StructureRenderer {
     this.selectionRing = new THREE.Mesh(selGeo, selMat);
     this.selectionRing.visible = false;
     this.selectionRing.name = 'StructureSelectionRing';
+    disableRaycast(this.selectionRing);
     this.structuresGroup.add(this.selectionRing);
+
+    // Fixed-size always-visible PointLight pool (idle lights stay visible=true with intensity=0)
+    // so NUM_POINT_LIGHTS never changes and Three.js never triggers PBR shader recompilation.
+    for (let i = 0; i < POINT_LIGHT_POOL_SIZE; i += 1) {
+      const light = new THREE.PointLight(0xff8c38, 0, 14, 1.7);
+      light.visible = true;
+      light.castShadow = false;
+      this.lightPool.push(light);
+      this.structuresGroup.add(light);
+    }
   }
 
   setHeightSampler(sampler: (x: number, z: number) => number): void {
@@ -324,6 +349,7 @@ export class StructureRenderer {
         });
         const glow = new THREE.Mesh(glowGeo, glowMat);
         glow.position.y = 0.05;
+        disableRaycast(glow);
         root.add(glow);
 
         root.position.set(bag.x, y, bag.z);
@@ -364,12 +390,29 @@ export class StructureRenderer {
   }
 
   ingestCombatEffects(effects: readonly CombatEffect[]): void {
+    // Avoid queuing transient meshes while background tab rAF is paused
+    if (typeof document !== 'undefined' && document.hidden) {
+      return;
+    }
+
     for (const fx of effects) {
       if (this.seenEffectIds.has(fx.id)) continue;
       this.seenEffectIds.add(fx.id);
       if (this.seenEffectIds.size > 200) {
         const first = this.seenEffectIds.values().next().value;
         if (first !== undefined) this.seenEffectIds.delete(first);
+      }
+
+      // Enforce hard queue cap so burst combat never grows unbounded
+      while (this.effects.length >= MAX_COMBAT_EFFECTS) {
+        const oldest = this.effects.shift();
+        if (oldest) {
+          this.effectsGroup.remove(oldest.root);
+          disposeObject3D(oldest.root, {
+            skipSharedGeometries: this.sharedGeos,
+            skipSharedMaterials: this.sharedMats,
+          });
+        }
       }
 
       const fromY = this.sampleHeight(fx.fromX, fx.fromZ) + (fx.kind === 'arrow' ? 3.2 : 1.0);
@@ -434,15 +477,13 @@ export class StructureRenderer {
 
   update(dt: number, camera: THREE.Camera): void {
     this.elapsed += dt;
+    this.lightCandidates.length = 0;
 
     for (const rec of this.structures.values()) {
       if (rec.blueprint === 'campfire' && rec.flameOuter && rec.flameInner) {
         const isLit = rec.data.lit && rec.data.fuel > 0;
         rec.flameOuter.visible = isLit;
         rec.flameInner.visible = isLit;
-        if (rec.fireLight) {
-          rec.fireLight.visible = isLit;
-        }
         if (isLit) {
           const flicker =
             0.88 +
@@ -451,9 +492,22 @@ export class StructureRenderer {
           rec.flameOuter.scale.set(0.52 * flicker, 0.82 * flicker, 0.52 * flicker);
           rec.flameInner.scale.set(0.32 * flicker, 0.56 * flicker, 0.32 * flicker);
           rec.flameOuter.rotation.y = this.elapsed * 2.1;
-          if (rec.fireLight) {
-            rec.fireLight.intensity = 4.5 * flicker;
-          }
+
+          const lx = rec.root.position.x;
+          const ly = rec.root.position.y + 1.05;
+          const lz = rec.root.position.z;
+          const dx = lx - camera.position.x;
+          const dz = lz - camera.position.z;
+          this.lightCandidates.push({
+            x: lx,
+            y: ly,
+            z: lz,
+            color: 0xff8c38,
+            intensity: 4.5 * flicker,
+            distance: 13,
+            decay: 1.7,
+            distSq: dx * dx + dz * dz,
+          });
         }
       }
 
@@ -485,8 +539,38 @@ export class StructureRenderer {
       if (c.pennant) {
         c.pennant.rotation.y = Math.sin(this.elapsed * 3.1) * 0.25;
       }
-      if (c.lanternLight) {
-        c.lanternLight.intensity = 3.2 + Math.sin(this.elapsed * 7.4) * 0.4;
+      const lx = c.root.position.x;
+      const ly = c.root.position.y + 1.65;
+      const lz = c.root.position.z + 1.55;
+      const dx = lx - camera.position.x;
+      const dz = lz - camera.position.z;
+      this.lightCandidates.push({
+        x: lx,
+        y: ly,
+        z: lz,
+        color: 0xffbe55,
+        intensity: 3.2 + Math.sin(this.elapsed * 7.4) * 0.4,
+        distance: 16,
+        decay: 1.6,
+        distSq: dx * dx + dz * dz,
+      });
+    }
+
+    // Assign closest active heat/lantern sources to the fixed PointLight pool
+    if (this.lightCandidates.length > POINT_LIGHT_POOL_SIZE) {
+      this.lightCandidates.sort((a, b) => a.distSq - b.distSq);
+    }
+    for (let i = 0; i < this.lightPool.length; i += 1) {
+      const light = this.lightPool[i]!;
+      const cand = this.lightCandidates[i];
+      if (cand) {
+        light.position.set(cand.x, cand.y, cand.z);
+        light.color.setHex(cand.color);
+        light.intensity = cand.intensity;
+        light.distance = cand.distance;
+        light.decay = cand.decay;
+      } else {
+        light.intensity = 0;
       }
     }
 
@@ -596,6 +680,12 @@ export class StructureRenderer {
     }
     this.effects.length = 0;
 
+    for (const light of this.lightPool) {
+      this.structuresGroup.remove(light);
+      light.dispose();
+    }
+    this.lightPool.length = 0;
+
     this.selectionRing.geometry.dispose();
     disposeMaterial(this.selectionRing.material);
 
@@ -702,9 +792,6 @@ export class StructureRenderer {
           undefined,
           false,
         );
-        rec.fireLight = new THREE.PointLight(0xff8c38, 4.5, 13, 1.7);
-        rec.fireLight.position.set(0, 1.0, 0);
-        root.add(rec.fireLight);
         break;
       }
       case 'shelter': {
@@ -898,6 +985,7 @@ export class StructureRenderer {
         });
         const ring = new THREE.Mesh(this.geoBoundaryRing, ringMat);
         ring.position.y = 0.22;
+        disableRaycast(ring);
         root.add(ring);
 
         const discMat = new THREE.MeshBasicMaterial({
@@ -911,6 +999,7 @@ export class StructureRenderer {
         });
         const disc = new THREE.Mesh(this.geoBoundaryDisc, discMat);
         disc.position.y = 0.2;
+        disableRaycast(disc);
         root.add(disc);
 
         rec.territoryRing = ring;
@@ -1215,11 +1304,13 @@ export class StructureRenderer {
     const hpBg = new THREE.Mesh(hpBgGeo, hpBgMat);
     hpBg.position.set(0, 3.2, 0);
     hpBg.visible = false;
+    disableRaycast(hpBg);
 
     const hpFillGeo = new THREE.PlaneGeometry(1.42, 0.1);
     const hpFillMat = new THREE.MeshBasicMaterial({ color: 0x4ade80, side: THREE.DoubleSide });
     const hpFill = new THREE.Mesh(hpFillGeo, hpFillMat);
     hpFill.position.z = 0.01;
+    disableRaycast(hpFill);
     hpBg.add(hpFill);
     root.add(hpBg);
     rec.hpBarBg = hpBg;
@@ -1240,7 +1331,6 @@ export class StructureRenderer {
       const isLit = s.lit && s.fuel > 0;
       if (rec.flameOuter) rec.flameOuter.visible = isLit;
       if (rec.flameInner) rec.flameInner.visible = isLit;
-      if (rec.fireLight) rec.fireLight.visible = isLit;
     }
 
     if (
@@ -1336,10 +1426,6 @@ export class StructureRenderer {
       false,
     );
 
-    const lanternLight = new THREE.PointLight(0xffbe55, 3.2, 16, 1.6);
-    lanternLight.position.set(0, 1.6, 1.6);
-    root.add(lanternLight);
-
-    return { id: c.id, root, lanternLight, pennant };
+    return { id: c.id, root, pennant };
   }
 }

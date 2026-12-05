@@ -156,6 +156,9 @@ export class WorldScene {
   private readonly tmpForward = new THREE.Vector3();
   private readonly tmpRight = new THREE.Vector3();
   private readonly tmpPan = new THREE.Vector3();
+  private readonly tmpFollowPos = new THREE.Vector3();
+  private readonly tmpFollowTarget = new THREE.Vector3();
+  private readonly tmpFollowDelta = new THREE.Vector3();
   private readonly tmpTargetSky = new THREE.Color();
   private readonly tmpTargetFog = new THREE.Color();
 
@@ -234,6 +237,7 @@ export class WorldScene {
     });
     this.snowPoints = new THREE.Points(snowGeo, this.snowMat);
     this.snowPoints.visible = false;
+    this.snowPoints.frustumCulled = false;
     this.scene.add(this.snowPoints);
 
     // Rain streak particle system
@@ -261,6 +265,7 @@ export class WorldScene {
     });
     this.rainLines = new THREE.LineSegments(rainGeo, this.rainMat);
     this.rainLines.visible = false;
+    this.rainLines.frustumCulled = false;
     this.scene.add(this.rainLines);
 
     this.scene.add(this.terrainMesh.group);
@@ -330,6 +335,8 @@ export class WorldScene {
 
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('blur', this.handleWindowBlur);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => {
@@ -346,6 +353,7 @@ export class WorldScene {
 
   applyWorldInit(payload: WorldInitPayload, state: WorldState): void {
     this.currentWorldTime = { ...payload.worldTime };
+    if (!this.renderer) return;
     this.terrainMesh.build(payload.terrain, state.resources.values());
 
     const samplerFn = (x: number, z: number): number => this.terrainMesh.sampleHeight(x, z);
@@ -360,6 +368,7 @@ export class WorldScene {
 
   applyWorldTick(payload: WorldTickPayload, state: WorldState): void {
     this.currentWorldTime = { ...payload.worldTime };
+    if (!this.renderer) return;
 
     if (payload.resourcesDelta.length > 0) {
       this.terrainMesh.updateResourceAmounts(payload.resourcesDelta);
@@ -448,6 +457,8 @@ export class WorldScene {
 
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('blur', this.handleWindowBlur);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     window.removeEventListener('resize', this.handleResize);
 
     this.resizeObserver?.disconnect();
@@ -462,6 +473,9 @@ export class WorldScene {
     this.terrainMesh.dispose();
     this.structureRenderer.dispose();
     this.agentRenderer.dispose();
+
+    this.sunLight.dispose();
+    this.hemiLight.dispose();
 
     this.starPoints.geometry.dispose();
     disposeMaterial(this.starMat);
@@ -491,6 +505,7 @@ export class WorldScene {
   };
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (isTypingTarget(event.target)) return;
     const key = event.key.toLowerCase();
     if (
@@ -510,6 +525,16 @@ export class WorldScene {
 
   private readonly handleKeyUp = (event: KeyboardEvent): void => {
     this.pressedKeys.delete(event.key.toLowerCase());
+  };
+
+  private readonly handleWindowBlur = (): void => {
+    this.pressedKeys.clear();
+  };
+
+  private readonly handleVisibilityChange = (): void => {
+    if (document.hidden) {
+      this.pressedKeys.clear();
+    }
   };
 
   private readonly animate = (nowMs: number): void => {
@@ -546,15 +571,15 @@ export class WorldScene {
       return;
     }
 
-    // 2. Follow selected agent smooth third-person tracking
+    // 2. Follow selected agent smooth third-person tracking (zero per-frame allocations)
     if (this.followAgentId) {
-      const pos = this.agentRenderer.getAgentWorldPosition(this.followAgentId);
+      const pos = this.agentRenderer.getAgentWorldPosition(this.followAgentId, this.tmpFollowPos);
       if (pos) {
-        const desiredTarget = new THREE.Vector3(pos.x, pos.y + 1.0, pos.z);
-        const delta = desiredTarget.clone().sub(this.controls.target);
+        this.tmpFollowTarget.set(pos.x, pos.y + 1.0, pos.z);
+        this.tmpFollowDelta.subVectors(this.tmpFollowTarget, this.controls.target);
         const step = Math.min(1, dt * 6.5);
-        this.controls.target.addScaledVector(delta, step);
-        this.camera.position.addScaledVector(delta, step);
+        this.controls.target.addScaledVector(this.tmpFollowDelta, step);
+        this.camera.position.addScaledVector(this.tmpFollowDelta, step);
       }
     }
 

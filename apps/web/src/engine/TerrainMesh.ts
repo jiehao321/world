@@ -142,6 +142,7 @@ export class TerrainMesh {
     }
     for (const rGroup of this.resourceGroups.values()) {
       for (const batch of rGroup.batches) {
+        batch.mesh.dispose();
         batch.mesh.geometry.dispose();
         disposeMaterial(batch.mesh.material);
         this.group.remove(batch.mesh);
@@ -330,6 +331,7 @@ export class TerrainMesh {
       const mesh = new THREE.InstancedMesh(geo, mat, count);
       mesh.castShadow = castShadow;
       mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       mesh.name = `Resource_${kind}`;
       return mesh;

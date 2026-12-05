@@ -42,10 +42,15 @@ export interface CreateAgentModalProps {
   onOpenExternalWithToken: (token: string) => void;
 }
 
-function splitTagList(raw: string, maxItems: number, fallback: string[]): string[] {
+function splitTagList(
+  raw: string,
+  maxItems: number,
+  maxCodePoints: number,
+  fallback: string[],
+): string[] {
   const parts = raw
     .split(/[,，、\n]+/)
-    .map((s) => s.trim())
+    .map((s) => Array.from(s.trim()).slice(0, maxCodePoints).join('').trim())
     .filter((s) => s.length > 0);
   return parts.length > 0 ? parts.slice(0, maxItems) : fallback;
 }
@@ -203,8 +208,8 @@ export function CreateAgentModal({
       personality: {
         archetype: archetype.trim() || '荒野行者',
         temperament: temperament.trim() || '沉着务实',
-        traits: splitTagList(traitsText, 6, ['谨慎']),
-        habits: splitTagList(habitsText, 5, ['日落前生火']),
+        traits: splitTagList(traitsText, 6, 20, ['谨慎']),
+        habits: splitTagList(habitsText, 5, 40, ['日落前生火']),
         backstory: backstory.trim() || '独自踏入荒野，渴望建起属于自己的立足之地。',
         rebelliousness,
         thinkIntervalSec,
@@ -234,7 +239,7 @@ export function CreateAgentModal({
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
+    <div className="modal-backdrop" onMouseDown={createdResult ? undefined : onClose}>
       <div className="modal-window modal-wide" onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>

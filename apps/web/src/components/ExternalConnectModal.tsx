@@ -31,8 +31,8 @@ export function ExternalConnectModal({ initialToken = '', onClose }: ExternalCon
         {
           mcpServers: {
             world: {
-              command: 'npx',
-              args: ['-y', '@world/agent-sdk', 'world-mcp-bridge'],
+              command: 'node',
+              args: ['./packages/agent-sdk/dist/mcp-bridge.js'],
               env: {
                 WORLD_WS_URL: wsUrl,
                 WORLD_AGENT_TOKEN: displayToken,
@@ -55,18 +55,28 @@ const client = new WorldAgentClient({
   autoReconnect: true,
 });
 
+let acting = false;
+let lastActionAt = 0;
+
 client.on('perception', async (packet) => {
   const { self, nearbyResources } = packet;
   if (self.status !== 'awake' || self.activeTask) return;
+  if (acting || Date.now() - lastActionAt < 2100) return;
 
   const target = nearbyResources[0];
-  if (target) {
+  if (!target) return;
+
+  acting = true;
+  lastActionAt = Date.now();
+  try {
     await client.act(
       target.distance <= 3.2
         ? { type: 'gather', resourceId: target.id }
         : { type: 'move_to', x: target.x, z: target.z },
-      { thought: \`正在前往采集 \${target.kind}\` },
+      \`正在前往采集 \${target.kind}\`,
     );
+  } finally {
+    acting = false;
   }
 });
 
@@ -180,6 +190,11 @@ await client.connect();`,
                 </button>
               </div>
               <pre className="code-block">{mcpJson}</pre>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                注：先执行 <code>pnpm --filter @world/agent-sdk build</code> 生成本地{' '}
+                <code>dist/mcp-bridge.js</code>；发包后也可使用{' '}
+                <code>npx -y --package @world/agent-sdk world-mcp-bridge</code>。
+              </div>
             </div>
           )}
 

@@ -115,6 +115,14 @@ export function InspectorDrawer({
   useEffect(() => {
     if (!selectedAgentId || !savedSecret) return;
     let cancelled = false;
+    let timer: number | null = null;
+
+    const stopPolling = (): void => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
 
     const pollOnce = async (): Promise<void> => {
       try {
@@ -126,6 +134,7 @@ export function InspectorDrawer({
       } catch (err: unknown) {
         if (!cancelled) {
           if (err instanceof ApiError && err.status === 403) {
+            stopPolling();
             setUnlockError('本地保存的 ownerSecret 已失效，请重新输入有效密钥。');
           } else {
             console.warn('[InspectorDrawer] Owner poll failed:', err);
@@ -135,13 +144,13 @@ export function InspectorDrawer({
     };
 
     void pollOnce();
-    const timer = window.setInterval(() => {
+    timer = window.setInterval(() => {
       void pollOnce();
     }, 4000);
 
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stopPolling();
     };
   }, [selectedAgentId, savedSecret, onOwnerDetailPolled]);
 
@@ -578,29 +587,31 @@ export function InspectorDrawer({
               {/* TAB 1: Thoughts, Whispers, Sleep & Delete */}
               {ownerTab === 'thoughts' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  {ownerDetail.activeTask && (
-                    <div
-                      className="badge badge-cyan"
-                      style={{
-                        justifyContent: 'space-between',
-                        borderRadius: 8,
-                        padding: '6px 9px',
-                      }}
-                    >
-                      <span>正在引导：{ownerDetail.activeTask.kind}</span>
-                      <span>
-                        剩余{' '}
-                        {Math.max(
-                          0,
-                          Math.round(
-                            (ownerDetail.activeTask.completesAtTick - worldState.worldTime.tick) *
-                              0.1,
-                          ),
-                        )}
-                        s
-                      </span>
-                    </div>
-                  )}
+                  {ownerDetail.activeTask &&
+                    (() => {
+                      const task = ownerDetail.activeTask;
+                      const realtimeTick =
+                        worldState.ownerTicks.get(agent.id) ?? worldState.worldTime.tick;
+                      const maxTicks = Math.max(1, task.totalTicks);
+                      const remainingTicks = Math.min(
+                        maxTicks,
+                        Math.max(0, task.completesAtTick - realtimeTick),
+                      );
+                      const remainingSec = Math.min(15, Math.round(remainingTicks * 0.1));
+                      return (
+                        <div
+                          className="badge badge-cyan"
+                          style={{
+                            justifyContent: 'space-between',
+                            borderRadius: 8,
+                            padding: '6px 9px',
+                          }}
+                        >
+                          <span>正在引导：{task.kind}</span>
+                          <span>剩余 {remainingSec}s</span>
+                        </div>
+                      );
+                    })()}
 
                   {/* Whisper Composer */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -719,15 +730,17 @@ export function InspectorDrawer({
                       type="button"
                       className="btn btn-sm"
                       style={{ flex: 1 }}
-                      disabled={sleepBusy}
+                      disabled={sleepBusy || agent.status === 'dead'}
                       onClick={() => void handleToggleSleep()}
                     >
                       {agent.status === 'awake' ? <Moon size={12} /> : <Sun size={12} />}
-                      {agent.status === 'awake'
-                        ? '归巢休眠'
-                        : agent.status === 'soul'
-                          ? '唤醒魂魄重生'
-                          : '立即唤醒'}
+                      {agent.status === 'dead'
+                        ? '等待复活中'
+                        : agent.status === 'awake'
+                          ? '归巢休眠'
+                          : agent.status === 'soul'
+                            ? '唤醒魂魄重生'
+                            : '立即唤醒'}
                     </button>
 
                     {!confirmDelete ? (

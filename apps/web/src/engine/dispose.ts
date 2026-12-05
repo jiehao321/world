@@ -16,6 +16,10 @@ export function disposeMaterial(material: THREE.Material | THREE.Material[]): vo
   }
 }
 
+export function disableRaycast(obj: THREE.Object3D): void {
+  obj.raycast = () => {};
+}
+
 export function disposeObject3D(
   root: THREE.Object3D,
   options: {
@@ -44,6 +48,9 @@ export function disposeObject3D(
       obj instanceof THREE.Line ||
       obj instanceof THREE.Points
     ) {
+      if (obj instanceof THREE.InstancedMesh) {
+        obj.dispose();
+      }
       if ('geometry' in obj && obj.geometry instanceof THREE.BufferGeometry) {
         if (!options.skipSharedGeometries?.has(obj.geometry)) {
           obj.geometry.dispose();

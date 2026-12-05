@@ -6,7 +6,7 @@ import {
   type SpeechBubble,
   type TribeEntity,
 } from '@world/shared';
-import { disposeMaterial, disposeObject3D } from './dispose.js';
+import { disableRaycast, disposeMaterial, disposeObject3D } from './dispose.js';
 
 interface AgentVisualRecord {
   id: string;
@@ -271,6 +271,7 @@ export class AgentRenderer {
     this.selectionRing = new THREE.Mesh(selGeo, selMat);
     this.selectionRing.visible = false;
     this.selectionRing.name = 'AgentSelectionRing';
+    disableRaycast(this.selectionRing);
     this.group.add(this.selectionRing);
   }
 
@@ -289,9 +290,12 @@ export class AgentRenderer {
     this.ownedAgentIds = new Set(ids);
   }
 
-  getAgentWorldPosition(agentId: string): THREE.Vector3 | null {
+  getAgentWorldPosition(agentId: string, out?: THREE.Vector3): THREE.Vector3 | null {
     const rec = this.agents.get(agentId);
     if (!rec) return null;
+    if (out) {
+      return out.copy(rec.root.position);
+    }
     return rec.root.position.clone();
   }
 
@@ -608,6 +612,7 @@ export class AgentRenderer {
     const zzzSprite = new THREE.Sprite(this.matZzz);
     zzzSprite.position.set(0, 1.25, 0);
     zzzSprite.scale.set(1.15, 0.58, 1);
+    disableRaycast(zzzSprite);
     bedrollGroup.add(zzzSprite);
     bedrollGroup.visible = false;
     root.add(bedrollGroup);
@@ -640,6 +645,7 @@ export class AgentRenderer {
     const aggressorRing = new THREE.Mesh(this.geoFootRing, this.matAggressor);
     aggressorRing.position.y = 0.06;
     aggressorRing.visible = false;
+    disableRaycast(aggressorRing);
     root.add(aggressorRing);
 
     // Nameplate sprite
@@ -677,6 +683,7 @@ export class AgentRenderer {
     speechSprite.scale.set(3.8, 1.15, 1);
     speechSprite.visible = false;
     speechSprite.renderOrder = 12;
+    disableRaycast(speechSprite);
     root.add(speechSprite);
 
     const groundY = this.sampleHeight(agent.x, agent.z);

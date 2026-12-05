@@ -61,9 +61,9 @@ export class ObserverWsClient {
   private status: WsConnectionStatus = 'disconnected';
   private disposed = false;
   private reconnectDelayMs = INITIAL_RECONNECT_MS;
-  private reconnectTimer: number | null = null;
-  private heartbeatTimer: number | null = null;
-  private hudFlushTimer: number | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private hudFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private lastHudNotifyAt = 0;
   private hudDirty = false;
 
@@ -101,9 +101,21 @@ export class ObserverWsClient {
     }
   }
 
+  /**
+   * Hydrates the unified client state from an initial snapshot (e.g. REST `/api/v1/world/overview`
+   * fallback before `/ws/observer` delivers `world_init`), keeping `this.state`, 3D scene, and HUD
+   * strictly synchronized so later `ingestOwnerDetail` calls never overwrite the map with empty state.
+   */
+  ingestWorldInit(payload: WorldInitPayload): void {
+    if (this.disposed) return;
+    this.state = applyWorldInit(this.state, payload);
+    this.callbacks.onEngineInit?.(payload, this.state);
+    this.notifyHud(true);
+  }
+
   /** Allows REST owner polls to hydrate the unified store immediately. */
-  ingestOwnerDetail(detail: OwnerAgentDetail): void {
-    this.state = applyOwnerDetail(this.state, detail);
+  ingestOwnerDetail(detail: OwnerAgentDetail, ownerTick?: number): void {
+    this.state = applyOwnerDetail(this.state, detail, ownerTick);
     this.notifyHud(true);
   }
 
@@ -133,15 +145,15 @@ export class ObserverWsClient {
 
   private clearTimers(): void {
     if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
+      globalThis.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
     if (this.heartbeatTimer !== null) {
-      window.clearInterval(this.heartbeatTimer);
+      globalThis.clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
     if (this.hudFlushTimer !== null) {
-      window.clearTimeout(this.hudFlushTimer);
+      globalThis.clearTimeout(this.hudFlushTimer);
       this.hudFlushTimer = null;
     }
   }
@@ -171,7 +183,7 @@ export class ObserverWsClient {
         this.send({ type: 'subscribe_owner', agentId, ownerSecret });
       }
 
-      this.heartbeatTimer = window.setInterval(() => {
+      this.heartbeatTimer = globalThis.setInterval(() => {
         this.send({ type: 'ping', ts: Date.now() });
       }, WS_HEARTBEAT_INTERVAL_MS);
     };
@@ -204,7 +216,7 @@ export class ObserverWsClient {
       }
 
       if (parsed.type === 'owner_update') {
-        this.state = applyOwnerDetail(this.state, parsed.agent);
+        this.state = applyOwnerDetail(this.state, parsed.agent, parsed.tick);
         this.notifyHud(false);
         return;
       }
@@ -223,7 +235,7 @@ export class ObserverWsClient {
         this.ws = null;
       }
       if (this.heartbeatTimer !== null) {
-        window.clearInterval(this.heartbeatTimer);
+        globalThis.clearInterval(this.heartbeatTimer);
         this.heartbeatTimer = null;
       }
       if (!this.disposed) {
@@ -237,7 +249,7 @@ export class ObserverWsClient {
     this.setStatus('reconnecting');
     const delay = this.reconnectDelayMs;
     this.reconnectDelayMs = Math.min(MAX_RECONNECT_MS, Math.round(this.reconnectDelayMs * 1.7));
-    this.reconnectTimer = window.setTimeout(() => {
+    this.reconnectTimer = globalThis.setTimeout(() => {
       this.reconnectTimer = null;
       this.connect('reconnecting');
     }, delay);
@@ -259,7 +271,7 @@ export class ObserverWsClient {
       this.hudDirty = false;
       this.lastHudNotifyAt = now;
       if (this.hudFlushTimer !== null) {
-        window.clearTimeout(this.hudFlushTimer);
+        globalThis.clearTimeout(this.hudFlushTimer);
         this.hudFlushTimer = null;
       }
       this.callbacks.onHudState?.(this.state);
@@ -269,7 +281,7 @@ export class ObserverWsClient {
     this.hudDirty = true;
     if (this.hudFlushTimer === null) {
       const waitMs = Math.max(16, HUD_THROTTLE_MS - elapsed);
-      this.hudFlushTimer = window.setTimeout(() => {
+      this.hudFlushTimer = globalThis.setTimeout(() => {
         this.hudFlushTimer = null;
         if (this.hudDirty && !this.disposed) {
           this.hudDirty = false;

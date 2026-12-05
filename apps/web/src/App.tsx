@@ -12,7 +12,6 @@ import { getWorldOverview, type CreateAgentResponse } from './lib/api.js';
 import { ObserverWsClient, type WsConnectionStatus } from './lib/wsClient.js';
 import { loadOwnerSecrets, removeOwnerSecret, saveOwnerSecret } from './store/ownerSecrets.js';
 import {
-  applyWorldInit,
   createInitialWorldState,
   type SelectedEntity,
   type WorldState,
@@ -101,15 +100,13 @@ export function App() {
     wsClientRef.current = wsClient;
     wsClient.start();
 
-    // REST fallback bootstrap if WS takes a moment to open
+    // REST fallback bootstrap if WS takes a moment to open (hydrated via wsClient single source of truth)
     let cancelled = false;
     void getWorldOverview()
       .then((overview) => {
         if (cancelled || wsClient.getState().initialized) return;
         const initPayload = { ...overview, type: 'world_init' as const };
-        const hydrated = applyWorldInit(createInitialWorldState(), initPayload);
-        scene.applyWorldInit(initPayload, hydrated);
-        setWorldState(hydrated);
+        wsClient.ingestWorldInit(initPayload);
       })
       .catch((err: unknown) => {
         if (!cancelled) {
