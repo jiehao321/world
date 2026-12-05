@@ -45,6 +45,7 @@ import {
   type TribeRole,
   type WorldTimeState,
 } from '@world/shared';
+import { isBankSolvent } from './banking.js';
 import {
   addSlotToInventory,
   canFitWeightDelta,
@@ -1238,7 +1239,17 @@ export function executeTradeOffer(
     };
   }
 
-  const avail = checkBundleAvailability(sender.inventory, give, sender.activeSurvivalSec);
+  const solventNoteFilter = (entry: TradeBundleItem, slot: InventorySlot): boolean => {
+    if (entry.item !== 'banknote' || entry.bankId !== undefined) return true;
+    return slot.banknote !== undefined && isBankSolvent(state, slot.banknote.bankId);
+  };
+
+  const avail = checkBundleAvailability(
+    sender.inventory,
+    give,
+    sender.activeSurvivalSec,
+    solventNoteFilter,
+  );
   if (!avail.ok) {
     return { ok: false, code: avail.code, message: avail.message, serverTick: state.tick };
   }
@@ -1335,11 +1346,18 @@ export function executeTradeAccept(
     };
   }
 
+  // Exclude defaulted/destroyed banknotes by default unless trade explicitly names that bankId
+  const solventNoteFilter = (entry: TradeBundleItem, slot: InventorySlot): boolean => {
+    if (entry.item !== 'banknote' || entry.bankId !== undefined) return true;
+    return slot.banknote !== undefined && isBankSolvent(state, slot.banknote.bankId);
+  };
+
   // Validate both sides have all unbound items and fit weight delta atomically BEFORE mutating
   const proposerAvail = checkBundleAvailability(
     proposer.inventory,
     offer.give,
     proposer.activeSurvivalSec,
+    solventNoteFilter,
   );
   if (!proposerAvail.ok) {
     return {
@@ -1354,6 +1372,7 @@ export function executeTradeAccept(
     acceptor.inventory,
     offer.want,
     acceptor.activeSurvivalSec,
+    solventNoteFilter,
   );
   if (!acceptorAvail.ok) {
     return {
@@ -1393,6 +1412,7 @@ export function executeTradeAccept(
         denomination: item.denomination,
         allowBoundGenesis: false,
         activeSurvivalSec: proposer.activeSurvivalSec,
+        slotPredicate: (slot) => solventNoteFilter(item, slot),
       },
       item.qty,
     );
@@ -1410,6 +1430,7 @@ export function executeTradeAccept(
         denomination: item.denomination,
         allowBoundGenesis: false,
         activeSurvivalSec: acceptor.activeSurvivalSec,
+        slotPredicate: (slot) => solventNoteFilter(item, slot),
       },
       item.qty,
     );

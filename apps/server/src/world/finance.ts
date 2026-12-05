@@ -12,6 +12,7 @@ import {
   executeContractSign,
   onAgentDeletedContractsCleanup,
   onLienStructureDestroyed,
+  stepContractPayouts,
   stepDailyContracts,
 } from './contracts.js';
 import { type ServerAgentRecord, type WorldExtensionContext } from './types.js';
@@ -25,6 +26,7 @@ export interface FinanceInstallTarget {
       action: AgentAction,
     ) => ActionResult,
   ): void;
+  registerTickHook(hook: (ctx: WorldExtensionContext) => void): void;
   registerNewDayHook(hook: (ctx: WorldExtensionContext, newDay: number) => void): void;
   registerStructureDestroyedHook(
     hook: (
@@ -96,6 +98,10 @@ export function installFinanceSubsystem(engine: FinanceInstallTarget): void {
       return { ok: false, code: ERROR_CODES.INVALID_PAYLOAD, message: '动作类型不匹配。' };
     }
     return executeContractClaimCollateral(ctx, agent, action.contractId);
+  });
+
+  engine.registerTickHook((ctx) => {
+    stepContractPayouts(ctx);
   });
 
   engine.registerNewDayHook((ctx, newDay) => {

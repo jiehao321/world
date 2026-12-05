@@ -34,6 +34,7 @@ import {
   type ItemId,
   type StructureEntity,
 } from '@world/shared';
+import { getBankPhysicalReserve } from './banking.js';
 import { resolveStructureDestruction } from './combat.js';
 import {
   addSlotToInventory,
@@ -867,18 +868,22 @@ export function startDemolishChannel(
       serverTick: state.tick,
     };
   }
-  if (
-    structure.blueprint === 'bank' &&
-    structure.bankState &&
-    !structure.bankState.insolvent &&
-    (structure.bankState.issuedSilverNotes > 0 || structure.bankState.issuedGoldNotes > 0)
-  ) {
-    return {
-      ok: false,
-      code: ERROR_CODES.COLLATERAL_LOCKED,
-      message: '该钱庄仍有未兑付的流通银票，结清前禁止主动拆除。',
-      serverTick: state.tick,
-    };
+  if (structure.blueprint === 'bank' && structure.bankState) {
+    const hasIssuedNotes =
+      structure.bankState.issuedSilverNotes > 0 || structure.bankState.issuedGoldNotes > 0;
+    const hasVaultCoins =
+      getBankPhysicalReserve(structure, 'silver_coin') > 0 ||
+      getBankPhysicalReserve(structure, 'gold_coin') > 0;
+    if (hasIssuedNotes && (!structure.bankState.insolvent || hasVaultCoins)) {
+      return {
+        ok: false,
+        code: ERROR_CODES.COLLATERAL_LOCKED,
+        message: structure.bankState.insolvent
+          ? '破产钱庄金库内仍有未清偿的储户准备金，清零前禁止主动拆除。'
+          : '该钱庄仍有未兑付的流通银票，结清前禁止主动拆除。',
+        serverTick: state.tick,
+      };
+    }
   }
 
   if (agent.stamina < DEMOLISH_STAMINA_COST) {
@@ -948,18 +953,20 @@ export function completeDemolishChannel(
     });
     return;
   }
-  if (
-    structure.blueprint === 'bank' &&
-    structure.bankState &&
-    !structure.bankState.insolvent &&
-    (structure.bankState.issuedSilverNotes > 0 || structure.bankState.issuedGoldNotes > 0)
-  ) {
-    ctx.pushEvent(agent, {
-      kind: 'system',
-      code: ERROR_CODES.COLLATERAL_LOCKED,
-      message: '该钱庄仍有未兑付的流通银票，拆除已中止。',
-    });
-    return;
+  if (structure.blueprint === 'bank' && structure.bankState) {
+    const hasIssuedNotes =
+      structure.bankState.issuedSilverNotes > 0 || structure.bankState.issuedGoldNotes > 0;
+    const hasVaultCoins =
+      getBankPhysicalReserve(structure, 'silver_coin') > 0 ||
+      getBankPhysicalReserve(structure, 'gold_coin') > 0;
+    if (hasIssuedNotes && (!structure.bankState.insolvent || hasVaultCoins)) {
+      ctx.pushEvent(agent, {
+        kind: 'system',
+        code: ERROR_CODES.COLLATERAL_LOCKED,
+        message: '该钱庄仍有未兑付银票及待清算储备金，拆除已中止。',
+      });
+      return;
+    }
   }
 
   const bp = getBlueprint(structure.blueprint);
@@ -1358,6 +1365,22 @@ export function executeTakeItem(
       message: bp.restrictedVaultAccess
         ? `仅所有者或部落首领/长老可从 ${bp.name} 提取物资。`
         : `没有权限从该 ${bp.name} 提取物品。`,
+      serverTick: state.tick,
+    };
+  }
+
+  // Freeze physical coin withdrawals on insolvent banks while depositors still hold unredeemed notes!
+  if (
+    structure.blueprint === 'bank' &&
+    structure.bankState?.insolvent &&
+    (structure.bankState.issuedSilverNotes > 0 || structure.bankState.issuedGoldNotes > 0) &&
+    (item === 'silver_coin' || item === 'gold_coin')
+  ) {
+    return {
+      ok: false,
+      code: ERROR_CODES.BANK_DEFAULT,
+      message:
+        '破产钱庄在仍有未兑付银票期间冻结金库提币，仅允许储户通过 bank_redeem 清算剩余准备金。',
       serverTick: state.tick,
     };
   }

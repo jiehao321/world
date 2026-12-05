@@ -17,7 +17,6 @@ import {
   canFitWeightDelta,
   checkItemAvailability,
   countMatchingItems,
-  getCarryWeight,
   takeMatchingItems,
 } from './inventory.js';
 import {
@@ -272,14 +271,6 @@ export function executeBankRedeem(
   }
 
   const bankState = ensureBankState(bank);
-  if (bankState.insolvent) {
-    return {
-      ok: false,
-      code: ERROR_CODES.BANK_DEFAULT,
-      message: `「${bankState.name}」已爆发挤兑违约倒闭，流通银票已无法兑付。`,
-      serverTick: state.tick,
-    };
-  }
 
   const noteAvail = checkItemAvailability(
     agent.inventory,
@@ -301,6 +292,85 @@ export function executeBankRedeem(
   }
 
   const availableReserve = getBankPhysicalReserve(bank, denomination);
+
+  // Already-insolvent liquidation path (F1):
+  // Allow depositors to continue draining any remaining physical reserves (especially an untouched second currency)
+  // down to 0 without re-triggering default penalties; reject with BANK_DEFAULT once vault reserve for denomination is 0.
+  if (bankState.insolvent) {
+    if (availableReserve <= 0) {
+      return {
+        ok: false,
+        code: ERROR_CODES.BANK_DEFAULT,
+        message: `「${bankState.name}」已破产违约且 ${ITEM_META[denomination].name} 金库储备已归零，无法继续兑付。`,
+        serverTick: state.tick,
+      };
+    }
+
+    const redeemQty = Math.min(amount, availableReserve);
+    if (
+      !canFitWeightDelta(
+        agent.inventory,
+        [{ item: denomination, qty: redeemQty }],
+        [{ item: 'banknote', qty: redeemQty }],
+        MAX_CARRY_WEIGHT,
+      )
+    ) {
+      return {
+        ok: false,
+        code: ERROR_CODES.OVERWEIGHT,
+        message: '清算兑付实体货币后背包负重将超过上限，请分批兑付或清理背包。',
+        serverTick: state.tick,
+      };
+    }
+
+    const burnedNotes = takeMatchingItems(
+      agent.inventory,
+      { item: 'banknote', bankId: bank.id, denomination, allowBoundGenesis: true },
+      redeemQty,
+    );
+    const paidCoins = takeMatchingItems(
+      bank.inventory,
+      { item: denomination, allowBoundGenesis: true },
+      redeemQty,
+    );
+    if (!burnedNotes.ok || !paidCoins.ok) {
+      if (burnedNotes.ok) {
+        for (const n of burnedNotes.taken) addSlotToInventory(agent.inventory, n, state.idGen);
+      }
+      return {
+        ok: false,
+        code: ERROR_CODES.BANK_DEFAULT,
+        message: '清算兑付失败，请重试。',
+        serverTick: state.tick,
+      };
+    }
+
+    for (const c of paidCoins.taken) {
+      addSlotToInventory(agent.inventory, c, state.idGen);
+    }
+    if (denomination === 'silver_coin') {
+      bankState.issuedSilverNotes = Math.max(0, bankState.issuedSilverNotes - redeemQty);
+    } else {
+      bankState.issuedGoldNotes = Math.max(0, bankState.issuedGoldNotes - redeemQty);
+    }
+    state.dirty.markUpsert('structures', bank.id);
+    state.dirty.markUpsert('agents', agent.id);
+
+    if (redeemQty === amount) {
+      return {
+        ok: true,
+        code: ERROR_CODES.OK,
+        message: `已从破产清算中的「${bankState.name}」足额兑回 ${ITEM_META[denomination].name}×${redeemQty}。`,
+        serverTick: state.tick,
+      };
+    }
+    return {
+      ok: false,
+      code: ERROR_CODES.BANK_DEFAULT,
+      message: `已从破产清算中的「${bankState.name}」兑回剩余全部 ${ITEM_META[denomination].name}×${redeemQty}（该币种储备已清零，剩余 ${amount - redeemQty} 张银票无法兑付）。`,
+      serverTick: state.tick,
+    };
+  }
 
   // Case 1: Solvent full redemption
   if (availableReserve >= amount) {
@@ -373,36 +443,37 @@ export function executeBankRedeem(
     };
   }
 
-  // Case 2: BANK RUN DEFAULT (reserve < amount) — pay out remaining reserve within carry weight, mark insolvent!
-  let payableQty = 0;
-  if (availableReserve > 0) {
-    if (
-      canFitWeightDelta(
-        agent.inventory,
-        [{ item: denomination, qty: availableReserve }],
-        [{ item: 'banknote', qty: availableReserve }],
-        MAX_CARRY_WEIGHT,
-      )
-    ) {
-      payableQty = availableReserve;
-    } else {
-      const netUnitWeight = Math.max(
-        0.0001,
-        ITEM_META[denomination].weight - ITEM_META.banknote.weight,
-      );
-      const room = Math.max(0, MAX_CARRY_WEIGHT - getCarryWeight(agent.inventory));
-      payableQty = Math.min(availableReserve, Math.floor((room + 1e-6) / netUnitWeight));
-      if (payableQty <= 0) {
-        return {
-          ok: false,
-          code: ERROR_CODES.OVERWEIGHT,
-          message: '背包已满，无法领取钱庄剩余实体准备金，请清理背包后再行挤兑。',
-          serverTick: state.tick,
-        };
-      }
-    }
+  // Case 2: BANK RUN DEFAULT (reserve < amount)
+  // F1: Forbid bank owner from deliberately triggering self-default to freeze depositors!
+  if (agent.id === bank.ownerId) {
+    return {
+      ok: false,
+      code: ERROR_CODES.SELF_TRADE_FORBIDDEN,
+      message: '钱庄东家本人禁止在准备金不足时挤兑自家钱庄触发恶意破产。',
+      serverTick: state.tick,
+    };
   }
 
+  // Require redeemer to be able to carry all remaining `availableReserve` so zero coins are stranded
+  // and the chronicle records the exact true vault reserve!
+  if (
+    availableReserve > 0 &&
+    !canFitWeightDelta(
+      agent.inventory,
+      [{ item: denomination, qty: availableReserve }],
+      [{ item: 'banknote', qty: availableReserve }],
+      MAX_CARRY_WEIGHT,
+    )
+  ) {
+    return {
+      ok: false,
+      code: ERROR_CODES.OVERWEIGHT,
+      message: `背包剩余负重不足以承接金库全部残余准备金（${availableReserve} 枚 ${ITEM_META[denomination].name}），请清理背包后再行挤兑。`,
+      serverTick: state.tick,
+    };
+  }
+
+  const payableQty = availableReserve;
   if (payableQty > 0) {
     const burnedNotes = takeMatchingItems(
       agent.inventory,
@@ -430,7 +501,8 @@ export function executeBankRedeem(
   bankState.insolvent = true;
   bankState.defaultedAtTick = state.tick;
 
-  // Penalize bank owner (-25 rep) & distinct tribal leader (-10 rep)
+  // Penalize bank owner (-25 rep), and distinct tribal leader (-10 rep) ONLY when owner is a tribe officer (elder),
+  // preventing a regular tribe member from framing an innocent leader with shell banks (F3)!
   const owner = state.agents.get(bank.ownerId);
   if (owner) {
     ctx.adjustReputation(owner, BANK_DEFAULT_REP_PENALTY);
@@ -455,7 +527,7 @@ export function executeBankRedeem(
     );
   }
 
-  if (bank.tribeId !== null) {
+  if (bank.tribeId !== null && owner?.tribeRole === 'elder') {
     const tribe = state.tribes.get(bank.tribeId);
     if (tribe && tribe.leaderId !== bank.ownerId) {
       const tribeLeader = state.agents.get(tribe.leaderId);
@@ -468,7 +540,7 @@ export function executeBankRedeem(
             actorId: agent.id,
             actorName: agent.name,
             structureId: bank.id,
-            message: `部落旗下「${bankState.name}」爆发挤兑违约倒闭，首领信用受损（声誉 ${TRIBAL_BANK_LEADER_DEFAULT_REP_PENALTY}）！`,
+            message: `部落长老经营的「${bankState.name}」爆发挤兑违约倒闭，首领信用受损（声誉 ${TRIBAL_BANK_LEADER_DEFAULT_REP_PENALTY}）！`,
           },
           { urgent: true },
         );
@@ -500,7 +572,7 @@ export function executeBankRedeem(
   ctx.addChronicle({
     category: 'bank',
     title: `「${bankState.name}」爆发挤兑违约`,
-    detail: `第 ${worldTime.day} 天，${agent.name} 持票向 ${bank.ownerName} 的「${bankState.name}」兑付 ${amount} ${ITEM_META[denomination].name}，但金库仅余 ${payableQty} 枚；钱庄宣布破产违约，剩余未兑付银票沦为违约凭证。`,
+    detail: `第 ${worldTime.day} 天，${agent.name} 持票向 ${bank.ownerName} 的「${bankState.name}」兑付 ${amount} ${ITEM_META[denomination].name}，但金库实有准备金仅余 ${availableReserve} 枚；钱庄宣布破产违约，剩余未兑付银票沦为违约凭证。`,
     actorIds: bank.ownerId === agent.id ? [agent.id] : [bank.ownerId, agent.id],
     x: bank.x,
     z: bank.z,

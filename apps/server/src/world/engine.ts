@@ -731,6 +731,7 @@ export class WorldEngine {
       lastEatTick: -1000,
       lastSpeakTick: -1000,
       lastTradeOfferTick: -1000,
+      lastContractCreateTick: -1000,
       lastAttackedById: null,
       lastAttackedTick: -1000,
       lastThreatX: null,

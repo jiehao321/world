@@ -13,6 +13,8 @@ import {
   INTERACT_RADIUS,
   ITEM_META,
   MAX_CARRY_WEIGHT,
+  MAX_STRUCTURES_PER_AGENT,
+  TRADE_OFFER_COOLDOWN_SECONDS,
   canAccessVaultStructure,
   distance2D,
   getBlueprint,
@@ -27,7 +29,6 @@ import {
   type ItemId,
   type StructureEntity,
 } from '@world/shared';
-import { isBankSolvent } from './banking.js';
 import {
   addSlotToInventory,
   autoEquipBestGear,
@@ -35,6 +36,7 @@ import {
   checkItemAvailability,
   cloneSlot,
   compactInventory,
+  getCarryWeight,
   recordCoinBurned,
   syncEquippedPointers,
   takeMatchingItems,
@@ -46,10 +48,52 @@ import {
 } from './types.js';
 
 const MAX_PENDING_CONTRACTS_PER_CREATOR = 10;
+const PAYOUT_ESCROW_PREFIX = 'payout:';
+
+export function getContractPayoutEscrowKey(contractId: string): string {
+  return `${PAYOUT_ESCROW_PREFIX}${contractId}`;
+}
+
+/** Transfers as many whole units as fit within `maxWeight` from `source` into `dest`, returning units moved. */
+function drainSlotsIntoTarget(
+  source: InventorySlot[],
+  dest: InventorySlot[],
+  maxWeight: number,
+  idGen: WorldRuntimeState['idGen'],
+): number {
+  let movedUnits = 0;
+  const remaining: InventorySlot[] = [];
+  for (const slot of source) {
+    if (slot.qty <= 0) continue;
+    if (canFitWeightDelta(dest, [slot], [], maxWeight)) {
+      addSlotToInventory(dest, slot, idGen);
+      movedUnits += slot.qty;
+      continue;
+    }
+    const unitWeight = ITEM_META[slot.item].weight;
+    const room = Math.max(0, maxWeight - getCarryWeight(dest));
+    const takeQty =
+      unitWeight > 0 ? Math.min(slot.qty, Math.floor((room + 1e-6) / unitWeight)) : slot.qty;
+    if (takeQty > 0) {
+      const part = cloneSlot(slot);
+      part.qty = takeQty;
+      addSlotToInventory(dest, part, idGen);
+      movedUnits += takeQty;
+      const left = cloneSlot(slot);
+      left.qty = slot.qty - takeQty;
+      if (left.qty > 0) remaining.push(left);
+    } else {
+      remaining.push(slot);
+    }
+  }
+  source.length = 0;
+  source.push(...remaining);
+  return movedUnits;
+}
 
 /**
  * Conservative silver-equivalent valuation table anchored to `CARAVAN_REFERENCE_OFFERS` & recipes.
- * Used for anti-scam 3× repayment cap enforcement across currencies, banknotes, and physical items (#18/#39).
+ * Used for anti-scam 3× repayment cap enforcement across physical coins and items (#18/#39/F2).
  */
 const REFERENCE_ITEM_SILVER_VALUE: Record<ItemId, number> = {
   // Materials
@@ -60,7 +104,7 @@ const REFERENCE_ITEM_SILVER_VALUE: Record<ItemId, number> = {
   iron: 4,
   silver_ore: 6,
   gold_ore: 25,
-  // Currencies (banknote is resolved dynamically from solvent banknote metadata!)
+  // Currencies
   silver_coin: 1,
   gold_coin: CARAVAN_GOLD_SILVER_ANCHOR,
   banknote: 1,
@@ -85,129 +129,25 @@ const REFERENCE_ITEM_SILVER_VALUE: Record<ItemId, number> = {
   caravan_parka: 50,
 };
 
-function getBanknoteUnitSilverValue(slot: InventorySlot): number {
-  const bn = slot.banknote;
-  if (!bn) return 0;
-  const denomVal = bn.denomination === 'gold_coin' ? CARAVAN_GOLD_SILVER_ANCHOR : 1;
-  return Math.max(1, bn.faceValue) * denomVal;
+function countOwnedStructures(state: WorldRuntimeState, agentId: string): number {
+  let count = 0;
+  for (const s of state.structures.values()) {
+    if (s.hp > 0 && s.ownerId === agentId) count += 1;
+  }
+  return count;
 }
 
 /**
- * Evaluates whether `holder.inventory` holds at least `qty` **solvent** (non-defaulted, non-bound)
- * banknotes and computes the exact silver-equivalent value of the highest-value solvent banknotes
- * that `takeSolventBanknotes` will select.
- */
-function inspectSolventBanknotes(
-  state: WorldRuntimeState,
-  holder: ServerAgentRecord,
-  qty: number,
-  slotId?: string,
-): { ok: true; totalSilverValue: number } | { ok: false; code: ErrorCode; message: string } {
-  const candidates: Array<{ slot: InventorySlot; unitSilverVal: number }> = [];
-  for (const slot of holder.inventory) {
-    if (slot.item !== 'banknote' || slot.qty <= 0) continue;
-    if (slotId !== undefined && slot.slotId !== slotId) continue;
-    if (!slot.banknote || !isBankSolvent(state, slot.banknote.bankId)) continue;
-    candidates.push({ slot, unitSilverVal: getBanknoteUnitSilverValue(slot) });
-  }
-
-  // Prefer higher-denomination solvent notes first so gold-note principals are valued accurately
-  candidates.sort((a, b) => b.unitSilverVal - a.unitSilverVal);
-
-  let remaining = qty;
-  let totalSilverValue = 0;
-  for (const entry of candidates) {
-    if (remaining <= 0) break;
-    const takeQty = Math.min(remaining, entry.slot.qty);
-    totalSilverValue += takeQty * entry.unitSilverVal;
-    remaining -= takeQty;
-  }
-
-  if (remaining > 0) {
-    return {
-      ok: false,
-      code: ERROR_CODES.CONTRACT_INVALID_TERMS,
-      message: `持有可兑付（未破产钱庄）的有效银票不足（需要 ${qty} 张），禁止以违约银票作为契约本金或抵押品。`,
-    };
-  }
-
-  return { ok: true, totalSilverValue };
-}
-
-/** Atomically takes `qty` solvent banknotes from `holder.inventory` (highest denomination first). */
-function takeSolventBanknotes(
-  state: WorldRuntimeState,
-  holder: ServerAgentRecord,
-  qty: number,
-  slotId?: string,
-):
-  | { ok: true; taken: InventorySlot[]; totalSilverValue: number }
-  | { ok: false; code: ErrorCode; message: string } {
-  const check = inspectSolventBanknotes(state, holder, qty, slotId);
-  if (!check.ok) {
-    return check;
-  }
-
-  const indexed: Array<{ idx: number; unitSilverVal: number }> = [];
-  for (let i = 0; i < holder.inventory.length; i += 1) {
-    const slot = holder.inventory[i];
-    if (!slot || slot.item !== 'banknote' || slot.qty <= 0) continue;
-    if (slotId !== undefined && slot.slotId !== slotId) continue;
-    if (!slot.banknote || !isBankSolvent(state, slot.banknote.bankId)) continue;
-    indexed.push({ idx: i, unitSilverVal: getBanknoteUnitSilverValue(slot) });
-  }
-  indexed.sort((a, b) => b.unitSilverVal - a.unitSilverVal);
-
-  let remaining = qty;
-  let totalSilverValue = 0;
-  const taken: InventorySlot[] = [];
-
-  for (const entry of indexed) {
-    if (remaining <= 0) break;
-    const slot = holder.inventory[entry.idx];
-    if (!slot || slot.qty <= 0) continue;
-    const takeQty = Math.min(remaining, slot.qty);
-    const piece = cloneSlot(slot);
-    piece.qty = takeQty;
-    taken.push(piece);
-    slot.qty -= takeQty;
-    totalSilverValue += takeQty * entry.unitSilverVal;
-    remaining -= takeQty;
-  }
-
-  for (let i = holder.inventory.length - 1; i >= 0; i -= 1) {
-    const s = holder.inventory[i];
-    if (!s || s.qty <= 0) {
-      holder.inventory.splice(i, 1);
-    }
-  }
-
-  return { ok: true, taken, totalSilverValue };
-}
-
-/**
- * Validates anti-scam 3× repayment cap across currencies, banknotes, and physical items (#18/#39).
- * Prevents both `1 banknote -> 10,000 gold_coin` and `1 wood -> 10,000 silver_coin` scams!
+ * Validates anti-scam 3× repayment cap across physical coins & items (#18/#39/F2).
+ * Prevents `1 wood -> 10,000 silver_coin` and cross-currency scams.
  */
 function validatePrincipalRepaymentCap(
-  state: WorldRuntimeState,
-  creditor: ServerAgentRecord,
   principalItem: ItemId,
   principalQty: number,
   obligationItem: ItemId,
   obligationQty: number,
 ): { ok: true } | { ok: false; code: ErrorCode; message: string } {
-  let principalSilverVal: number;
-  if (principalItem === 'banknote') {
-    const bnRes = inspectSolventBanknotes(state, creditor, principalQty);
-    if (!bnRes.ok) {
-      return bnRes;
-    }
-    principalSilverVal = bnRes.totalSilverValue;
-  } else {
-    principalSilverVal = principalQty * REFERENCE_ITEM_SILVER_VALUE[principalItem];
-  }
-
+  const principalSilverVal = principalQty * REFERENCE_ITEM_SILVER_VALUE[principalItem];
   const obligationSilverVal = obligationQty * REFERENCE_ITEM_SILVER_VALUE[obligationItem];
   if (obligationSilverVal > principalSilverVal * CONTRACT_MAX_LOAN_MULTIPLIER) {
     return {
@@ -240,16 +180,27 @@ function validateCollateralOwnership(
         message: '抵押建筑必须归签署方（债务人）合法所有。',
       };
     }
-    // Prevent non-leader members from mortgaging tribe-owned civic/defense structures
-    if (
-      struct.tribeId !== null &&
-      getBlueprintLeaveOwnership(struct.blueprint) === 'tribe' &&
-      debtor.tribeRole !== 'leader'
-    ) {
+    // F3: Forbid mortgaging boundary_stone (territorial cap/spacing bypass), bank (poisoned depositor liability),
+    // or ANY tribe-owned public/civic structure (prevents leader stealing tribe treasury via leave_tribe!).
+    if (struct.blueprint === 'boundary_stone') {
       return {
         ok: false,
-        code: ERROR_CODES.ROLE_FORBIDDEN,
-        message: '非部落首领不得将部落公有设施作为个人契约抵押品。',
+        code: ERROR_CODES.CONTRACT_INVALID_TERMS,
+        message: '领地界碑关乎势力边界与间距限制，禁止作为契约抵押品。',
+      };
+    }
+    if (struct.blueprint === 'bank') {
+      return {
+        ok: false,
+        code: ERROR_CODES.CONTRACT_INVALID_TERMS,
+        message: '钱庄承载第三方储户银票负债，禁止作为契约抵押品。',
+      };
+    }
+    if (struct.tribeId !== null && getBlueprintLeaveOwnership(struct.blueprint) === 'tribe') {
+      return {
+        ok: false,
+        code: ERROR_CODES.CONTRACT_INVALID_TERMS,
+        message: '部落公有设施（含部落金库、交易所、城防设施等）禁止作为私人契约抵押品。',
       };
     }
     if (struct.lienContractId !== null) {
@@ -262,10 +213,15 @@ function validateCollateralOwnership(
     return { ok: true };
   }
 
-  // Item collateral
+  // F2: Uniformly forbid unanchored `banknote` as item collateral (lacks bankId/denomination pinning)
   if (collateral.item === 'banknote') {
-    return inspectSolventBanknotes(state, debtor, collateral.qty, collateral.slotId);
+    return {
+      ok: false,
+      code: ERROR_CODES.CONTRACT_INVALID_TERMS,
+      message: '银票含钱庄信用与面额差异，不可作为契约质押品，请先兑回实体币或以实物抵押。',
+    };
   }
+
   const avail = checkItemAvailability(
     debtor.inventory,
     {
@@ -309,10 +265,56 @@ function syncForeclosedStructure(
   state.dirty.markUpsert('structures', struct.id);
 }
 
+/** Finds creditor-accessible vaults (`bank`/`treasury`) within `INTERACT_RADIUS` sorted deterministically. */
+function findNearbyCreditorVaults(
+  state: WorldRuntimeState,
+  debtor: ServerAgentRecord,
+  creditorId: string,
+  creditor: ServerAgentRecord | null,
+): StructureEntity[] {
+  const matches: Array<{ s: StructureEntity; dist: number }> = [];
+  for (const s of state.structures.values()) {
+    if ((s.blueprint !== 'bank' && s.blueprint !== 'treasury') || s.hp <= 0) continue;
+    const belongsToCreditor =
+      s.ownerId === creditorId ||
+      (creditor !== null &&
+        canAccessVaultStructure(s, creditor.id, creditor.tribeId, creditor.tribeRole));
+    if (!belongsToCreditor) continue;
+    const d = distance2D(debtor.x, debtor.z, s.x, s.z);
+    if (d <= INTERACT_RADIUS) {
+      matches.push({ s, dist: d });
+    }
+  }
+  matches.sort((a, b) => {
+    if (Math.abs(a.dist - b.dist) > 1e-6) return a.dist - b.dist;
+    return a.s.id < b.s.id ? -1 : a.s.id > b.s.id ? 1 : 0;
+  });
+  return matches.map((m) => m.s);
+}
+
+function creditorHasAnyIntactVault(
+  state: WorldRuntimeState,
+  creditorId: string,
+  creditor: ServerAgentRecord | null,
+): boolean {
+  for (const s of state.structures.values()) {
+    if ((s.blueprint !== 'bank' && s.blueprint !== 'treasury') || s.hp <= 0) continue;
+    if (
+      s.ownerId === creditorId ||
+      (creditor !== null &&
+        canAccessVaultStructure(s, creditor.id, creditor.tribeId, creditor.tribeRole))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Drafts a structured written contract (`contract_create`, GAME_DESIGN.md §6.3 & PROTOCOL.md §1.3).
- * Creator is `creditor`; `counterpartyId` is `debtor`. Enforces `dueDay` bounds (`day+1..day+30`),
- * collateral ownership & lien checks, and full 3× anti-scam valuation (including banknote principals).
+ * Creator is `creditor`; `counterpartyId` is `debtor`. Enforces 10s cooldown, `dueDay` bounds
+ * (`day+1..day+30`), required principal for `loan`, required collateral for `collateral`,
+ * collateral ownership & lien checks, and full 3× anti-scam valuation.
  */
 export function executeContractCreate(
   ctx: WorldExtensionContext,
@@ -330,6 +332,18 @@ export function executeContractCreate(
   },
 ): ActionResult {
   const { state, worldTime } = ctx;
+
+  // P2-3: 10s cooldown matching `trade_offer` to prevent urgent-wake spam
+  const cooldownTicks = Math.max(1, Math.round(TRADE_OFFER_COOLDOWN_SECONDS / state.dt));
+  if (state.tick - creditor.lastContractCreateTick < cooldownTicks) {
+    return {
+      ok: false,
+      code: ERROR_CODES.RATE_LIMITED,
+      message: `起草契约过于频繁，请间隔至少 ${TRADE_OFFER_COOLDOWN_SECONDS} 秒。`,
+      serverTick: state.tick,
+    };
+  }
+
   const debtor = state.agents.get(input.counterpartyId);
   if (!debtor) {
     return {
@@ -405,12 +419,33 @@ export function executeContractCreate(
     };
   }
 
-  // Reject unanchored `banknote` as obligationItem (prevents repaying with worthless bankrupt notes!)
-  if (input.obligationItem === 'banknote') {
+  // F2: Require principal for `loan` & require collateral for `collateral`
+  const hasPrincipal = input.principalItem !== undefined && input.principalQty !== undefined;
+  if (input.kind === 'loan' && !hasPrincipal) {
     return {
       ok: false,
       code: ERROR_CODES.CONTRACT_INVALID_TERMS,
-      message: '契约履约标的不可设为无发行钱庄约束的银票，请指定实体银币、金币或实物。',
+      message:
+        '借贷契约 (loan) 必须指定实际本金 (principalItem / principalQty)，禁止零本金高利贷。',
+      serverTick: state.tick,
+    };
+  }
+  if (input.kind === 'collateral' && !input.collateral) {
+    return {
+      ok: false,
+      code: ERROR_CODES.CONTRACT_INVALID_TERMS,
+      message: '抵押担保契约 (collateral) 必须登记抵押品 (collateral)。',
+      serverTick: state.tick,
+    };
+  }
+
+  // F2: Uniformly forbid unanchored `banknote` as principal or obligation (use physical coins or trade_offer!)
+  if (input.obligationItem === 'banknote' || input.principalItem === 'banknote') {
+    return {
+      ok: false,
+      code: ERROR_CODES.CONTRACT_INVALID_TERMS,
+      message:
+        '银票含钱庄信用与面额差异，不可作为契约本金或履约标的；请使用实体银/金币、实物，或通过 trade_offer 显式指定 bankId 交换。',
       serverTick: state.tick,
     };
   }
@@ -425,24 +460,19 @@ export function executeContractCreate(
     };
   }
 
-  // Validate principal availability + enhanced 3× valuation cap (covering banknotes & physical items)
-  const hasPrincipal = input.principalItem !== undefined && input.principalQty !== undefined;
+  // Validate principal availability + enhanced 3× valuation cap
   if (hasPrincipal) {
     const pItem = input.principalItem!;
     const pQty = input.principalQty!;
-    if (pItem !== 'banknote') {
-      const avail = checkItemAvailability(
-        creditor.inventory,
-        { item: pItem, allowBoundGenesis: false, activeSurvivalSec: creditor.activeSurvivalSec },
-        pQty,
-      );
-      if (!avail.ok) {
-        return { ok: false, code: avail.code, message: avail.message, serverTick: state.tick };
-      }
+    const avail = checkItemAvailability(
+      creditor.inventory,
+      { item: pItem, allowBoundGenesis: false, activeSurvivalSec: creditor.activeSurvivalSec },
+      pQty,
+    );
+    if (!avail.ok) {
+      return { ok: false, code: avail.code, message: avail.message, serverTick: state.tick };
     }
     const capCheck = validatePrincipalRepaymentCap(
-      state,
-      creditor,
       pItem,
       pQty,
       input.obligationItem,
@@ -453,7 +483,7 @@ export function executeContractCreate(
     }
   }
 
-  // Validate collateral ownership & absence of existing lien
+  // Validate collateral ownership, restrictions & absence of existing lien
   if (input.collateral) {
     const colCheck = validateCollateralOwnership(state, debtor, input.collateral);
     if (!colCheck.ok) {
@@ -482,8 +512,10 @@ export function executeContractCreate(
     resolvedTick: null,
   };
 
+  creditor.lastContractCreateTick = state.tick;
   state.contracts.set(contract.id, contract);
   state.dirty.markUpsert('contracts', contract.id);
+  state.dirty.markUpsert('agents', creditor.id);
 
   ctx.pushEvent(
     debtor,
@@ -565,25 +597,29 @@ export function executeContractSign(
     };
   }
 
-  // Re-validate principal availability + 3× cap (prevents gold->silver banknote bait-and-switch!)
+  // Re-validate principal availability + 3× cap
   if (contract.principalItem !== null && contract.principalQty > 0) {
-    if (contract.principalItem !== 'banknote') {
-      const avail = checkItemAvailability(
-        creditor.inventory,
-        {
-          item: contract.principalItem,
-          allowBoundGenesis: false,
-          activeSurvivalSec: creditor.activeSurvivalSec,
-        },
-        contract.principalQty,
-      );
-      if (!avail.ok) {
-        return { ok: false, code: avail.code, message: avail.message, serverTick: state.tick };
-      }
+    if (contract.principalItem === 'banknote') {
+      return {
+        ok: false,
+        code: ERROR_CODES.CONTRACT_INVALID_TERMS,
+        message: '银票不可作为契约本金。',
+        serverTick: state.tick,
+      };
+    }
+    const avail = checkItemAvailability(
+      creditor.inventory,
+      {
+        item: contract.principalItem,
+        allowBoundGenesis: false,
+        activeSurvivalSec: creditor.activeSurvivalSec,
+      },
+      contract.principalQty,
+    );
+    if (!avail.ok) {
+      return { ok: false, code: avail.code, message: avail.message, serverTick: state.tick };
     }
     const capCheck = validatePrincipalRepaymentCap(
-      state,
-      creditor,
       contract.principalItem,
       contract.principalQty,
       contract.obligationItem,
@@ -624,18 +660,15 @@ export function executeContractSign(
   let principalSlots: InventorySlot[] = [];
   const prevCreditorTool = creditor.equippedToolSlotId;
   if (contract.principalItem !== null && contract.principalQty > 0) {
-    const takenPrincipal =
-      contract.principalItem === 'banknote'
-        ? takeSolventBanknotes(state, creditor, contract.principalQty)
-        : takeMatchingItems(
-            creditor.inventory,
-            {
-              item: contract.principalItem,
-              allowBoundGenesis: false,
-              activeSurvivalSec: creditor.activeSurvivalSec,
-            },
-            contract.principalQty,
-          );
+    const takenPrincipal = takeMatchingItems(
+      creditor.inventory,
+      {
+        item: contract.principalItem,
+        allowBoundGenesis: false,
+        activeSurvivalSec: creditor.activeSurvivalSec,
+      },
+      contract.principalQty,
+    );
     if (!takenPrincipal.ok) {
       return {
         ok: false,
@@ -651,19 +684,16 @@ export function executeContractSign(
   const prevDebtorTool = debtor.equippedToolSlotId;
   if (contract.collateral?.kind === 'item') {
     const col = contract.collateral;
-    const takenCol =
-      col.item === 'banknote'
-        ? takeSolventBanknotes(state, debtor, col.qty, col.slotId)
-        : takeMatchingItems(
-            debtor.inventory,
-            {
-              item: col.item,
-              slotId: col.slotId,
-              allowBoundGenesis: false,
-              activeSurvivalSec: debtor.activeSurvivalSec,
-            },
-            col.qty,
-          );
+    const takenCol = takeMatchingItems(
+      debtor.inventory,
+      {
+        item: col.item,
+        slotId: col.slotId,
+        allowBoundGenesis: false,
+        activeSurvivalSec: debtor.activeSurvivalSec,
+      },
+      col.qty,
+    );
     if (!takenCol.ok) {
       // Roll back principal to creditor defensively
       for (const s of principalSlots) {
@@ -753,8 +783,14 @@ export function executeContractSign(
 /**
  * Pays partial or full obligation on an active (or defaulted-before-seizure) contract
  * (`contract_fulfill`, PROTOCOL.md §1.3).
- * Debtor must be within `INTERACT_RADIUS (3.2)` of the creditor OR an intact `bank`/`treasury`
- * owned/managed by the creditor. Upon full payment, releases item escrow & clears structure lien.
+ * F4 anti-refusal delivery priority:
+ * 1. Nearby awake/sleeping creditor (<= 3.2) if carry weight fits (`MAX_CARRY_WEIGHT`);
+ * 2. Nearby creditor-owned/accessible `bank` or `treasury` (<= 3.2) with remaining `storageCapacity`;
+ * 3. Safe Engine Settlement Escrow (`payout:<contractId>`) when creditor is physically present (<= 3.2)
+ *    but deliberately overweight, OR debtor walked to creditor's full vault (<= 3.2), OR creditor is
+ *    `dead`/`soul` with NO intact `bank`/`treasury` anywhere on the map!
+ *    Prevents creditor refusal-forced defaults, prevents debtor stealing back a dropped loot bag,
+ *    never overflows weight caps, auto-delivers via `stepContractPayouts`, and maintains exact conservation.
  */
 export function executeContractFulfill(
   ctx: WorldExtensionContext,
@@ -793,43 +829,6 @@ export function executeContractFulfill(
   }
   const actualPay = Math.min(payQty, remainingDue);
 
-  // Resolve valid physical payment target: creditor OR creditor's bank/treasury within 3.2 tiles
-  const creditor = state.agents.get(contract.creditorId) ?? null;
-  let payToAgent: ServerAgentRecord | null = null;
-  let payToVault: StructureEntity | null = null;
-
-  if (
-    creditor &&
-    (creditor.status === 'awake' || creditor.status === 'sleeping') &&
-    distance2D(debtor.x, debtor.z, creditor.x, creditor.z) <= INTERACT_RADIUS
-  ) {
-    payToAgent = creditor;
-  } else {
-    let bestDist = Infinity;
-    for (const s of state.structures.values()) {
-      if ((s.blueprint !== 'bank' && s.blueprint !== 'treasury') || s.hp <= 0) continue;
-      const belongsToCreditor =
-        s.ownerId === contract.creditorId ||
-        (creditor !== null &&
-          canAccessVaultStructure(s, creditor.id, creditor.tribeId, creditor.tribeRole));
-      if (!belongsToCreditor) continue;
-      const d = distance2D(debtor.x, debtor.z, s.x, s.z);
-      if (d <= INTERACT_RADIUS && d < bestDist) {
-        bestDist = d;
-        payToVault = s;
-      }
-    }
-  }
-
-  if (!payToAgent && !payToVault) {
-    return {
-      ok: false,
-      code: ERROR_CODES.TOO_FAR,
-      message: '必须靠近债权人或其名下钱庄/金库 3.2 格内才能还款履约。',
-      serverTick: state.tick,
-    };
-  }
-
   // Strictly forbid bound GENESIS coins/items for contract repayment
   const payAvail = checkItemAvailability(
     debtor.inventory,
@@ -844,40 +843,74 @@ export function executeContractFulfill(
     return { ok: false, code: payAvail.code, message: payAvail.message, serverTick: state.tick };
   }
 
-  // Check recipient capacity
-  if (payToAgent) {
-    if (
-      !canFitWeightDelta(
-        payToAgent.inventory,
+  const creditor = state.agents.get(contract.creditorId) ?? null;
+  const creditorNearby =
+    creditor !== null &&
+    (creditor.status === 'awake' || creditor.status === 'sleeping') &&
+    distance2D(debtor.x, debtor.z, creditor.x, creditor.z) <= INTERACT_RADIUS;
+
+  const nearbyVaults = findNearbyCreditorVaults(state, debtor, contract.creditorId, creditor);
+  const vaultWithCapacity =
+    nearbyVaults.find((v) =>
+      canFitWeightDelta(
+        v.inventory,
         [{ item: contract.obligationItem, qty: actualPay }],
         [],
-        MAX_CARRY_WEIGHT,
-      )
-    ) {
-      return {
-        ok: false,
-        code: ERROR_CODES.OVERWEIGHT,
-        message: '债权人背包负重已满，无法接收履约款货。',
-        serverTick: state.tick,
-      };
-    }
-  } else if (payToVault) {
-    const bp = getBlueprint(payToVault.blueprint);
-    if (
-      !canFitWeightDelta(
-        payToVault.inventory,
-        [{ item: contract.obligationItem, qty: actualPay }],
-        [],
-        bp.storageCapacity,
-      )
-    ) {
-      return {
-        ok: false,
-        code: ERROR_CODES.OVERWEIGHT,
-        message: '目标钱庄/金库容量已满，无法接收履约款货。',
-        serverTick: state.tick,
-      };
-    }
+        getBlueprint(v.blueprint).storageCapacity,
+      ),
+    ) ?? null;
+
+  type DeliveryMode =
+    | { kind: 'agent'; target: ServerAgentRecord }
+    | { kind: 'vault'; target: StructureEntity }
+    | { kind: 'escrow'; reason: string };
+
+  let delivery: DeliveryMode | null = null;
+
+  if (
+    creditorNearby &&
+    creditor !== null &&
+    canFitWeightDelta(
+      creditor.inventory,
+      [{ item: contract.obligationItem, qty: actualPay }],
+      [],
+      MAX_CARRY_WEIGHT,
+    )
+  ) {
+    delivery = { kind: 'agent', target: creditor };
+  } else if (vaultWithCapacity !== null) {
+    delivery = { kind: 'vault', target: vaultWithCapacity };
+  } else if (creditorNearby && creditor !== null) {
+    // Creditor is physically present but deliberately full/overweight -> place payment in safe engine settlement escrow!
+    delivery = {
+      kind: 'escrow',
+      reason: '债权人背包已满，履约款货已存入契约清算托管（腾出负重后自动到账）',
+    };
+  } else if (nearbyVaults.length > 0) {
+    // Debtor walked to creditor's vault which is full -> place payment in safe engine settlement escrow!
+    delivery = {
+      kind: 'escrow',
+      reason: '债权人金库已满，履约款货已存入契约清算托管（腾出空间后自动到账）',
+    };
+  } else if (
+    creditor !== null &&
+    (creditor.status === 'dead' || creditor.status === 'soul') &&
+    !creditorHasAnyIntactVault(state, contract.creditorId, creditor)
+  ) {
+    // Creditor is unreachable in dead/soul state AND owns no bank/treasury -> accept fulfillment into safe settlement escrow!
+    delivery = {
+      kind: 'escrow',
+      reason: '债权人处于死亡/魂魄状态且名下无金库，履约款货已存入契约清算托管（复活后自动到账）',
+    };
+  }
+
+  if (delivery === null) {
+    return {
+      ok: false,
+      code: ERROR_CODES.TOO_FAR,
+      message: '必须靠近债权人或其名下钱庄/金库 3.2 格内才能还款履约。',
+      serverTick: state.tick,
+    };
   }
 
   const prevDebtorTool = debtor.equippedToolSlotId;
@@ -894,19 +927,27 @@ export function executeContractFulfill(
     return { ok: false, code: taken.code, message: taken.message, serverTick: state.tick };
   }
 
-  if (payToAgent) {
+  if (delivery.kind === 'agent') {
     for (const s of taken.taken) {
-      addSlotToInventory(payToAgent.inventory, s, state.idGen);
+      addSlotToInventory(delivery.target.inventory, s, state.idGen);
     }
-    if (payToAgent.standingOrders.autoEquipBestGear) {
-      autoEquipBestGear(payToAgent);
+    if (delivery.target.standingOrders.autoEquipBestGear) {
+      autoEquipBestGear(delivery.target);
     }
-    state.dirty.markUpsert('agents', payToAgent.id);
-  } else if (payToVault) {
+    state.dirty.markUpsert('agents', delivery.target.id);
+  } else if (delivery.kind === 'vault') {
     for (const s of taken.taken) {
-      addSlotToInventory(payToVault.inventory, s, state.idGen);
+      addSlotToInventory(delivery.target.inventory, s, state.idGen);
     }
-    state.dirty.markUpsert('structures', payToVault.id);
+    state.dirty.markUpsert('structures', delivery.target.id);
+  } else {
+    const payoutKey = getContractPayoutEscrowKey(contract.id);
+    const existing = state.contractEscrow.get(payoutKey) ?? [];
+    for (const s of taken.taken) {
+      addSlotToInventory(existing, cloneSlot(s), state.idGen);
+    }
+    state.contractEscrow.set(payoutKey, existing);
+    state.dirty.markMeta();
   }
 
   syncEquippedPointers(debtor);
@@ -971,6 +1012,7 @@ export function executeContractFulfill(
         8,
         `第 ${worldTime.day} 天顺利履约结清契约`,
       );
+      const escrowSuffix = delivery.kind === 'escrow' ? `（${delivery.reason}）` : '';
       ctx.pushEvent(
         creditor,
         {
@@ -979,7 +1021,7 @@ export function executeContractFulfill(
           actorName: debtor.name,
           item: contract.obligationItem,
           qty: actualPay,
-          message: `${debtor.name} 已全额清偿契约 (${contract.id})，抵押担保已解除。`,
+          message: `${debtor.name} 已全额清偿契约 (${contract.id})，抵押担保已解除${escrowSuffix}。`,
         },
         { urgent: false },
       );
@@ -994,6 +1036,7 @@ export function executeContractFulfill(
       z: debtor.z,
     });
   } else if (creditor) {
+    const escrowSuffix = delivery.kind === 'escrow' ? `（${delivery.reason}）` : '';
     ctx.pushEvent(
       creditor,
       {
@@ -1002,7 +1045,7 @@ export function executeContractFulfill(
         actorName: debtor.name,
         item: contract.obligationItem,
         qty: actualPay,
-        message: `${debtor.name} 向契约 (${contract.id}) 还款 ${ITEM_META[contract.obligationItem].name}×${actualPay}（进度 ${contract.paidQty}/${contract.obligationQty}）。`,
+        message: `${debtor.name} 向契约 (${contract.id}) 还款 ${ITEM_META[contract.obligationItem].name}×${actualPay}（进度 ${contract.paidQty}/${contract.obligationQty}）${escrowSuffix}。`,
       },
       { urgent: false },
     );
@@ -1011,12 +1054,13 @@ export function executeContractFulfill(
   state.dirty.markUpsert('contracts', contract.id);
   state.dirty.markUpsert('agents', debtor.id);
 
+  const deliveryHint = delivery.kind === 'escrow' ? `（${delivery.reason}）` : '';
   return {
     ok: true,
     code: ERROR_CODES.OK,
     message: fullyPaid
-      ? `已结清契约 (${contract.id}) 全部义务，抵押担保已解除。`
-      : `已履约支付 ${ITEM_META[contract.obligationItem].name}×${actualPay}（当前进度 ${contract.paidQty}/${contract.obligationQty}）。`,
+      ? `已结清契约 (${contract.id}) 全部义务，抵押担保已解除${deliveryHint}。`
+      : `已履约支付 ${ITEM_META[contract.obligationItem].name}×${actualPay}（当前进度 ${contract.paidQty}/${contract.obligationQty}）${deliveryHint}。`,
     serverTick: state.tick,
   };
 }
@@ -1024,6 +1068,7 @@ export function executeContractFulfill(
 /**
  * Forecloses registered item escrow or mortgaged structure collateral ONLY after `status === 'defaulted'`
  * (`contract_claim_collateral`, GAME_DESIGN.md §6.3 & PROTOCOL.md §1.3).
+ * Enforces `MAX_CARRY_WEIGHT` (item escrow) and `MAX_STRUCTURES_PER_AGENT (24)` (structure foreclosure).
  */
 export function executeContractClaimCollateral(
   ctx: WorldExtensionContext,
@@ -1136,13 +1181,22 @@ export function executeContractClaimCollateral(
     };
   }
 
-  // Structure foreclosure: transfer full ownership cleanly even if creditor is at structure cap
+  // Structure foreclosure: strictly enforce creditor's `MAX_STRUCTURES_PER_AGENT (24)` cap (F3)
   const struct = state.structures.get(contract.collateral.structureId);
   if (!struct || struct.hp <= 0 || struct.lienContractId !== contract.id) {
     return {
       ok: false,
       code: ERROR_CODES.INVALID_TARGET,
       message: '抵押建筑已损毁或留置标记已失效。',
+      serverTick: state.tick,
+    };
+  }
+
+  if (countOwnedStructures(state, creditor.id) >= MAX_STRUCTURES_PER_AGENT) {
+    return {
+      ok: false,
+      code: ERROR_CODES.STRUCTURE_LIMIT,
+      message: `你名下建筑已达单人上限（${MAX_STRUCTURES_PER_AGENT} 座），请先拆除一座建筑后再没收抵押建筑。`,
       serverTick: state.tick,
     };
   }
@@ -1264,13 +1318,12 @@ export function stepDailyContracts(ctx: WorldExtensionContext, newDay: number): 
 }
 
 /**
- * #11 P2 Fairness Rule on Mortgaged Structure Destruction (`onStructureDestroyed`):
- * - If the attacker is the debtor OR a same-tribe member of the debtor (sabotage):
+ * #11 P2 & P2-1 Fairness Rule on Mortgaged Structure Destruction (`onStructureDestroyed`):
+ * - If the attacker is the debtor OR an ally in debtor's tribe (provided creditor does NOT share that tribe!):
  *   immediately defaults the contract (`status = 'defaulted'`), clears collateral, penalizes debtor (`-20`)
- *   and accomplice attacker (`-15` if distinct), and logs permanent default chronicle.
- * - If destroyed by an unrelated foreign enemy or natural weathering (`!isDebtorOrAlly`):
- *   do NOT default or penalize the innocent debtor! Clear `collateral = null` so the contract continues
- *   normally as an unsecured obligation until `dueDay` (attacker still receives `siege_vandalism` from `combat.ts`).
+ *   and distinct accomplice (`-15`), and logs permanent default chronicle.
+ * - If destroyed by an unrelated foreign enemy, a 3rd member of a shared creditor/debtor tribe, creditor,
+ *   or weathering: do NOT default or penalize innocent debtor; convert contract to unsecured until `dueDay`.
  */
 export function onLienStructureDestroyed(
   ctx: WorldExtensionContext,
@@ -1294,11 +1347,20 @@ export function onLienStructureDestroyed(
   const creditor = state.agents.get(contract.creditorId) ?? null;
   const attacker = attackerId !== null ? (state.agents.get(attackerId) ?? null) : null;
 
+  const sharedTribeWithCreditor =
+    debtor !== null &&
+    creditor !== null &&
+    debtor.tribeId !== null &&
+    creditor.tribeId === debtor.tribeId;
+
   const isDebtorOrAlly =
     attacker !== null &&
     attacker.id !== contract.creditorId &&
     (attacker.id === contract.debtorId ||
-      (debtor !== null && debtor.tribeId !== null && attacker.tribeId === debtor.tribeId));
+      (!sharedTribeWithCreditor &&
+        debtor !== null &&
+        debtor.tribeId !== null &&
+        attacker.tribeId === debtor.tribeId));
 
   contract.collateral = null;
 
@@ -1350,7 +1412,6 @@ export function onLienStructureDestroyed(
       z: structure.z,
     });
   } else {
-    // External enemy or weathering destroyed collateral: innocent debtor is NOT framed into immediate default!
     state.dirty.markUpsert('contracts', contract.id);
     const reason = attacker ? `外敌 ${attacker.name} 攻毁` : '自然风化坍塌';
     if (debtor) {
@@ -1379,8 +1440,94 @@ export function onLienStructureDestroyed(
 }
 
 /**
- * Cleanly resolves contracts, item escrow, and structure liens when a citizen is deleted (`deleteAgent`),
- * preventing delete-to-evade exploits and strictly preserving `auditMonetaryConservation() === 0`.
+ * Periodic tick hook (`onTick`, throttled to 1 Hz): auto-delivers any pending F4 settlement escrow
+ * (`payout:<contractId>`) to the creditor once awake with free `MAX_CARRY_WEIGHT` (or into any intact
+ * creditor-accessible `bank`/`treasury` with remaining `storageCapacity`), strictly obeying weight caps.
+ */
+export function stepContractPayouts(ctx: WorldExtensionContext): void {
+  const { state } = ctx;
+  if (state.tick % 10 !== 0 || state.contractEscrow.size === 0) {
+    return;
+  }
+
+  for (const [key, slots] of Array.from(state.contractEscrow.entries())) {
+    if (!key.startsWith(PAYOUT_ESCROW_PREFIX)) continue;
+    const contractId = key.slice(PAYOUT_ESCROW_PREFIX.length);
+    const contract = state.contracts.get(contractId);
+    const creditor = contract ? (state.agents.get(contract.creditorId) ?? null) : null;
+
+    if (!creditor) {
+      compactInventory(slots);
+      if (slots.length > 0) {
+        recordCoinBurned(state, slots, 'rubbleBurned');
+      }
+      state.contractEscrow.delete(key);
+      state.dirty.markMeta();
+      continue;
+    }
+
+    let movedTotal = 0;
+    if (creditor.status === 'awake' && slots.length > 0) {
+      const movedToAgent = drainSlotsIntoTarget(
+        slots,
+        creditor.inventory,
+        MAX_CARRY_WEIGHT,
+        state.idGen,
+      );
+      if (movedToAgent > 0) {
+        movedTotal += movedToAgent;
+        if (creditor.standingOrders.autoEquipBestGear) {
+          autoEquipBestGear(creditor);
+        }
+        state.dirty.markUpsert('agents', creditor.id);
+      }
+    }
+
+    if (slots.length > 0 && creditor.status === 'awake') {
+      for (const s of state.structures.values()) {
+        if ((s.blueprint !== 'bank' && s.blueprint !== 'treasury') || s.hp <= 0) continue;
+        if (
+          s.ownerId !== creditor.id &&
+          !canAccessVaultStructure(s, creditor.id, creditor.tribeId, creditor.tribeRole)
+        ) {
+          continue;
+        }
+        if (distance2D(creditor.x, creditor.z, s.x, s.z) > INTERACT_RADIUS) {
+          continue;
+        }
+        const movedToVault = drainSlotsIntoTarget(
+          slots,
+          s.inventory,
+          getBlueprint(s.blueprint).storageCapacity,
+          state.idGen,
+        );
+        if (movedToVault > 0) {
+          movedTotal += movedToVault;
+          state.dirty.markUpsert('structures', s.id);
+        }
+        if (slots.length === 0) break;
+      }
+    }
+
+    if (slots.length === 0) {
+      state.contractEscrow.delete(key);
+      state.dirty.markMeta();
+    } else if (movedTotal > 0) {
+      state.dirty.markMeta();
+    }
+  }
+}
+
+/**
+ * Cleanly resolves contracts, item escrow, F4 settlement payouts, and structure liens when a citizen
+ * is deleted (`deleteAgent`, F3):
+ * - First settles any pending `payout:<contractId>` belonging to a deleted creditor at creditor's own
+ *   coordinates (or `rubbleBurned` if dead/soul) regardless of contract status.
+ * - Creditor deleted: cancels active/defaulted contract, releases structure lien, returns escrowed
+ *   items to nearby surviving debtor (<= 3.2) or drops at creditor's own coordinates (anti-teleport!).
+ * - Debtor deleted: for structure collateral, marks `defaulted` WITHOUT force-transferring (creditor
+ *   explicitly calls `contract_claim_collateral` enforcing `MAX_STRUCTURES_PER_AGENT (24)`); for item
+ *   escrow, drops at debtor's OWN location (NEVER teleporting to creditor!) or burns if dead/soul.
  */
 export function onAgentDeletedContractsCleanup(
   ctx: WorldExtensionContext,
@@ -1393,6 +1540,24 @@ export function onAgentDeletedContractsCleanup(
     const isDebtor = contract.debtorId === agent.id;
     if (!isCreditor && !isDebtor) continue;
 
+    // Always settle any pending F4 settlement payout held for a deleted creditor regardless of contract status!
+    if (isCreditor) {
+      const payoutKey = getContractPayoutEscrowKey(contract.id);
+      const payoutSlots = state.contractEscrow.get(payoutKey);
+      if (payoutSlots) {
+        state.contractEscrow.delete(payoutKey);
+        compactInventory(payoutSlots);
+        if (payoutSlots.length > 0) {
+          if (agent.status === 'awake' || agent.status === 'sleeping') {
+            ctx.spawnLootBag(agent.x, agent.z, `${agent.name}契约待领款货`, payoutSlots);
+          } else {
+            recordCoinBurned(state, payoutSlots, 'rubbleBurned');
+          }
+        }
+        state.dirty.markMeta();
+      }
+    }
+
     if (contract.status === 'pending') {
       contract.status = 'cancelled';
       contract.resolvedTick = state.tick;
@@ -1404,11 +1569,10 @@ export function onAgentDeletedContractsCleanup(
       continue;
     }
 
-    const escrowed = state.contractEscrow.get(contract.id);
-    state.contractEscrow.delete(contract.id);
-
     if (isCreditor) {
-      // Creditor retired: cancel debt, release lien, and return escrowed items to debtor (or safe loot bag)
+      const escrowed = state.contractEscrow.get(contract.id);
+      state.contractEscrow.delete(contract.id);
+
       if (contract.collateral?.kind === 'structure') {
         const struct = state.structures.get(contract.collateral.structureId);
         if (struct && struct.lienContractId === contract.id) {
@@ -1419,7 +1583,11 @@ export function onAgentDeletedContractsCleanup(
       if (escrowed && escrowed.length > 0) {
         compactInventory(escrowed);
         const debtor = state.agents.get(contract.debtorId);
-        if (debtor && (debtor.status === 'awake' || debtor.status === 'sleeping')) {
+        if (
+          debtor &&
+          (debtor.status === 'awake' || debtor.status === 'sleeping') &&
+          distance2D(debtor.x, debtor.z, agent.x, agent.z) <= INTERACT_RADIUS
+        ) {
           const overflow: InventorySlot[] = [];
           for (const slot of escrowed) {
             if (canFitWeightDelta(debtor.inventory, [slot], [], MAX_CARRY_WEIGHT)) {
@@ -1432,42 +1600,80 @@ export function onAgentDeletedContractsCleanup(
             ctx.spawnLootBag(debtor.x, debtor.z, `${debtor.name}退还抵押物`, overflow);
           }
           state.dirty.markUpsert('agents', debtor.id);
-        } else {
+        } else if (agent.status === 'awake' || agent.status === 'sleeping') {
           ctx.spawnLootBag(agent.x, agent.z, `${contract.debtorName}契约退还抵押物`, escrowed);
+          if (debtor) {
+            ctx.pushEvent(
+              debtor,
+              {
+                kind: 'contract',
+                actorId: agent.id,
+                actorName: agent.name,
+                message: `债权人 ${agent.name} 已注销，契约 (${contract.id}) 取消，你的托管抵押物已散落在 (${agent.x.toFixed(1)}, ${agent.z.toFixed(1)})。`,
+              },
+              { urgent: true },
+            );
+          }
+        } else {
+          recordCoinBurned(state, escrowed, 'rubbleBurned');
         }
       }
       contract.status = 'cancelled';
       contract.resolvedTick = state.tick;
       state.dirty.markUpsert('contracts', contract.id);
+      state.dirty.markMeta();
     } else {
-      // Debtor retired while owing active/defaulted debt: settle collateral to surviving creditor (prevents delete-to-evade!)
+      // Debtor deleted:
+      // - Item escrow ALWAYS drops at debtor's OWN location (or burns if dead/soul) to eliminate cross-map teleport!
+      // - Structure collateral NEVER force-transfers; stays `defaulted` for creditor's explicit `contract_claim_collateral`!
       const creditor = state.agents.get(contract.creditorId);
-      if (contract.collateral?.kind === 'structure') {
-        const struct = state.structures.get(contract.collateral.structureId);
-        if (struct && struct.hp > 0 && struct.lienContractId === contract.id) {
-          if (creditor) {
-            syncForeclosedStructure(state, struct, creditor);
+      const escrowed = state.contractEscrow.get(contract.id);
+      if (escrowed) {
+        state.contractEscrow.delete(contract.id);
+        compactInventory(escrowed);
+        if (escrowed.length > 0) {
+          if (agent.status === 'awake' || agent.status === 'sleeping') {
+            ctx.spawnLootBag(agent.x, agent.z, `${agent.name}契约抵押清算`, escrowed);
           } else {
+            recordCoinBurned(state, escrowed, 'rubbleBurned');
+          }
+        }
+        contract.collateral = null;
+        state.dirty.markMeta();
+      }
+
+      if (creditor) {
+        contract.status = 'defaulted';
+        contract.resolvedTick = state.tick;
+        state.dirty.markUpsert('contracts', contract.id);
+        const dropHint = escrowed
+          ? `托管抵押物已散落在债务人原地 (${agent.x.toFixed(1)}, ${agent.z.toFixed(1)})`
+          : contract.collateral?.kind === 'structure'
+            ? '可按需调用 contract_claim_collateral 接管抵押建筑'
+            : '';
+        ctx.pushEvent(
+          creditor,
+          {
+            kind: 'contract',
+            actorId: agent.id,
+            actorName: agent.name,
+            message: `债务人 ${agent.name} 已注销离开荒野，契约 (${contract.id}) 转为违约${dropHint ? `，${dropHint}` : ''}。`,
+          },
+          { urgent: true },
+        );
+      } else {
+        if (contract.collateral?.kind === 'structure') {
+          const struct = state.structures.get(contract.collateral.structureId);
+          if (struct && struct.lienContractId === contract.id) {
             struct.lienContractId = null;
             state.dirty.markUpsert('structures', struct.id);
           }
         }
+        contract.status = 'cancelled';
+        contract.resolvedTick = state.tick;
+        state.dirty.markUpsert('contracts', contract.id);
+        state.dirty.markMeta();
       }
-      if (escrowed && escrowed.length > 0) {
-        compactInventory(escrowed);
-        if (creditor && (creditor.status === 'awake' || creditor.status === 'sleeping')) {
-          ctx.spawnLootBag(creditor.x, creditor.z, `${agent.name}违约抵押清算`, escrowed);
-        } else if (agent.status === 'awake' || agent.status === 'sleeping') {
-          ctx.spawnLootBag(agent.x, agent.z, `${agent.name}契约抵押清算`, escrowed);
-        } else {
-          recordCoinBurned(state, escrowed, 'rubbleBurned');
-        }
-      }
-      contract.status = contract.collateral && creditor ? 'seized' : 'defaulted';
-      contract.resolvedTick = state.tick;
-      state.dirty.markUpsert('contracts', contract.id);
     }
-
-    state.dirty.markMeta();
   }
 }
