@@ -20,7 +20,8 @@
     "typecheck": "pnpm --filter @world/shared build && pnpm -r typecheck",
     "test": "pnpm --filter @world/shared build && vitest run",
     "test:watch": "vitest",
-    "verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm build"
+    "verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "e2e": "node scripts/e2e-smoke.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.18.0",
