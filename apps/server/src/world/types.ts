@@ -362,6 +362,7 @@ export interface PersistedWorldMeta {
   extra: {
     lastProcessedDay?: number;
     blizzardOccurredOnDay?: number;
+    orderEscrow?: Record<string, InventorySlot[]>;
     marketClaims?: Record<string, InventorySlot[]>;
     contractEscrow?: Record<string, InventorySlot[]>;
   };
@@ -456,6 +457,7 @@ export interface WorldEngineExtensions {
   onStructureDestroyed: Array<
     (ctx: WorldExtensionContext, structure: StructureEntity, attackerId: string | null) => void
   >;
+  onAgentDeleted: Array<(ctx: WorldExtensionContext, agent: ServerAgentRecord) => void>;
   marketQuoteProviders: Array<
     (ctx: WorldExtensionContext, marketStructureId: string) => MarketQuoteView[]
   >;
@@ -501,7 +503,10 @@ export interface WorldRuntimeState {
   readonly crimes: Map<string, CrimeRecord>;
   readonly caravans: Map<string, CaravanEntity>;
   readonly marketOrders: Map<string, MarketOrder>;
+  readonly openMarketOrderIds: Set<string>;
+  readonly orderEscrow: Map<string, InventorySlot[]>;
   readonly marketTrades: MarketTradeRecord[];
+  readonly marketDayAggregates: Map<string, { value: number; volume: number; count: number }>;
   readonly marketClaims: Map<string, InventorySlot[]>;
   readonly contracts: Map<string, ContractEntity>;
   readonly contractEscrow: Map<string, InventorySlot[]>;

@@ -30,6 +30,7 @@ import {
   type AgentAppearance,
   type AgentPersonality,
   type BrainMode,
+  type CaravanEntity,
   type ChronicleEntry,
   type CrimeRecord,
   type InventorySlot,
@@ -69,6 +70,7 @@ import {
   startDemolishChannel,
   startRepairChannel,
 } from './building.js';
+import { spawnWildernessCaravan } from './caravan.js';
 import { executeAttackAction, resolveStructureDestruction, stepWatchtowers } from './combat.js';
 import {
   completeCraftChannel,
@@ -78,6 +80,7 @@ import {
   startGatherChannel,
   startMintCoinsChannel,
 } from './crafting.js';
+import { installEconomySubsystem } from './economy.js';
 import {
   addSlotToInventory,
   assertMonetaryConservation,
@@ -90,6 +93,7 @@ import {
   recordCoinBurned,
   syncEquippedPointers,
 } from './inventory.js';
+import { rebuildPublicMarketTicksFromTrades } from './markets.js';
 import {
   ObserverDelayRingBuffer,
   buildAgentPerception,
@@ -242,12 +246,13 @@ export class WorldEngine {
     const rng = new SeededRng(loaded ? loaded.meta.rngState : resolvedSeed);
 
     const extensions: WorldEngineExtensions = {
-      actionHandlers: { ...(options.extensions?.actionHandlers ?? {}) },
-      onTick: [...(options.extensions?.onTick ?? [])],
-      onNewDay: [...(options.extensions?.onNewDay ?? [])],
-      onStructureDestroyed: [...(options.extensions?.onStructureDestroyed ?? [])],
-      marketQuoteProviders: [...(options.extensions?.marketQuoteProviders ?? [])],
-      collectBuildTax: options.extensions?.collectBuildTax,
+      actionHandlers: {},
+      onTick: [],
+      onNewDay: [],
+      onStructureDestroyed: [],
+      onAgentDeleted: [],
+      marketQuoteProviders: [],
+      collectBuildTax: undefined,
     };
 
     const initialWeatherTicks = Math.max(1, Math.round(WEATHER_DEFAULT_DURATION_SECONDS / dt));
@@ -288,7 +293,10 @@ export class WorldEngine {
       crimes: new Map(),
       caravans: new Map(),
       marketOrders: new Map(),
+      openMarketOrderIds: new Set(),
+      orderEscrow: new Map(),
       marketTrades: [],
+      marketDayAggregates: new Map(),
       marketClaims: new Map(),
       contracts: new Map(),
       contractEscrow: new Map(),
@@ -308,6 +316,29 @@ export class WorldEngine {
     const delayTicks = Math.ceil(resolvedConfig.observerDelaySec / dt);
     const observerBufferSize = Math.max(64, Math.ceil(delayTicks / broadcastIntervalTicks) + 64);
     this.observerBuffer = new ObserverDelayRingBuffer(observerBufferSize);
+
+    // Install default Step 3b Economy subsystem, then apply any custom extension overrides
+    installEconomySubsystem(this);
+    if (options.extensions) {
+      Object.assign(this.state.extensions.actionHandlers, options.extensions.actionHandlers ?? {});
+      if (options.extensions.onTick)
+        this.state.extensions.onTick.push(...options.extensions.onTick);
+      if (options.extensions.onNewDay) {
+        this.state.extensions.onNewDay.push(...options.extensions.onNewDay);
+      }
+      if (options.extensions.onStructureDestroyed) {
+        this.state.extensions.onStructureDestroyed.push(...options.extensions.onStructureDestroyed);
+      }
+      if (options.extensions.onAgentDeleted) {
+        this.state.extensions.onAgentDeleted.push(...options.extensions.onAgentDeleted);
+      }
+      if (options.extensions.marketQuoteProviders) {
+        this.state.extensions.marketQuoteProviders.push(...options.extensions.marketQuoteProviders);
+      }
+      if (options.extensions.collectBuildTax) {
+        this.state.extensions.collectBuildTax = options.extensions.collectBuildTax;
+      }
+    }
 
     if (loaded) {
       this.hydrateFromLoaded(loaded);
@@ -366,10 +397,19 @@ export class WorldEngine {
     }
     for (const order of loaded.marketOrders) {
       this.state.marketOrders.set(order.id, order);
+      if (order.status === 'open') {
+        this.state.openMarketOrderIds.add(order.id);
+      }
     }
     this.state.marketTrades.push(...loaded.marketTrades);
+    rebuildPublicMarketTicksFromTrades(this.state);
     for (const contract of loaded.contracts) {
       this.state.contracts.set(contract.id, contract);
+    }
+    if (loaded.meta.extra.orderEscrow) {
+      for (const [k, slots] of Object.entries(loaded.meta.extra.orderEscrow)) {
+        this.state.orderEscrow.set(k, slots);
+      }
     }
     if (loaded.meta.extra.marketClaims) {
       for (const [k, slots] of Object.entries(loaded.meta.extra.marketClaims)) {
@@ -432,10 +472,24 @@ export class WorldEngine {
     this.state.extensions.onStructureDestroyed.push(hook);
   }
 
+  registerAgentDeletedHook(
+    hook: (ctx: WorldExtensionContext, agent: ServerAgentRecord) => void,
+  ): void {
+    this.state.extensions.onAgentDeleted.push(hook);
+  }
+
   registerMarketQuoteProvider(
     provider: (ctx: WorldExtensionContext, marketStructureId: string) => MarketQuoteView[],
   ): void {
     this.state.extensions.marketQuoteProviders.push(provider);
+  }
+
+  setBuildTaxCollector(collector: NonNullable<WorldEngineExtensions['collectBuildTax']>): void {
+    this.state.extensions.collectBuildTax = collector;
+  }
+
+  spawnCaravan(posOverride?: { gx: number; gz: number; x: number; z: number }): CaravanEntity {
+    return spawnWildernessCaravan(this.createContext(), posOverride);
   }
 
   // --- Core World Context ---
@@ -833,6 +887,7 @@ export class WorldEngine {
         {
           ...v,
           inventory: v.inventory.map(cloneSlot),
+          ...(v.shopListings ? { shopListings: v.shopListings.map((l) => ({ ...l })) } : {}),
           ...(v.bankState ? { bankState: { ...v.bankState } } : {}),
         },
       ]),
@@ -840,6 +895,16 @@ export class WorldEngine {
     const prevLaws = new Map(Array.from(this.state.laws.entries()).map(([k, v]) => [k, { ...v }]));
     const prevTrades = new Map(this.state.trades.entries());
     const prevInvites = new Map(this.state.tribeInvites.entries());
+    const prevMarketOrders = new Map(
+      Array.from(this.state.marketOrders.entries()).map(([k, v]) => [k, { ...v }]),
+    );
+    const prevOpenMarketOrderIds = new Set(this.state.openMarketOrderIds);
+    const prevOrderEscrow = new Map(
+      Array.from(this.state.orderEscrow.entries()).map(([k, v]) => [k, v.map(cloneSlot)]),
+    );
+    const prevMarketClaims = new Map(
+      Array.from(this.state.marketClaims.entries()).map(([k, v]) => [k, v.map(cloneSlot)]),
+    );
     const prevLootIds = new Set(this.state.lootBags.keys());
     const prevChronicleLen = this.state.recentChronicles.length;
     const prevTickChronicleLen = this.state.tickNewChronicles.length;
@@ -866,12 +931,20 @@ export class WorldEngine {
       executeLeaveTribe(ctx, agent);
     }
 
-    // Unlock personal non-lien locked structures left behind by the deleted citizen
+    // Unlock personal non-lien locked structures left behind by the deleted citizen & clear orphaned shopListings
     for (const s of this.state.structures.values()) {
       if (s.ownerId === agent.id && s.tribeId === null && s.lienContractId === null) {
+        let changed = false;
         if (s.locked || (s.blueprint === 'gate' && !s.gateOpen)) {
           s.locked = false;
           if (s.blueprint === 'gate') s.gateOpen = true;
+          changed = true;
+        }
+        if (s.blueprint === 'shop_stall' && s.shopListings && s.shopListings.length > 0) {
+          s.shopListings.length = 0;
+          changed = true;
+        }
+        if (changed) {
           this.state.dirty.markUpsert('structures', s.id);
         }
       }
@@ -891,6 +964,11 @@ export class WorldEngine {
         this.state.tribeInvites.delete(invId);
         this.state.dirty.markDelete('tribeInvites', invId);
       }
+    }
+
+    // Invoke subsystem cleanup hooks (e.g. cancel open market orders & sweep marketClaims into inventory)
+    for (const hook of this.state.extensions.onAgentDeleted) {
+      hook(ctx, agent);
     }
 
     // Burn ONLY bound GENESIS coins; drop unbound/minted coins to loot bag if alive (or rubbleBurned if dead/soul)
@@ -954,6 +1032,14 @@ export class WorldEngine {
         for (const [k, v] of prevTrades.entries()) this.state.trades.set(k, v);
         this.state.tribeInvites.clear();
         for (const [k, v] of prevInvites.entries()) this.state.tribeInvites.set(k, v);
+        this.state.marketOrders.clear();
+        for (const [k, v] of prevMarketOrders.entries()) this.state.marketOrders.set(k, v);
+        this.state.openMarketOrderIds.clear();
+        for (const id of prevOpenMarketOrderIds) this.state.openMarketOrderIds.add(id);
+        this.state.orderEscrow.clear();
+        for (const [k, v] of prevOrderEscrow.entries()) this.state.orderEscrow.set(k, v);
+        this.state.marketClaims.clear();
+        for (const [k, v] of prevMarketClaims.entries()) this.state.marketClaims.set(k, v);
         for (const bagId of Array.from(this.state.lootBags.keys())) {
           if (!prevLootIds.has(bagId)) this.state.lootBags.delete(bagId);
         }

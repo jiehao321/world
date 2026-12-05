@@ -111,9 +111,12 @@ export function buildAgentPerception(
     if (dist > vision) continue;
 
     const bp = getBlueprint(struct.blueprint);
-    const canAccess = bp.restrictedVaultAccess
-      ? canAccessVaultStructure(struct, self.id, self.tribeId, self.tribeRole)
-      : canAccessStructure(struct, self.id, self.tribeId);
+    const canAccess =
+      struct.blueprint === 'shop_stall'
+        ? struct.ownerId === self.id || !struct.locked
+        : bp.restrictedVaultAccess
+          ? canAccessVaultStructure(struct, self.id, self.tribeId, self.tribeRole)
+          : canAccessStructure(struct, self.id, self.tribeId);
 
     const view: NearbyStructureView = {
       id: struct.id,
@@ -493,7 +496,18 @@ export function toOwnerAgentDetail(
 export function getDelayedPublicMarketTicks(state: WorldRuntimeState): PublicMarketTick[] {
   const delayTicks = Math.round(state.config.marketPublicDelaySec / state.dt);
   const cutoffTick = state.tick - delayTicks;
-  return state.publicMarketTicks.filter((m) => m.tick <= cutoffTick).map((m) => ({ ...m }));
+  const latestByKey = new Map<string, PublicMarketTick>();
+  for (const m of state.publicMarketTicks) {
+    if (m.tick > cutoffTick) continue;
+    const key = `${m.marketStructureId}|${m.item}|${m.currency}|${m.day}`;
+    const prev = latestByKey.get(key);
+    if (!prev || m.tick >= prev.tick) {
+      latestByKey.set(key, m);
+    }
+  }
+  return Array.from(latestByKey.values())
+    .sort((a, b) => a.tick - b.tick)
+    .map((m) => ({ ...m }));
 }
 
 export function buildWorldInitSnapshot(

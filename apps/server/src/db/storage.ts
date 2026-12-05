@@ -480,7 +480,7 @@ export class SqliteWorldStorage implements WorldPersister {
           tick INTEGER NOT NULL,
           data_json TEXT NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_market_trades_continent ON market_trades(continent_id, tick DESC);
+        CREATE INDEX IF NOT EXISTS idx_market_trades_continent ON market_trades(continent_id, tick ASC, id ASC);
 
         CREATE TABLE IF NOT EXISTS contracts (
           id TEXT PRIMARY KEY,
@@ -792,6 +792,7 @@ export class SqliteWorldStorage implements WorldPersister {
     const extra: PersistedWorldMeta['extra'] = {
       lastProcessedDay: state.lastProcessedDay,
       blizzardOccurredOnDay: state.blizzardOccurredOnDay,
+      orderEscrow: Object.fromEntries(state.orderEscrow.entries()),
       marketClaims: Object.fromEntries(state.marketClaims.entries()),
       contractEscrow: Object.fromEntries(state.contractEscrow.entries()),
     };
@@ -1692,13 +1693,26 @@ export class SqliteWorldStorage implements WorldPersister {
 
     const marketOrders: MarketOrder[] = (
       this.db
-        .prepare('SELECT data_json FROM market_orders WHERE continent_id = ?')
-        .all(continentId) as SqlRow[]
+        .prepare(
+          `SELECT data_json FROM market_orders
+           WHERE continent_id = ?
+             AND (status = 'open' OR id IN (
+               SELECT id FROM market_orders WHERE continent_id = ? ORDER BY id DESC LIMIT 500
+             ))`,
+        )
+        .all(continentId, continentId) as SqlRow[]
     ).map((row) => parseJson<MarketOrder>(row.data_json, {} as MarketOrder));
 
     const marketTrades: MarketTradeRecord[] = (
       this.db
-        .prepare('SELECT data_json FROM market_trades WHERE continent_id = ? ORDER BY tick ASC')
+        .prepare(
+          `SELECT data_json FROM (
+             SELECT tick, id, data_json FROM market_trades
+             WHERE continent_id = ?
+             ORDER BY tick DESC, id DESC
+             LIMIT 1000
+           ) ORDER BY tick ASC, id ASC`,
+        )
         .all(continentId) as SqlRow[]
     ).map((row) => parseJson<MarketTradeRecord>(row.data_json, {} as MarketTradeRecord));
 
