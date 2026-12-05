@@ -81,6 +81,7 @@ import {
   startMintCoinsChannel,
 } from './crafting.js';
 import { installEconomySubsystem } from './economy.js';
+import { installFinanceSubsystem } from './finance.js';
 import {
   addSlotToInventory,
   assertMonetaryConservation,
@@ -317,8 +318,9 @@ export class WorldEngine {
     const observerBufferSize = Math.max(64, Math.ceil(delayTicks / broadcastIntervalTicks) + 64);
     this.observerBuffer = new ObserverDelayRingBuffer(observerBufferSize);
 
-    // Install default Step 3b Economy subsystem, then apply any custom extension overrides
+    // Install default Step 3b Economy & Step 3c Finance subsystems, then apply any custom extension overrides
     installEconomySubsystem(this);
+    installFinanceSubsystem(this);
     if (options.extensions) {
       Object.assign(this.state.extensions.actionHandlers, options.extensions.actionHandlers ?? {});
       if (options.extensions.onTick)
@@ -729,6 +731,7 @@ export class WorldEngine {
       lastEatTick: -1000,
       lastSpeakTick: -1000,
       lastTradeOfferTick: -1000,
+      lastContractCreateTick: -1000,
       lastAttackedById: null,
       lastAttackedTick: -1000,
       lastThreatX: null,
@@ -905,6 +908,18 @@ export class WorldEngine {
     const prevMarketClaims = new Map(
       Array.from(this.state.marketClaims.entries()).map(([k, v]) => [k, v.map(cloneSlot)]),
     );
+    const prevContracts = new Map(
+      Array.from(this.state.contracts.entries()).map(([k, v]) => [
+        k,
+        { ...v, collateral: v.collateral ? { ...v.collateral } : null },
+      ]),
+    );
+    const prevContractEscrow = new Map(
+      Array.from(this.state.contractEscrow.entries()).map(([k, v]) => [k, v.map(cloneSlot)]),
+    );
+    const prevAgentInventories = new Map(
+      Array.from(this.state.agents.entries()).map(([k, v]) => [k, v.inventory.map(cloneSlot)]),
+    );
     const prevLootIds = new Set(this.state.lootBags.keys());
     const prevChronicleLen = this.state.recentChronicles.length;
     const prevTickChronicleLen = this.state.tickNewChronicles.length;
@@ -932,8 +947,17 @@ export class WorldEngine {
     }
 
     // Unlock personal non-lien locked structures left behind by the deleted citizen & clear orphaned shopListings
+    // (keep banks locked if depositors still hold outstanding banknotes so vault reserves stay protected for redeem!)
     for (const s of this.state.structures.values()) {
       if (s.ownerId === agent.id && s.tribeId === null && s.lienContractId === null) {
+        const bankHasDepositors =
+          s.blueprint === 'bank' &&
+          s.bankState !== null &&
+          s.bankState !== undefined &&
+          (s.bankState.issuedSilverNotes > 0 || s.bankState.issuedGoldNotes > 0);
+        if (bankHasDepositors) {
+          continue;
+        }
         let changed = false;
         if (s.locked || (s.blueprint === 'gate' && !s.gateOpen)) {
           s.locked = false;
@@ -1032,6 +1056,13 @@ export class WorldEngine {
         for (const [k, v] of prevTrades.entries()) this.state.trades.set(k, v);
         this.state.tribeInvites.clear();
         for (const [k, v] of prevInvites.entries()) this.state.tribeInvites.set(k, v);
+        for (const [aid, inv] of prevAgentInventories.entries()) {
+          const a = this.state.agents.get(aid);
+          if (a) {
+            a.inventory = inv;
+            syncEquippedPointers(a);
+          }
+        }
         this.state.marketOrders.clear();
         for (const [k, v] of prevMarketOrders.entries()) this.state.marketOrders.set(k, v);
         this.state.openMarketOrderIds.clear();
@@ -1040,6 +1071,10 @@ export class WorldEngine {
         for (const [k, v] of prevOrderEscrow.entries()) this.state.orderEscrow.set(k, v);
         this.state.marketClaims.clear();
         for (const [k, v] of prevMarketClaims.entries()) this.state.marketClaims.set(k, v);
+        this.state.contracts.clear();
+        for (const [k, v] of prevContracts.entries()) this.state.contracts.set(k, v);
+        this.state.contractEscrow.clear();
+        for (const [k, v] of prevContractEscrow.entries()) this.state.contractEscrow.set(k, v);
         for (const bagId of Array.from(this.state.lootBags.keys())) {
           if (!prevLootIds.has(bagId)) this.state.lootBags.delete(bagId);
         }

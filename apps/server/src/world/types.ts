@@ -182,6 +182,7 @@ export interface ServerAgentRecord {
   lastEatTick: number;
   lastSpeakTick: number;
   lastTradeOfferTick: number;
+  lastContractCreateTick: number;
   lastAttackedById: string | null;
   lastAttackedTick: number;
   lastThreatX: number | null;

@@ -224,12 +224,23 @@ export function buildAgentPerception(
     .filter((inv) => inv.inviteeId === self.id && state.tick <= inv.expiresAtTick)
     .map((inv) => ({ ...inv }));
 
+  const contractRank = (c: { status: string; collateral: unknown }): number => {
+    if (c.status === 'active') return 0;
+    if (c.status === 'pending') return 1;
+    if (c.status === 'defaulted' && c.collateral !== null) return 2;
+    return 3;
+  };
   const activeContracts = Array.from(state.contracts.values())
     .filter(
       (c) =>
         (c.creditorId === self.id || c.debtorId === self.id) &&
         (c.status === 'pending' || c.status === 'active' || c.status === 'defaulted'),
     )
+    .sort((a, b) => {
+      const dr = contractRank(a) - contractRank(b);
+      return dr !== 0 ? dr : b.createdTick - a.createdTick;
+    })
+    .slice(0, 20)
     .map((c) => ({ ...c }));
 
   const witnessedCrimes: WitnessedCrimeView[] = [];
@@ -484,6 +495,8 @@ export function toOwnerAgentDetail(
     relationships: Array.from(agent.relationships.values()).map((r) => ({ ...r })),
     activeContracts: Array.from(state.contracts.values())
       .filter((c) => c.creditorId === agent.id || c.debtorId === agent.id)
+      .sort((a, b) => b.createdTick - a.createdTick)
+      .slice(0, 20)
       .map((c) => ({ ...c })),
     pendingWhispersCount: agent.whispers.filter((w) => !w.delivered).length,
     whisperCooldownLeftSec: Number((whisperLeftTicks * state.dt).toFixed(1)),

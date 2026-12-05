@@ -75,6 +75,7 @@ interface PersistedAgentStateJson {
   lastEatTick: number;
   lastSpeakTick: number;
   lastTradeOfferTick: number;
+  lastContractCreateTick: number;
   lastAttackedById: string | null;
   lastAttackedTick: number;
   lastThreatX: number | null;
@@ -825,6 +826,7 @@ export class SqliteWorldStorage implements WorldPersister {
       lastEatTick: agent.lastEatTick,
       lastSpeakTick: agent.lastSpeakTick,
       lastTradeOfferTick: agent.lastTradeOfferTick,
+      lastContractCreateTick: agent.lastContractCreateTick,
       lastAttackedById: agent.lastAttackedById,
       lastAttackedTick: agent.lastAttackedTick,
       lastThreatX: agent.lastThreatX,
@@ -1459,6 +1461,7 @@ export class SqliteWorldStorage implements WorldPersister {
         lastEatTick: st.lastEatTick ?? -1000,
         lastSpeakTick: st.lastSpeakTick ?? -1000,
         lastTradeOfferTick: st.lastTradeOfferTick ?? -1000,
+        lastContractCreateTick: st.lastContractCreateTick ?? -1000,
         lastAttackedById: st.lastAttackedById ?? null,
         lastAttackedTick: st.lastAttackedTick ?? -1000,
         lastThreatX: st.lastThreatX ?? null,

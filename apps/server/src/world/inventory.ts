@@ -158,6 +158,8 @@ export interface ItemFilter {
   /** When false (default), bound GENESIS coins are excluded from transfer/spending. */
   allowBoundGenesis?: boolean;
   activeSurvivalSec?: number;
+  /** Optional predicate for contextual slot filtering (e.g. excluding insolvent banknotes in trades). */
+  slotPredicate?: (slot: InventorySlot) => boolean;
 }
 
 function matchesFilter(slot: InventorySlot, filter: ItemFilter): boolean {
@@ -169,6 +171,9 @@ function matchesFilter(slot: InventorySlot, filter: ItemFilter): boolean {
     return false;
   }
   if (!filter.allowBoundGenesis && isSlotBoundGenesis(slot, filter.activeSurvivalSec ?? 0)) {
+    return false;
+  }
+  if (filter.slotPredicate && !filter.slotPredicate(slot)) {
     return false;
   }
   return true;
@@ -299,6 +304,7 @@ export function checkBundleAvailability(
   slots: readonly InventorySlot[],
   bundle: readonly TradeBundleItem[],
   activeSurvivalSec: number,
+  bundleSlotPredicate?: (entry: TradeBundleItem, slot: InventorySlot) => boolean,
 ): { ok: true } | { ok: false; code: ErrorCode; message: string } {
   // Clone a lightweight working copy so overlapping filters in one bundle cannot double-count
   const simulated = slots.map(cloneSlot);
@@ -312,6 +318,9 @@ export function checkBundleAvailability(
         denomination: entry.denomination,
         allowBoundGenesis: false,
         activeSurvivalSec,
+        ...(bundleSlotPredicate
+          ? { slotPredicate: (slot: InventorySlot) => bundleSlotPredicate(entry, slot) }
+          : {}),
       },
       entry.qty,
     );
@@ -539,6 +548,20 @@ export function recordCoinBurned(
   if (counts.gold > 0) {
     state.metrics.gold[bucket] += counts.gold;
     state.dirty.markMeta();
+  }
+
+  // Also decrement issuing bank's circulating note count whenever banknotes are permanently destroyed
+  // (expired loot bag, 30% siege rubble, dead/soul deleteAgent) so dead notes never lock demolish forever!
+  for (const slot of slots) {
+    if (slot.item !== 'banknote' || slot.qty <= 0 || !slot.banknote) continue;
+    const bank = state.structures.get(slot.banknote.bankId);
+    if (!bank || bank.blueprint !== 'bank' || !bank.bankState) continue;
+    if (slot.banknote.denomination === 'silver_coin') {
+      bank.bankState.issuedSilverNotes = Math.max(0, bank.bankState.issuedSilverNotes - slot.qty);
+    } else {
+      bank.bankState.issuedGoldNotes = Math.max(0, bank.bankState.issuedGoldNotes - slot.qty);
+    }
+    state.dirty.markUpsert('structures', bank.id);
   }
 }
 

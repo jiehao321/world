@@ -430,10 +430,22 @@ export function executeAttackAction(
     // Only upgrade to vault_heist when a restricted vault (bank/treasury) is actually breached!
     const crimeKind = bp.restrictedVaultAccess && destroyed ? 'vault_heist' : 'siege_vandalism';
     const owner = state.agents.get(structure.ownerId) ?? null;
+    // When a debtor sabotages their own mortgaged building, the injured victim is the contract creditor!
+    let crimeVictim = owner;
+    if (
+      isCollateralSiege &&
+      structure.lienContractId !== null &&
+      attacker.id === structure.ownerId
+    ) {
+      const lienContract = state.contracts.get(structure.lienContractId);
+      if (lienContract) {
+        crimeVictim = state.agents.get(lienContract.creditorId) ?? owner;
+      }
+    }
     ctx.recordCrime({
       kind: crimeKind,
       perpetrator: attacker,
-      victim: owner,
+      victim: crimeVictim,
       structureId: structure.id,
       x: structure.x,
       z: structure.z,
