@@ -46,14 +46,25 @@ export const AMBIENT_TEMP_BY_PHASE = {
   night: 3,
 } as const;
 
+/**
+ * Additive temperature modifiers for non-blizzard weather (GAME_DESIGN.md §2.2).
+ * Blizzard is NOT additive; it forces ambient temperature to `BLIZZARD_FORCED_AMBIENT_TEMP` (-14°C).
+ */
 export const WEATHER_TEMP_MODIFIER = {
   clear: 0,
   cloudy: -1,
   rain: -3,
-  blizzard: -14,
 } as const;
 
 export const BLIZZARD_FORCED_AMBIENT_TEMP = -14;
+
+/** Day/night phase boundary hours in [0, 24) (GAME_DESIGN.md §2.2). */
+export const DAY_PHASE_BOUNDARY_HOURS = {
+  dawnStart: 5.5,
+  dayStart: 8.0,
+  duskStart: 17.5,
+  nightStart: 20.0,
+} as const;
 export const HIGHLAND_TEMP_MODIFIER = -3;
 export const CAMPFIRE_WARMTH_BONUS = 24;
 export const SHELTER_WARMTH_BONUS = 28;
@@ -193,6 +204,8 @@ export const SKILL_XP_COOK = 15;
 export const SKILL_XP_CRAFT = 18;
 export const SKILL_XP_MINT = 20;
 export const SKILL_XP_BUILD = 25;
+export const MINING_PRECIOUS_ORE_SKILL_LEVEL = 3;
+export const FARMING_BONUS_SKILL_LEVEL = 4;
 
 // Network, Rate Limits, Delays, Security & LLM Runtime (PROTOCOL.md & ARCHITECTURE.md)
 export const EXTERNAL_ACTION_MIN_INTERVAL_MS = 2000;
@@ -223,7 +236,7 @@ export const LLM_TEST_TIMEOUT_MS = 10000;
 export const LLM_MAX_RESPONSE_BYTES = 262144;
 export const MAX_AGENTS_PER_IP_PER_DAY = 5;
 export const MAX_TEST_LLM_PER_IP_10MIN = 10;
-export const WORLD_MAX_AGENTS_DEFAULT = 100;
+export const WORLD_MAX_AGENTS = 100;
 
 // Text Length Caps
 export const SPEAK_MAX_LENGTH = 240;
@@ -388,7 +401,10 @@ export const RESOURCE_REGEN_CONFIG: Record<
   {
     primaryItem: ItemId;
     bonusItem?: ItemId;
+    bonusItemChance?: number;
     skill: SkillId;
+    biomes: readonly BiomeType[];
+    spawnCountRange?: readonly [number, number];
     minMaxAmount: number;
     maxMaxAmount: number;
     baseRegenSeconds: number;
@@ -401,6 +417,7 @@ export const RESOURCE_REGEN_CONFIG: Record<
   pine_tree: {
     primaryItem: 'wood',
     skill: 'logging',
+    biomes: ['forest', 'rockland'],
     minMaxAmount: 8,
     maxMaxAmount: 8,
     baseRegenSeconds: 40,
@@ -412,6 +429,7 @@ export const RESOURCE_REGEN_CONFIG: Record<
   oak_tree: {
     primaryItem: 'wood',
     skill: 'logging',
+    biomes: ['forest', 'meadow'],
     minMaxAmount: 9,
     maxMaxAmount: 9,
     baseRegenSeconds: 45,
@@ -423,6 +441,7 @@ export const RESOURCE_REGEN_CONFIG: Record<
   berry_bush: {
     primaryItem: 'berry',
     skill: 'farming',
+    biomes: ['forest', 'meadow'],
     minMaxAmount: 6,
     maxMaxAmount: 6,
     baseRegenSeconds: 60,
@@ -434,7 +453,9 @@ export const RESOURCE_REGEN_CONFIG: Record<
   wild_game: {
     primaryItem: 'raw_meat',
     bonusItem: 'fur',
+    bonusItemChance: 0.5,
     skill: 'hunting',
+    biomes: ['forest', 'meadow', 'highland'],
     minMaxAmount: 4,
     maxMaxAmount: 5,
     baseRegenSeconds: 90,
@@ -446,6 +467,7 @@ export const RESOURCE_REGEN_CONFIG: Record<
   stone_vein: {
     primaryItem: 'stone',
     skill: 'mining',
+    biomes: ['rockland', 'highland', 'meadow'],
     minMaxAmount: 7,
     maxMaxAmount: 10,
     baseRegenSeconds: 50,
@@ -457,6 +479,7 @@ export const RESOURCE_REGEN_CONFIG: Record<
   iron_vein: {
     primaryItem: 'iron',
     skill: 'mining',
+    biomes: ['rockland', 'highland'],
     minMaxAmount: 8,
     maxMaxAmount: 10,
     baseRegenSeconds: 80,
@@ -468,6 +491,8 @@ export const RESOURCE_REGEN_CONFIG: Record<
   silver_vein: {
     primaryItem: 'silver_ore',
     skill: 'mining',
+    biomes: ['rockland', 'highland'],
+    spawnCountRange: [12, 16],
     minMaxAmount: 5,
     maxMaxAmount: 5,
     baseRegenSeconds: 300,
@@ -479,6 +504,8 @@ export const RESOURCE_REGEN_CONFIG: Record<
   gold_vein: {
     primaryItem: 'gold_ore',
     skill: 'mining',
+    biomes: ['highland', 'rockland'],
+    spawnCountRange: [5, 8],
     minMaxAmount: 3,
     maxMaxAmount: 3,
     baseRegenSeconds: 600,

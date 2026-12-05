@@ -213,7 +213,7 @@ export interface StructureEntity {
 
 /**
  * Redacted structure view for public `/ws/observer` and public REST.
- * Strictly excludes `inventory` and bank vault reserve counts (PROTOCOL.md §2.1).
+ * Strictly excludes `inventory`, bank vault reserves, and private contract liens (PROTOCOL.md §2.1).
  */
 export interface PublicStructureSummary {
   id: string;
@@ -237,7 +237,6 @@ export interface PublicStructureSummary {
   bankName?: string;
   insolvent?: boolean;
   linkedMarketId?: string | null;
-  lienContractId: string | null;
 }
 
 export interface LootBagEntity {
@@ -404,6 +403,24 @@ export interface CrimeRecord {
   expiresAtDay: number;
 }
 
+/** Redacted crime view delivered in PerceptionPacket without leaking other witnesses or reporters. */
+export interface WitnessedCrimeView {
+  id: string;
+  kind: CrimeKind;
+  perpetratorId: string;
+  perpetratorName: string;
+  victimId: string | null;
+  victimName: string | null;
+  structureId: string | null;
+  alreadyReportedBySelf: boolean;
+  resolved: boolean;
+  x: number;
+  z: number;
+  tick: number;
+  day: number;
+  expiresAtDay: number;
+}
+
 export interface TribeInvite {
   id: string;
   tribeId: string;
@@ -428,7 +445,6 @@ export interface TribeEntity {
   color: string;
   leaderId: string;
   members: TribeMemberEntry[];
-  memberIds: string[];
   tradeTaxBps: number;
   buildTaxSilver: number;
   createdDay: number;
@@ -776,7 +792,7 @@ export interface PerceptionPacket {
   pendingTrades: TradeOfferEntity[];
   pendingTribeInvites: TribeInvite[];
   activeContracts: ContractEntity[];
-  witnessedCrimes: CrimeRecord[];
+  witnessedCrimes: WitnessedCrimeView[];
   visibleLaws: VisibleLawView[];
   recentEvents: PerceptionEvent[];
   whispers: PerceptionWhisperView[];

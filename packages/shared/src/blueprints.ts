@@ -187,7 +187,7 @@ export const BLUEPRINTS: Record<BlueprintId, BlueprintDefinition> = {
     ],
     maxHp: 240,
     material: 'wood',
-    blocksMovement: true,
+    blocksMovement: false,
     blocksWhenLocked: false,
     blocksWhenClosed: true,
     lockable: true,

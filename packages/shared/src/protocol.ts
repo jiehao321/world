@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { getBlueprint } from './blueprints.js';
 import {
   AGENT_STATUSES,
+  AMBIENT_TEMP_BY_PHASE,
+  BLIZZARD_FORCED_AMBIENT_TEMP,
   BLUEPRINT_IDS,
   BRAIN_MODES,
   CONTRACT_KINDS,
@@ -31,17 +33,20 @@ import {
   TRIBE_MAX_BUILD_TAX_SILVER,
   TRIBE_MAX_TRADE_TAX_BPS,
   TRIBE_ROLES,
+  WEATHER_TEMP_MODIFIER,
   WHISPER_MAX_LENGTH,
   WORLD_HALF_EXTENT,
   WORLD_PROTOCOL_MAJOR,
   WORLD_PROTOCOL_VERSION,
   type ContractKind,
   type CurrencyCoinId,
+  type DayPhase,
   type ErrorCode,
   type ItemId,
   type TribeRole,
+  type WeatherType,
 } from './constants.js';
-import { RECIPE_IDS } from './recipes.js';
+import { ITEM_META, RECIPE_IDS } from './recipes.js';
 import { type CurrencyConservationCounters, type StructureEntity } from './types.js';
 
 // Core Enum Schemas
@@ -65,13 +70,129 @@ const HexColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/, '必须是 #RRGGBB 
 
 export interface LlmUrlValidationOptions {
   /** Must remain false in production unless ALLOW_PRIVATE_LLM_HOSTS=true is explicitly enabled. */
-  allowHttp?: boolean;
+  allowPrivateHosts?: boolean;
+}
+
+function isRestrictedIpv4(octets: readonly [number, number, number, number]): boolean {
+  const [a, b] = octets;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function parseIpv6Groups(rawHost: string): number[] | null {
+  const clean = rawHost.toLowerCase();
+  const doubleColonParts = clean.split('::');
+  if (doubleColonParts.length > 2) {
+    return null;
+  }
+
+  const parseSegmentList = (part: string): number[] | null => {
+    if (part === '') return [];
+    const tokens = part.split(':');
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i] ?? '';
+      if (token.includes('.')) {
+        if (i !== tokens.length - 1) return null;
+        const v4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(token);
+        if (!v4Match) return null;
+        const nums = [
+          Number(v4Match[1]),
+          Number(v4Match[2]),
+          Number(v4Match[3]),
+          Number(v4Match[4]),
+        ];
+        if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+        out.push(((nums[0] ?? 0) << 8) | (nums[1] ?? 0), ((nums[2] ?? 0) << 8) | (nums[3] ?? 0));
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(token)) return null;
+        out.push(Number.parseInt(token, 16));
+      }
+    }
+    return out;
+  };
+
+  if (doubleColonParts.length === 1) {
+    const groups = parseSegmentList(doubleColonParts[0] ?? '');
+    return groups && groups.length === 8 ? groups : null;
+  }
+
+  const left = parseSegmentList(doubleColonParts[0] ?? '');
+  const right = parseSegmentList(doubleColonParts[1] ?? '');
+  if (!left || !right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+function isLiteralRestrictedHost(hostname: string): boolean {
+  const stripped =
+    hostname.startsWith('[') && hostname.endsWith(']')
+      ? hostname.slice(1, -1).toLowerCase()
+      : hostname.toLowerCase();
+
+  if (
+    stripped === 'localhost' ||
+    stripped.endsWith('.localhost') ||
+    stripped.endsWith('.local') ||
+    stripped.endsWith('.internal')
+  ) {
+    return true;
+  }
+
+  const v4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(stripped);
+  if (v4Match) {
+    const a = Number(v4Match[1]);
+    const b = Number(v4Match[2]);
+    const c = Number(v4Match[3]);
+    const d = Number(v4Match[4]);
+    if (a > 255 || b > 255 || c > 255 || d > 255) {
+      return true;
+    }
+    return isRestrictedIpv4([a, b, c, d]);
+  }
+
+  if (stripped.includes(':')) {
+    const groups = parseIpv6Groups(stripped);
+    if (!groups) return true;
+    const g0 = groups[0] ?? 0;
+    const g1 = groups[1] ?? 0;
+    const g2 = groups[2] ?? 0;
+    const g3 = groups[3] ?? 0;
+    const g4 = groups[4] ?? 0;
+    const g5 = groups[5] ?? 0;
+    const g6 = groups[6] ?? 0;
+    const g7 = groups[7] ?? 0;
+
+    // Unspecified (::) & loopback (::1)
+    const firstSevenZero =
+      g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0;
+    if (firstSevenZero && (g7 === 0 || g7 === 1)) return true;
+    // IPv4-mapped IPv6 (::ffff:0:0/96)
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0xffff) return true;
+    // NAT64 (64:ff9b::/96 & 64:ff9b:1::/48)
+    if (g0 === 0x0064 && g1 === 0xff9b) {
+      if ((g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) || g2 === 0x0001) return true;
+    }
+    // ULA (fc00::/7), link-local (fe80::/10), multicast (ff00::/8)
+    if ((g0 & 0xfe00) === 0xfc00) return true;
+    if ((g0 & 0xffc0) === 0xfe80) return true;
+    if ((g0 & 0xff00) === 0xff00) return true;
+  }
+
+  return false;
 }
 
 /**
  * Validates outbound LLM endpoint base URLs at the protocol boundary (ARCHITECTURE.md §5.2).
- * Rejects non-HTTPS schemes by default, rejects embedded credentials, and always rejects
- * `file:`, `gopher:`, `javascript:`, `data:`, and malformed URLs.
+ * By default (`allowPrivateHosts: false`), requires `https:` AND rejects literal localhost/private/
+ * loopback/link-local/CGNAT/multicast/ULA/NAT64/IPv4-mapped IPv6 hosts as defense-in-depth
+ * (DNS resolution & IP pinning are additionally enforced by the server outbound client).
  */
 export function isValidLlmBaseUrl(rawUrl: string, options: LlmUrlValidationOptions = {}): boolean {
   const trimmed = rawUrl.trim();
@@ -92,11 +213,14 @@ export function isValidLlmBaseUrl(rawUrl: string, options: LlmUrlValidationOptio
     return false;
   }
 
-  const allowedProtocols = options.allowHttp ? ['https:', 'http:'] : ['https:'];
+  const allowedProtocols = options.allowPrivateHosts ? ['https:', 'http:'] : ['https:'];
   if (!allowedProtocols.includes(parsed.protocol)) {
     return false;
   }
   if (!parsed.hostname || parsed.username !== '' || parsed.password !== '') {
+    return false;
+  }
+  if (!options.allowPrivateHosts && isLiteralRestrictedHost(parsed.hostname)) {
     return false;
   }
   return true;
@@ -108,9 +232,9 @@ export function createLlmConfigSchema(options: LlmUrlValidationOptions = {}) {
       .string()
       .trim()
       .refine((url) => isValidLlmBaseUrl(url, options), {
-        message: options.allowHttp
+        message: options.allowPrivateHosts
           ? '请输入合法的 HTTP/HTTPS Base URL（禁止内嵌凭据或非法协议）'
-          : '默认仅允许合法的 HTTPS Base URL（如需本地 HTTP 请开启 ALLOW_PRIVATE_LLM_HOSTS）',
+          : '默认仅允许公网 HTTPS Base URL（如需本地/私网端点请开启 ALLOW_PRIVATE_LLM_HOSTS）',
       }),
     apiKey: z.string().trim().max(300).default(''),
     model: z.string().trim().min(1).max(120),
@@ -504,7 +628,58 @@ const AgentActionUnionSchema = z.discriminatedUnion('type', [
   }),
 ]);
 
+function exceedsContractRepaymentCap(
+  principalItem: ItemId,
+  principalQty: number,
+  obligationItem: ItemId,
+  obligationQty: number,
+): boolean {
+  if (principalItem === obligationItem) {
+    return obligationQty > principalQty * CONTRACT_MAX_LOAN_MULTIPLIER;
+  }
+  const principalAnchor = ITEM_META[principalItem].silverAnchorValue;
+  const obligationAnchor = ITEM_META[obligationItem].silverAnchorValue;
+  if (principalAnchor !== undefined && obligationAnchor !== undefined) {
+    return (
+      obligationQty * obligationAnchor >
+      principalQty * principalAnchor * CONTRACT_MAX_LOAN_MULTIPLIER
+    );
+  }
+  return false;
+}
+
+function hasDuplicateTradeBundleItems(
+  items: ReadonlyArray<z.infer<typeof TradeBundleItemSchema>>,
+): boolean {
+  const seen = new Set<string>();
+  for (const entry of items) {
+    const key = `${entry.item}|${entry.mintMark ?? ''}|${entry.bankId ?? ''}|${entry.denomination ?? ''}`;
+    if (seen.has(key)) {
+      return true;
+    }
+    seen.add(key);
+  }
+  return false;
+}
+
 export const AgentActionSchema = AgentActionUnionSchema.superRefine((action, ctx) => {
+  if (action.type === 'trade_offer') {
+    if (hasDuplicateTradeBundleItems(action.give)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['give'],
+        message: '交易报价 give 列表中不得包含重复物品条目',
+      });
+    }
+    if (hasDuplicateTradeBundleItems(action.want)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['want'],
+        message: '交易报价 want 列表中不得包含重复物品条目',
+      });
+    }
+  }
+
   if (action.type === 'contract_create') {
     const hasPrincipalItem = action.principalItem !== undefined;
     const hasPrincipalQty = action.principalQty !== undefined;
@@ -516,16 +691,19 @@ export const AgentActionSchema = AgentActionUnionSchema.superRefine((action, ctx
       });
     }
     if (
-      action.kind === 'loan' &&
       action.principalItem !== undefined &&
       action.principalQty !== undefined &&
-      action.principalItem === action.obligationItem &&
-      action.obligationQty > action.principalQty * CONTRACT_MAX_LOAN_MULTIPLIER
+      exceedsContractRepaymentCap(
+        action.principalItem,
+        action.principalQty,
+        action.obligationItem,
+        action.obligationQty,
+      )
     ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['obligationQty'],
-        message: `同币种借贷还款总额不得超过本金的 ${CONTRACT_MAX_LOAN_MULTIPLIER} 倍`,
+        message: `契约履约总额不得超过本金等值的 ${CONTRACT_MAX_LOAN_MULTIPLIER} 倍`,
       });
     }
   }
@@ -644,20 +822,35 @@ export function validateContractTerms(
   }
 
   if (
-    input.kind === 'loan' &&
     hasPrincipalItem &&
     hasPrincipalQty &&
-    input.principalItem === input.obligationItem &&
-    input.obligationQty > (input.principalQty ?? 0) * CONTRACT_MAX_LOAN_MULTIPLIER
+    input.principalItem &&
+    exceedsContractRepaymentCap(
+      input.principalItem,
+      input.principalQty ?? 0,
+      input.obligationItem,
+      input.obligationQty,
+    )
   ) {
     return {
       ok: false,
       code: ERROR_CODES.CONTRACT_INVALID_TERMS,
-      message: `同币种借贷还款总额不得超过本金的 ${CONTRACT_MAX_LOAN_MULTIPLIER} 倍。`,
+      message: `契约履约总额不得超过本金等值的 ${CONTRACT_MAX_LOAN_MULTIPLIER} 倍。`,
     };
   }
 
   return { ok: true };
+}
+
+/**
+ * Computes base world ambient temperature before biome/warmth/armor modifiers (GAME_DESIGN.md §2.2).
+ * Blizzard overrides ambient temperature to -14°C instead of adding to phase temperature.
+ */
+export function computeBaseAmbientTemp(phase: DayPhase, weather: WeatherType): number {
+  if (weather === 'blizzard') {
+    return BLIZZARD_FORCED_AMBIENT_TEMP;
+  }
+  return AMBIENT_TEMP_BY_PHASE[phase] + WEATHER_TEMP_MODIFIER[weather];
 }
 
 /** Computes expected circulating coin supply from persisted world_meta conservation counters. */
@@ -674,7 +867,10 @@ export function computeExpectedCirculatingSupply(counters: CurrencyConservationC
 }
 
 // Prompt-injection hardened text sanitization & confusable name normalization (ARCHITECTURE.md §5.3)
-const INVISIBLE_AND_BIDI_REGEX = /[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/gu;
+// Strips zero-width, bidi overrides, Hangul fillers, Mongolian vowel sep, interlinear annotations,
+// BOM, soft hyphen, and Unicode Tag block (U+E0000..U+E007F) used for LLM ASCII smuggling.
+const INVISIBLE_AND_BIDI_REGEX =
+  /[\u00AD\u061C\u115F\u1160\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/gu;
 
 const CONFUSABLE_CHAR_MAP: Readonly<Record<string, string>> = {
   // Cyrillic homoglyphs
@@ -721,7 +917,7 @@ export function sanitizeWorldText(input: string, maxLength: number): string {
 
   for (const ch of normalized) {
     const cp = ch.codePointAt(0) ?? 0;
-    if (cp === 0x0a || cp === 0x0d) {
+    if (cp === 0x0a || cp === 0x0d || cp === 0x2028 || cp === 0x2029) {
       codePoints.push(' ');
     } else if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) {
       continue;
@@ -750,6 +946,10 @@ export function normalizeNameForUniqueness(name: string): string {
   let out = '';
   for (const ch of normalized) {
     const cp = ch.codePointAt(0) ?? 0;
+    if (cp === 0x2028 || cp === 0x2029) {
+      out += ' ';
+      continue;
+    }
     if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) {
       continue;
     }
