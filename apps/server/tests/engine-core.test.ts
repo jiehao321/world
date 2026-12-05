@@ -19,10 +19,16 @@ import {
 import { SqliteWorldStorage } from '../src/db/storage.js';
 import { SecretCipher } from '../src/security/crypto.js';
 import { WorldEngine, type WorldEngineOptions } from '../src/world/engine.js';
-import { addSlotToInventory, countMatchingItems } from '../src/world/inventory.js';
+import {
+  addSlotToInventory,
+  countMatchingItems,
+  takeMatchingItems,
+} from '../src/world/inventory.js';
 import { findPathAStar } from '../src/world/pathfinding.js';
 import { addLongTermMemory } from '../src/world/society.js';
+import { findSafeSpawn } from '../src/world/terrain.js';
 import {
+  type DirtyTracker,
   type ServerAgentRecord,
   type WorldPersister,
   type WorldRuntimeState,
@@ -264,13 +270,14 @@ describe('WorldEngine Core (Step 3a P0 & P1 Regressions)', () => {
       engine2.close();
     });
 
-    it('isolates createAgent failure so DB error leaves zero partial memory state', () => {
+    it('isolates createAgent failure so DB error leaves zero partial memory state and rolls back rng', () => {
       const failingPersister: WorldPersister = {
         loadWorld: () => null,
         flushDirty: () => {},
         persistNewAgent: (
           _cid: string,
           _state: WorldRuntimeState,
+          _dirty: DirtyTracker,
           _agent: ServerAgentRecord,
           _c: ChronicleEntry | null,
         ) => {
@@ -281,10 +288,12 @@ describe('WorldEngine Core (Step 3a P0 & P1 Regressions)', () => {
       };
 
       const engine = createBareEngine({ persister: failingPersister });
+      const rngBefore = engine.state.rng.getState();
       expect(() => engine.createAgent({ name: '失败公民' })).toThrow(/SQLITE_FULL/);
       expect(engine.state.agents.size).toBe(0);
       expect(engine.state.tokenIndex.size).toBe(0);
       expect(engine.state.metrics.silver.genesisIssued).toBe(0);
+      expect(engine.state.rng.getState()).toBe(rngBefore);
       expect(engine.assertMonetaryConservation().ok).toBe(true);
     });
   });
@@ -432,12 +441,16 @@ describe('WorldEngine Core (Step 3a P0 & P1 Regressions)', () => {
       engine.step(50); // 5s near lit campfire -> heals!
       expect(agent.hp).toBeGreaterThan(51);
 
-      // Sleep hunger floor check: hunger = 0 stays 0 (NEVER pulled up to 20!), hunger = 10 stays 10
+      // Sleep hunger floor check: 30 decays toward 20 floor, 10 stays strictly 10, 0 stays 0 & starves!
       agent.status = 'sleeping';
       agent.manualSleepRequested = true;
+      agent.hunger = 20.02;
+      engine.step(100); // 10s * 0.004 = 0.04 -> clamps cleanly at 20
+      expect(agent.hunger).toBe(20);
+
       agent.hunger = 10;
       engine.step(20);
-      expect(agent.hunger).toBeLessThanOrEqual(10);
+      expect(agent.hunger).toBe(10);
 
       agent.hunger = 0;
       const hpBeforeStarve = agent.hp;
@@ -811,12 +824,12 @@ describe('WorldEngine Core (Step 3a P0 & P1 Regressions)', () => {
       expect(raider.hp).toBeLessThan(raiderHpBefore);
       expect(engine.state.structures.get(towerId)!.hp).toBeLessThan(towerHpBefore);
 
-      // Evidence-based crime reporting
+      // Evidence-based crime reporting (2 siege hits on same shelter deduplicate into 1 crime!)
       const crimes = Array.from(engine.state.crimes.values());
-      expect(crimes.length).toBeGreaterThan(0);
+      expect(crimes.length).toBe(1);
       const siegeCrime = crimes[0]!;
 
-      // Faraway bystander did NOT witness the crime -> rejected!
+      // Sleeping owner and faraway bystander did NOT witness the crime while awake -> rejected!
       const fakeReport = engine.executeAction(bystander.id, {
         type: 'report_crime',
         crimeId: siegeCrime.id,
@@ -824,7 +837,14 @@ describe('WorldEngine Core (Step 3a P0 & P1 Regressions)', () => {
       expect(fakeReport.ok).toBe(false);
       expect(fakeReport.code).toBe(ERROR_CODES.CRIME_NOT_WITNESSED);
 
-      // True witness reports once -> deducts perpetrator rep
+      const sleeperNotWitness = engine.executeAction(sleeper.id, {
+        type: 'report_crime',
+        crimeId: siegeCrime.id,
+      });
+      expect(sleeperNotWitness.ok).toBe(false);
+      expect(sleeperNotWitness.code).toBe(ERROR_CODES.CRIME_NOT_WITNESSED);
+
+      // True awake witness reports once -> deducts perpetrator rep
       const repBefore = raider.reputation;
       const validReport = engine.executeAction(witness.id, {
         type: 'report_crime',
@@ -833,8 +853,8 @@ describe('WorldEngine Core (Step 3a P0 & P1 Regressions)', () => {
       expect(validReport.ok).toBe(true);
       expect(raider.reputation).toBeLessThan(repBefore);
 
-      // Second report of same crime rejected (no stacking!)
-      const dupReport = engine.executeAction(sleeper.id, {
+      // Second report of same crime by witness rejected (no stacking!)
+      const dupReport = engine.executeAction(witness.id, {
         type: 'report_crime',
         crimeId: siegeCrime.id,
       });
@@ -1052,12 +1072,12 @@ describe('WorldEngine Core (Step 3a P0 & P1 Regressions)', () => {
         { thought: '我的绝对私密内心独白' },
       );
 
-      // Build storage & store iron inside it
+      // Build storage on adjacent unoccupied tile (not under feet!) & store iron inside it
       expect(
         engine.executeAction(agent.id, {
           type: 'build',
           blueprint: 'storage',
-          gx: tile.gx,
+          gx: tile.gx + 1,
           gz: tile.gz,
         }).code,
       ).toBe(ERROR_CODES.CHANNEL_STARTED);
@@ -1139,12 +1159,12 @@ describe('WorldEngine Core (Step 3a P0 & P1 Regressions)', () => {
       minter.skills.building.level = 3;
       expect(engine.assertMonetaryConservation().ok).toBe(true);
 
-      // Build mint + storage
+      // Build mint on adjacent unoccupied tile + storage on another adjacent tile
       expect(
         engine.executeAction(minter.id, {
           type: 'build',
           blueprint: 'mint',
-          gx: tile.gx,
+          gx: tile.gx - 1,
           gz: tile.gz,
         }).code,
       ).toBe(ERROR_CODES.CHANNEL_STARTED);
@@ -1503,6 +1523,688 @@ describe('WorldEngine Core (Step 3a P0 & P1 Regressions)', () => {
       engine.step(100);
       expect(alice.status).toBe('sleeping');
       expect(Math.hypot(alice.x - campfire.x, alice.z - campfire.z)).toBeLessThanOrEqual(6.5);
+    });
+  });
+
+  describe('12. Audit #28 Regression Suite (All 9 P0 + 8 P1 Fixes)', () => {
+    it('P0-1 & P1-1 & P1-7: atomic persistNewAgent flushes dirty loot expiry, isolates multi-continent resources, persists partial timers, and serves unflushed chronicles', () => {
+      const dbPath = makeTempDbPath();
+      const storage1 = new SqliteWorldStorage(dbPath);
+      const engine1 = createBareEngine({
+        config: { continentId: 'alpha', seedInitialCitizens: false, persistIntervalSec: 10 },
+        persister: storage1,
+      });
+
+      const tile = findCleanMeadowTile(engine1);
+      const { agent: a1 } = engine1.createAgent({
+        name: '原子事务甲',
+        spawnPos: { x: tile.x, z: tile.z },
+        starterItems: [
+          { item: 'wood', qty: 6 },
+          { item: 'stone', qty: 4 },
+        ],
+      });
+
+      // Spawn coin loot bag, persist, then expire it WITHOUT waiting for 10s periodic flush
+      const ctx = engine1.createContext();
+      engine1.state.metrics.silver.mintedCoins += 10;
+      const bag = ctx.spawnLootBag(tile.x, tile.z, '银袋', [
+        { item: 'silver_coin', qty: 10, mintMark: 'MINT' },
+      ]);
+      engine1.flushSafe();
+
+      bag.expiresAtTick = engine1.state.tick + 1;
+      engine1.step(1); // loot expires -> lootExpiredBurned += 10, loot bag deleted in dirty set (unflushed!)
+      expect(engine1.state.lootBags.size).toBe(0);
+
+      // Build campfire & accumulate partial burn timer + partial resource regen timer
+      const res = Array.from(engine1.state.resources.values())[0]!;
+      res.amount = Math.max(0, res.amount - 1);
+      res.regenSec = 25;
+      engine1.state.dirty.markUpsert('resources', res.id);
+
+      // createAgent right now MUST flush dirty loot bag deletion & partial timers atomically with world_meta!
+      const { agent: a2 } = engine1.createAgent({ name: '原子事务乙' });
+      expect(a2.id).toBeTruthy();
+
+      // Unflushed chronicle visibility + in-memory cursor pagination
+      ctx.addChronicle({
+        category: 'trade',
+        title: '未刷盘编年史',
+        detail: '应当立即可见',
+        actorIds: [a1.id],
+      });
+      const latestChrs = engine1.getChronicles({ limit: 5 });
+      expect(latestChrs.some((c) => c.title === '未刷盘编年史')).toBe(true);
+
+      // Simulate abrupt crash (close DB directly without calling engine1.close())
+      storage1.close();
+
+      // Reload continent 'alpha' -> monetary conservation MUST be exact (silverDiff === 0) & regenSec preserved!
+      const storage2 = new SqliteWorldStorage(dbPath);
+      const engineReloaded = createBareEngine({
+        config: { continentId: 'alpha', seedInitialCitizens: false },
+        persister: storage2,
+      });
+      expect(engineReloaded.state.lootBags.size).toBe(0);
+      expect(engineReloaded.assertMonetaryConservation().ok).toBe(true);
+      expect(engineReloaded.state.resources.get(res.id)?.regenSec).toBe(25);
+      expect(engineReloaded.state.resources.size).toBeGreaterThan(100);
+
+      // P1-1: Second continent 'beta' in SAME SQLite DB MUST NOT collide on `res_001` PK!
+      const engineBeta = createBareEngine({
+        config: { continentId: 'beta', seed: 99999, seedInitialCitizens: false },
+        persister: storage2,
+      });
+      engineBeta.flushSafe();
+      const loadedBeta = storage2.loadWorld('beta');
+      expect(loadedBeta?.resources.length).toBeGreaterThan(100);
+      expect(storage2.loadWorld('alpha')?.resources.length).toBeGreaterThan(100);
+
+      engineBeta.close();
+    });
+
+    it('P0-2: executeAction enforces AgentActionSchema, rejects future basedOnTick, and inventory defaults fail-closed on bound GENESIS', () => {
+      const engine = createBareEngine();
+      const tile = findCleanMeadowTile(engine);
+      const { agent } = engine.createAgent({
+        name: '校验测试者',
+        spawnPos: { x: tile.x, z: tile.z },
+      });
+
+      // Negative mint_coins rejected at entry, monetary conservation stays exact
+      const negMint = engine.executeAction(agent.id, {
+        type: 'mint_coins',
+        structureId: 'str_fake',
+        oreItem: 'silver_ore',
+        qty: -10,
+      });
+      expect(negMint.ok).toBe(false);
+      expect(negMint.code).toBe(ERROR_CODES.INVALID_PAYLOAD);
+      expect(engine.assertMonetaryConservation().ok).toBe(true);
+
+      // Float build coordinates rejected
+      const floatBuild = engine.executeAction(agent.id, {
+        type: 'build',
+        blueprint: 'campfire',
+        gx: 10.5,
+        gz: 10.5,
+      });
+      expect(floatBuild.ok).toBe(false);
+      expect(floatBuild.code).toBe(ERROR_CODES.INVALID_PAYLOAD);
+
+      // Future basedOnTick rejected
+      const futureTick = engine.executeAction(
+        agent.id,
+        { type: 'idle' },
+        { basedOnTick: engine.state.tick + 50 },
+      );
+      expect(futureTick.ok).toBe(false);
+      expect(futureTick.code).toBe(ERROR_CODES.STALE_TICK);
+
+      // Fail-closed inventory default: omitting activeSurvivalSec MUST block bound GENESIS coins!
+      const omitted = takeMatchingItems(
+        agent.inventory,
+        { item: 'silver_coin', allowBoundGenesis: false },
+        1,
+      );
+      expect(omitted.ok).toBe(false);
+      if (!omitted.ok) {
+        expect(omitted.code).toBe(ERROR_CODES.GENESIS_COIN_BOUND);
+      }
+    });
+
+    it('P0-3: forbids building blocking structures on top of any alive/sleeping agent', () => {
+      const engine = createBareEngine();
+      const tile = findCleanMeadowTile(engine);
+      const { agent: builder } = engine.createAgent({
+        name: '建墙者',
+        spawnPos: { x: tile.x, z: tile.z },
+        starterItems: [
+          { item: 'wood', qty: 12 },
+          { item: 'stone', qty: 6 },
+        ],
+      });
+      const victimTile = gridToWorld(tile.gx + 1, tile.gz);
+      engine.createAgent({
+        name: '受害路人',
+        spawnPos: { x: victimTile.x, z: victimTile.z },
+      });
+
+      // Building wall under self -> forbidden
+      const selfWall = engine.executeAction(builder.id, {
+        type: 'build',
+        blueprint: 'wall',
+        gx: tile.gx,
+        gz: tile.gz,
+      });
+      expect(selfWall.ok).toBe(false);
+      expect(selfWall.code).toBe(ERROR_CODES.BUILD_FORBIDDEN);
+
+      // Building wall under adjacent victim -> forbidden
+      const victimWall = engine.executeAction(builder.id, {
+        type: 'build',
+        blueprint: 'wall',
+        gx: tile.gx + 1,
+        gz: tile.gz,
+      });
+      expect(victimWall.ok).toBe(false);
+      expect(victimWall.code).toBe(ERROR_CODES.BUILD_FORBIDDEN);
+    });
+
+    it('P0-4 & P1-6: watchtower respects locked intact shelter, wears armor durability, and triggers flee reflex when exposed', () => {
+      const engine = createBareEngine();
+      const tile = findCleanMeadowTile(engine);
+      const { agent: target } = engine.createAgent({
+        name: '通缉屋主',
+        spawnPos: { x: tile.x, z: tile.z },
+        starterItems: [{ item: 'fur_cloak', qty: 1, quality: 'common' }],
+      });
+      const { agent: warden } = engine.createAgent({
+        name: '守塔人',
+        spawnPos: gridToWorld(tile.gx + 4, tile.gz),
+      });
+      target.reputation = -35;
+      target.status = 'sleeping';
+      target.standingOrders = { ...DEFAULT_STANDING_ORDERS, onAttacked: 'flee' };
+
+      const shelterId = engine.state.idGen.next('str');
+      engine.state.structures.set(shelterId, {
+        id: shelterId,
+        blueprint: 'shelter',
+        gx: tile.gx,
+        gz: tile.gz,
+        x: tile.x,
+        z: tile.z,
+        hp: 220,
+        maxHp: 220,
+        ownerId: target.id,
+        ownerName: target.name,
+        tribeId: null,
+        locked: true,
+        gateOpen: false,
+        lit: false,
+        fuel: 0,
+        inventory: [],
+        lienContractId: null,
+        lawId: null,
+        createdDay: 1,
+        lastDecayDay: 1,
+      });
+      engine.state.structureByTile.set(`${tile.gx},${tile.gz}`, shelterId);
+
+      const towerId = engine.state.idGen.next('str');
+      const towerPos = gridToWorld(tile.gx + 3, tile.gz);
+      engine.state.structures.set(towerId, {
+        id: towerId,
+        blueprint: 'watchtower',
+        gx: tile.gx + 3,
+        gz: tile.gz,
+        x: towerPos.x,
+        z: towerPos.z,
+        hp: 280,
+        maxHp: 280,
+        ownerId: warden.id,
+        ownerName: warden.name,
+        tribeId: null,
+        locked: false,
+        gateOpen: false,
+        lit: false,
+        fuel: 0,
+        inventory: [],
+        lienContractId: null,
+        lawId: null,
+        createdDay: 1,
+        lastDecayDay: 1,
+      });
+      engine.state.structureByTile.set(`${tile.gx + 3},${tile.gz}`, towerId);
+
+      // Inside locked intact shelter -> watchtower MUST NOT shoot sleeper!
+      engine.step(30);
+      expect(target.hp).toBe(100);
+      expect(target.status).toBe('sleeping');
+
+      // Once awake/exposed outside shelter -> watchtower shoots, wears armor durability, and triggers flee reflex!
+      target.status = 'awake';
+      const cloakBefore = target.inventory.find((s) => s.item === 'fur_cloak')!.durability!;
+      const startDist = Math.hypot(target.x - towerPos.x, target.z - towerPos.z);
+      engine.step(40);
+      const cloakAfter = target.inventory.find((s) => s.item === 'fur_cloak')!.durability!;
+      const endDist = Math.hypot(target.x - towerPos.x, target.z - towerPos.z);
+      expect(target.hp).toBeLessThan(100);
+      expect(cloakAfter).toBeLessThan(cloakBefore);
+      expect(endDist).toBeGreaterThan(startDist + 2);
+    });
+
+    it('P0-5: autoSeekWarmth respects active manual build/move at 34.9C, backs off walled fire, and keeps 15 agents well within 10 Hz budget', () => {
+      const engine = createBareEngine();
+      const tile = findCleanMeadowTile(engine);
+      advanceToNightStart(engine);
+      engine.setWeather('clear', 500);
+
+      // Create a walled-off campfire + a second reachable campfire further away
+      const walledCenter = { gx: tile.gx, gz: tile.gz };
+      const walledPos = gridToWorld(walledCenter.gx, walledCenter.gz);
+      const { agent: builder } = engine.createAgent({
+        name: '寒夜建造者',
+        spawnPos: gridToWorld(tile.gx + 4, tile.gz),
+        starterItems: [
+          { item: 'wood', qty: 10 },
+          { item: 'stone', qty: 6 },
+        ],
+      });
+
+      const addStatic = (bp: 'campfire' | 'wall', gx: number, gz: number) => {
+        const id = engine.state.idGen.next('str');
+        const p = gridToWorld(gx, gz);
+        engine.state.structures.set(id, {
+          id,
+          blueprint: bp,
+          gx,
+          gz,
+          x: p.x,
+          z: p.z,
+          hp: 200,
+          maxHp: 200,
+          ownerId: builder.id,
+          ownerName: builder.name,
+          tribeId: null,
+          locked: false,
+          gateOpen: false,
+          lit: bp === 'campfire',
+          fuel: bp === 'campfire' ? 10 : 0,
+          inventory: [],
+          lienContractId: null,
+          lawId: null,
+          createdDay: 1,
+          lastDecayDay: 1,
+        });
+        engine.state.structureByTile.set(`${gx},${gz}`, id);
+      };
+
+      addStatic('campfire', walledCenter.gx, walledCenter.gz);
+      for (let dz = -1; dz <= 1; dz += 1) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          if (dx === 0 && dz === 0) continue;
+          addStatic('wall', walledCenter.gx + dx, walledCenter.gz + dz);
+        }
+      }
+
+      // At 34.9°C (non-hypothermic), manual build campfire MUST NOT be interrupted by autoSeekWarmth!
+      builder.temperature = 34.9;
+      expect(
+        engine.executeAction(builder.id, {
+          type: 'build',
+          blueprint: 'campfire',
+          gx: tile.gx + 4,
+          gz: tile.gz,
+        }).code,
+      ).toBe(ERROR_CODES.CHANNEL_STARTED);
+      engine.step(5);
+      expect(builder.activeTask?.kind).toBe('build');
+
+      // 15 freezing agents near walled-off campfire MUST run 10 ticks well under 100ms/tick budget!
+      for (let i = 0; i < 15; i += 1) {
+        const { agent: cold } = engine.createAgent({
+          name: `受寒者_${i}`,
+          spawnPos: { x: walledPos.x + 6 + (i % 5), z: walledPos.z + Math.floor(i / 5) },
+        });
+        cold.temperature = 33.5;
+      }
+      const startMs = performance.now();
+      engine.step(10);
+      const elapsedMs = performance.now() - startMs;
+      expect(elapsedMs / 10).toBeLessThan(40);
+    });
+
+    it('P0-6: deduplicates multi-hit vault crimes, respects blizzard vision for witnesses, and flags debtor self-siege on liened structure', () => {
+      const engine = createBareEngine();
+      const tile = findCleanMeadowTile(engine);
+      engine.setWeather('blizzard', 500);
+
+      const { agent: owner } = engine.createAgent({
+        name: '金库主',
+        spawnPos: { x: tile.x + 40, z: tile.z + 40 }, // 56m away!
+      });
+      const { agent: thief } = engine.createAgent({
+        name: '敲库贼',
+        spawnPos: { x: tile.x, z: tile.z },
+      });
+      const { agent: farBystander } = engine.createAgent({
+        name: '暴雪外路人',
+        spawnPos: { x: tile.x + 14, z: tile.z }, // 14m > blizzard vision 10m!
+      });
+      const { agent: nearWitness } = engine.createAgent({
+        name: '近处目击者',
+        spawnPos: { x: tile.x + 5, z: tile.z }, // 5m <= blizzard vision 10m!
+      });
+
+      const treasuryPos = gridToWorld(tile.gx + 1, tile.gz);
+      const treasuryId = engine.state.idGen.next('str');
+      engine.state.structures.set(treasuryId, {
+        id: treasuryId,
+        blueprint: 'treasury',
+        gx: tile.gx + 1,
+        gz: tile.gz,
+        x: treasuryPos.x,
+        z: treasuryPos.z,
+        hp: 420,
+        maxHp: 420,
+        ownerId: owner.id,
+        ownerName: owner.name,
+        tribeId: null,
+        locked: true,
+        gateOpen: false,
+        lit: false,
+        fuel: 0,
+        inventory: [],
+        lienContractId: null,
+        lawId: null,
+        createdDay: 1,
+        lastDecayDay: 1,
+      });
+      engine.state.structureByTile.set(`${tile.gx + 1},${tile.gz}`, treasuryId);
+
+      // 4 bare-hands knocks on intact treasury -> ONLY 1 deduplicated `siege_vandalism` crime (NOT 4x vault_heist!)
+      for (let i = 0; i < 4; i += 1) {
+        thief.stamina = 100;
+        expect(
+          engine.executeAction(thief.id, {
+            type: 'attack',
+            targetKind: 'structure',
+            targetId: treasuryId,
+          }).ok,
+        ).toBe(true);
+        engine.step(16);
+      }
+
+      const crimes = Array.from(engine.state.crimes.values());
+      expect(crimes.length).toBe(1);
+      expect(crimes[0]!.kind).toBe('siege_vandalism');
+      expect(crimes[0]!.witnessIds).toContain(nearWitness.id);
+      expect(crimes[0]!.witnessIds).not.toContain(owner.id);
+      expect(crimes[0]!.witnessIds).not.toContain(farBystander.id);
+
+      // Breaching the treasury upgrades that SAME crime to `vault_heist`
+      engine.state.structures.get(treasuryId)!.hp = 2;
+      thief.stamina = 100;
+      expect(
+        engine.executeAction(thief.id, {
+          type: 'attack',
+          targetKind: 'structure',
+          targetId: treasuryId,
+        }).ok,
+      ).toBe(true);
+      expect(engine.state.crimes.size).toBe(1);
+      expect(Array.from(engine.state.crimes.values())[0]!.kind).toBe('vault_heist');
+
+      // Debtor attacking their OWN lienContractId structure gets aggressor + siege_vandalism!
+      const lienPos = gridToWorld(tile.gx - 1, tile.gz);
+      const lienId = engine.state.idGen.next('str');
+      engine.state.structures.set(lienId, {
+        id: lienId,
+        blueprint: 'shelter',
+        gx: tile.gx - 1,
+        gz: tile.gz,
+        x: lienPos.x,
+        z: lienPos.z,
+        hp: 100,
+        maxHp: 220,
+        ownerId: owner.id,
+        ownerName: owner.name,
+        tribeId: null,
+        locked: true,
+        gateOpen: false,
+        lit: false,
+        fuel: 0,
+        inventory: [],
+        lienContractId: 'cnt_01COLLATERAL00000000000001',
+        lawId: null,
+        createdDay: 1,
+        lastDecayDay: 1,
+      });
+      engine.state.structureByTile.set(`${tile.gx - 1},${tile.gz}`, lienId);
+      engine.teleportAgent(owner.id, lienPos.x, lienPos.z);
+      owner.stamina = 100;
+      expect(
+        engine.executeAction(owner.id, {
+          type: 'attack',
+          targetKind: 'structure',
+          targetId: lienId,
+        }).ok,
+      ).toBe(true);
+      expect(owner.aggressorUntilTick).toBeGreaterThan(engine.state.tick);
+      expect(
+        Array.from(engine.state.crimes.values()).some(
+          (c) => c.perpetratorId === owner.id && c.structureId === lienId,
+        ),
+      ).toBe(true);
+    });
+
+    it('P0-7 & P0-8: prevents tribe bait-theft of personal banks, reserves GENESIS name, burns ONLY bound GENESIS on deleteAgent, and rolls back deleteAgent on DB failure', () => {
+      const engine = createBareEngine();
+      const tile = findCleanMeadowTile(engine);
+
+      // Reserved GENESIS name rejected on createAgent and create_tribe
+      expect(() => engine.createAgent({ name: 'GENESIS' })).toThrow(/reserved/i);
+      const { agent: leader } = engine.createAgent({
+        name: '部落首领A',
+        spawnPos: { x: tile.x, z: tile.z },
+      });
+      expect(
+        engine.executeAction(leader.id, {
+          type: 'create_tribe',
+          name: 'genesis',
+          motto: '冒充印记',
+        }).ok,
+      ).toBe(false);
+
+      expect(
+        engine.executeAction(leader.id, {
+          type: 'create_tribe',
+          name: '清风部',
+          motto: '清正',
+        }).ok,
+      ).toBe(true);
+      const tribeId = leader.tribeId!;
+
+      // Solo banker builds a personal bank BEFORE joining tribe
+      const { agent: banker, ownerSecret: bankerSecret } = engine.createAgent({
+        name: '独立钱庄主',
+        spawnPos: gridToWorld(tile.gx + 2, tile.gz),
+        starterItems: [{ item: 'silver_coin', qty: 10, mintMark: 'CUSTOM' }],
+      });
+      engine.state.metrics.silver.mintedCoins += 10;
+
+      const bankId = engine.state.idGen.next('str');
+      const bankPos = gridToWorld(tile.gx + 3, tile.gz);
+      engine.state.structures.set(bankId, {
+        id: bankId,
+        blueprint: 'bank',
+        gx: tile.gx + 3,
+        gz: tile.gz,
+        x: bankPos.x,
+        z: bankPos.z,
+        hp: 380,
+        maxHp: 380,
+        ownerId: banker.id,
+        ownerName: banker.name,
+        tribeId: null,
+        locked: true,
+        gateOpen: false,
+        lit: false,
+        fuel: 0,
+        inventory: [],
+        bankState: {
+          bankId,
+          name: '独立钱庄',
+          ownerId: banker.id,
+          tribeId: null,
+          issuedSilverNotes: 0,
+          issuedGoldNotes: 0,
+          insolvent: false,
+          defaultedAtTick: null,
+        },
+        lienContractId: null,
+        lawId: null,
+        createdDay: 1,
+        lastDecayDay: 1,
+      });
+      engine.state.structureByTile.set(`${tile.gx + 3},${tile.gz}`, bankId);
+
+      // Invite -> accept -> kick MUST NOT hijack banker's pre-existing personal bank!
+      expect(
+        engine.executeAction(leader.id, { type: 'invite_tribe', targetAgentId: banker.id }).ok,
+      ).toBe(true);
+      expect(engine.executeAction(banker.id, { type: 'accept_invite', tribeId }).ok).toBe(true);
+      expect(engine.state.structures.get(bankId)!.tribeId).toBeNull();
+      expect(
+        engine.executeAction(leader.id, { type: 'kick_member', targetAgentId: banker.id }).ok,
+      ).toBe(true);
+      expect(engine.state.structures.get(bankId)!.ownerId).toBe(banker.id);
+
+      // Unbound GENESIS coins MUST NOT be burned as genesisBurned on deleteAgent!
+      banker.activeSurvivalSec = GENESIS_BIND_ACTIVE_SECONDS;
+      engine.step(1); // unbinds GENESIS coins
+      expect(engine.deleteAgent(banker.id, bankerSecret).ok).toBe(true);
+      expect(engine.state.metrics.silver.genesisBurned).toBe(0);
+      expect(engine.state.lootBags.size).toBe(1);
+      expect(engine.state.structures.get(bankId)!.locked).toBe(false); // unlocked orphaned personal structure
+      expect(engine.assertMonetaryConservation().ok).toBe(true);
+
+      // DB failure during deleteAgent rolls back cleanly
+      let failFlush = false;
+      const flakyPersister: WorldPersister = {
+        loadWorld: () => null,
+        flushDirty: () => {
+          if (failFlush) throw new Error('SQLITE_BUSY');
+        },
+        persistNewAgent: () => {},
+        queryChronicles: () => [],
+        close: () => {},
+      };
+      const engineFlaky = createBareEngine({ persister: flakyPersister });
+      const created = engineFlaky.createAgent({ name: '回滚角色' });
+      failFlush = true;
+      const failedDel = engineFlaky.deleteAgent(created.agent.id, created.ownerSecret);
+      expect(failedDel.ok).toBe(false);
+      expect(engineFlaky.state.agents.has(created.agent.id)).toBe(true);
+      expect(engineFlaky.assertMonetaryConservation().ok).toBe(true);
+    });
+
+    it('P0-9: enforces OBSERVER_DELAY_SEC on getPublicAgentSummary, timeScale<1 buffer sizing, frameSeq alignment, and non-repeating delayed world_tick', () => {
+      const engine = createBareEngine({
+        config: { observerDelaySec: 4, timeScale: 0.5 },
+      });
+      const tile = findCleanMeadowTile(engine);
+      const { agent } = engine.createAgent({
+        name: '延迟观测测试',
+        spawnPos: { x: tile.x, z: tile.z },
+      });
+
+      // Step past the 4s delay window (dt=0.05 -> 80 ticks) so agent enters delayed stream at oldX
+      const oldX = agent.x;
+      engine.step(90);
+      engine.teleportAgent(agent.id, tile.x + 20, tile.z);
+
+      // Immediately after teleport, getPublicAgentSummary MUST still serve delayed old coordinate!
+      const delayedSummary = engine.getPublicAgentSummary(agent.id);
+      expect(delayedSummary).not.toBeNull();
+      expect(Math.abs(delayedSummary!.x - oldX)).toBeLessThan(1.0);
+
+      // Verify frameSeq alignment & zero duplicate combatEffects/newChronicles replay on repeated buildWorldTick
+      const init1 = engine.buildWorldInit();
+      const tick1 = engine.buildWorldTick();
+      const tick2 = engine.buildWorldTick();
+      expect(init1.frameSeq).toBe(tick1.frameSeq);
+      expect(tick2.combatEffects.length).toBe(0);
+      expect(tick2.newChronicles.length).toBe(0);
+    });
+
+    it('P1-2 & P1-3 & P1-4 & P1-5: soul reconnect/dead-disconnect, ghost equipment sync, equip best quality, campfire extinguish guard, multi-goal A*, and findSafeSpawn connectivity', () => {
+      const engine = createBareEngine();
+      const tile = findCleanMeadowTile(engine);
+
+      // P1-2: Dead external agent disconnecting before respawn enters `soul` instead of respawning
+      const { agent: ext } = engine.createAgent({
+        name: '断线魂魄测',
+        brainMode: 'external',
+        spawnPos: { x: tile.x, z: tile.z },
+        starterItems: [
+          { item: 'iron_sword', qty: 1, quality: 'crude' },
+          { item: 'iron_sword', qty: 1, quality: 'masterwork' },
+          { item: 'wood', qty: 6 },
+          { item: 'stone', qty: 4 },
+        ],
+      });
+      engine.setAgentConnected(ext.id, true);
+
+      // P1-3: equip without slotId MUST pick masterwork over crude!
+      expect(engine.executeAction(ext.id, { type: 'equip', item: 'iron_sword' }).ok).toBe(true);
+      const equippedSlot = ext.inventory.find((s) => s.slotId === ext.equippedWeaponSlotId)!;
+      expect(equippedSlot.quality).toBe('masterwork');
+
+      // Giving away equipped weapon clears equippedWeapon pointer (no ghost gear!)
+      const { agent: friend } = engine.createAgent({
+        name: '接剑伙伴',
+        spawnPos: { x: tile.x + 1, z: tile.z },
+      });
+      ext.standingOrders.autoEquipBestGear = false;
+      expect(
+        engine.executeAction(ext.id, {
+          type: 'give_item',
+          targetAgentId: friend.id,
+          item: 'iron_sword',
+          qty: 1,
+          slotId: equippedSlot.slotId,
+        }).ok,
+      ).toBe(true);
+      expect(ext.equippedWeapon).toBeNull();
+
+      // P1-4: Stranger cannot extinguish someone else's campfire
+      expect(
+        engine.executeAction(ext.id, {
+          type: 'build',
+          blueprint: 'campfire',
+          gx: tile.gx,
+          gz: tile.gz,
+        }).code,
+      ).toBe(ERROR_CODES.CHANNEL_STARTED);
+      engine.step(50);
+      const fire = Array.from(engine.state.structures.values())[0]!;
+      const sabotage = engine.executeAction(friend.id, {
+        type: 'toggle_fire',
+        structureId: fire.id,
+        lit: false,
+      });
+      expect(sabotage.ok).toBe(false);
+      expect(sabotage.code).toBe(ERROR_CODES.NO_PERMISSION);
+
+      // Dead agent disconnecting before respawn -> transitions to `soul` when timer elapses
+      ext.status = 'dead';
+      ext.respawnAtTick = engine.state.tick + 5;
+      engine.setAgentConnected(ext.id, false);
+      engine.step(6);
+      expect(ext.status).toBe('soul');
+
+      // P1-5: Multi-goal A* reaches the open far side of an impassable wall even if closer side is sealed
+      const blocked = new Set<string>(['6,5', '5,4', '5,6', '4,5']); // closes (5,5) on west/north/south, open on east (7,5)
+      const path = findPathAStar(2, 5, 6, 5, (gx, gz) => !blocked.has(`${gx},${gz}`));
+      expect(path).not.toBeNull();
+      expect(path!.length).toBeGreaterThan(0);
+
+      // P1-5: findSafeSpawn avoids highland & sealed 1x1 wall enclosures
+      const spawn = findSafeSpawn(
+        engine.state.terrain,
+        engine.state.structures,
+        engine.state.structureByTile,
+        engine.state.resourceByTile,
+        [],
+        engine.state.rng,
+        { preferOuterRing: true },
+      );
+      expect(engine.state.terrain.getBiome(spawn.gx, spawn.gz)).not.toBe('highland');
+      expect(engine.state.terrain.isWalkableTerrain(NaN, NaN)).toBe(false);
     });
   });
 });

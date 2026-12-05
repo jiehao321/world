@@ -166,10 +166,12 @@ export interface ServerAgentRecord {
   stamina: number;
   foodWarmthBonus: number;
   foodWarmthUntilTick: number;
+  blizzardArmorWearSec: number;
   activeSurvivalSec: number;
   respawnAtTick: number;
   respawnGraceUntilTick: number;
   manualSleepRequested: boolean;
+  wasAfkSleeping: boolean;
   sleepStructureId: string | null;
   lastManualActionTick: number;
   offlineSinceTick: number | null;
@@ -182,6 +184,10 @@ export interface ServerAgentRecord {
   lastTradeOfferTick: number;
   lastAttackedById: string | null;
   lastAttackedTick: number;
+  lastThreatX: number | null;
+  lastThreatZ: number | null;
+  lastThreatTick: number;
+  warmthRefugeBackoffUntilTick: Record<string, number>;
   deaths: number;
   kills: number;
   reputation: number;
@@ -385,6 +391,7 @@ export interface WorldPersister {
   persistNewAgent(
     continentId: string,
     state: WorldRuntimeState,
+    dirty: DirtyTracker,
     agent: ServerAgentRecord,
     chronicle: ChronicleEntry | null,
   ): void;
@@ -438,6 +445,7 @@ export interface WorldExtensionContext {
     structureId: string | null;
     x: number;
     z: number;
+    includeVictimAsWitness?: boolean;
   }): CrimeRecord;
 }
 

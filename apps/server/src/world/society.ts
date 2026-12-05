@@ -1,8 +1,9 @@
 import {
+  AGGRESSOR_DURATION_SECONDS,
+  CRIME_REASON_MAX_LENGTH,
   CRIME_REP_PENALTY,
   CRIME_TTL_DAYS,
   DAILY_PAIR_TRADE_REP_CAP,
-  DAY_VISION_RADIUS,
   ERROR_CODES,
   INTERACT_RADIUS,
   ITEM_META,
@@ -10,6 +11,7 @@ import {
   LAW_TITLE_MAX_LENGTH,
   MAX_CARRY_WEIGHT,
   MAX_PENDING_TRADES_PER_AGENT,
+  MAX_STRUCTURES_PER_AGENT,
   REPUTATION_DAILY_DECAY,
   REPUTATION_MAX,
   REPUTATION_MIN,
@@ -20,6 +22,8 @@ import {
   TRADE_TTL_SECONDS,
   TRIBE_DEFAULT_TRADE_TAX_BPS,
   TRIBE_INVITE_TTL_SECONDS,
+  TRIBE_MAX_BUILD_TAX_SILVER,
+  TRIBE_MAX_TRADE_TAX_BPS,
   canEditTribeInstitution,
   canKickTribeMember,
   distance2D,
@@ -39,13 +43,16 @@ import {
   type TribeEntity,
   type TribeInvite,
   type TribeRole,
+  type WorldTimeState,
 } from '@world/shared';
 import {
   addSlotToInventory,
   canFitWeightDelta,
   checkBundleAvailability,
+  syncEquippedPointers,
   takeMatchingItems,
 } from './inventory.js';
+import { computeAgentVisionRadius } from './survival.js';
 import {
   type ServerAgentRecord,
   type WorldExtensionContext,
@@ -175,11 +182,14 @@ export function adjustAgentRelationship(
 }
 
 /**
- * Records an authoritative engine-verified CrimeRecord with all awake witnesses in vision range.
+ * Records an authoritative engine-verified CrimeRecord with awake witnesses strictly inside
+ * each witness's physical vision radius (blizzard 10 / night 11 or 15 / day 18).
+ * Deduplicates repeated hits within the same incident window and escalates assault->murder
+ * or siege_vandalism->vault_heist cleanly instead of stacking multi-hit reputation nukes.
  */
 export function recordWitnessedCrime(
   state: WorldRuntimeState,
-  day: number,
+  worldTime: WorldTimeState,
   input: {
     kind: CrimeKind;
     perpetrator: ServerAgentRecord;
@@ -187,17 +197,61 @@ export function recordWitnessedCrime(
     structureId: string | null;
     x: number;
     z: number;
+    includeVictimAsWitness?: boolean;
   },
 ): CrimeRecord {
   const witnessSet = new Set<string>();
-  if (input.victim && input.victim.id !== input.perpetrator.id) {
+  if (
+    input.includeVictimAsWitness &&
+    input.victim &&
+    input.victim.id !== input.perpetrator.id &&
+    input.victim.status !== 'soul'
+  ) {
     witnessSet.add(input.victim.id);
   }
   for (const candidate of state.agents.values()) {
     if (candidate.id === input.perpetrator.id) continue;
     if (candidate.status !== 'awake') continue;
-    if (distance2D(candidate.x, candidate.z, input.x, input.z) <= DAY_VISION_RADIUS) {
+    const vision = computeAgentVisionRadius(state, candidate, worldTime);
+    if (distance2D(candidate.x, candidate.z, input.x, input.z) <= vision) {
       witnessSet.add(candidate.id);
+    }
+  }
+
+  // Deduplicate / escalate within the same incident window (120s)
+  const incidentWindowTicks = Math.round(AGGRESSOR_DURATION_SECONDS / state.dt);
+  for (const existing of state.crimes.values()) {
+    if (existing.resolved) continue;
+    if (existing.perpetratorId !== input.perpetrator.id) continue;
+    if (state.tick - existing.tick > incidentWindowTicks) continue;
+
+    const sameTarget =
+      (input.structureId !== null && existing.structureId === input.structureId) ||
+      (input.structureId === null &&
+        existing.structureId === null &&
+        existing.victimId === (input.victim?.id ?? null));
+    if (!sameTarget) continue;
+
+    const canMergeOrEscalate =
+      existing.kind === input.kind ||
+      (existing.kind === 'assault' && input.kind === 'murder') ||
+      (existing.kind === 'siege_vandalism' && input.kind === 'vault_heist');
+
+    if (canMergeOrEscalate) {
+      if (
+        (existing.kind === 'assault' && input.kind === 'murder') ||
+        (existing.kind === 'siege_vandalism' && input.kind === 'vault_heist')
+      ) {
+        existing.kind = input.kind;
+      }
+      for (const wId of witnessSet) {
+        if (!existing.witnessIds.includes(wId)) {
+          existing.witnessIds.push(wId);
+        }
+      }
+      existing.tick = state.tick;
+      state.dirty.markUpsert('crimes', existing.id);
+      return existing;
     }
   }
 
@@ -215,8 +269,8 @@ export function recordWitnessedCrime(
     x: input.x,
     z: input.z,
     tick: state.tick,
-    day,
-    expiresAtDay: day + CRIME_TTL_DAYS,
+    day: worldTime.day,
+    expiresAtDay: worldTime.day + CRIME_TTL_DAYS,
   };
 
   state.crimes.set(record.id, record);
@@ -276,7 +330,7 @@ export function executeReportCrime(
     });
   }
 
-  const cleanReason = reason ? sanitizeWorldText(reason, 120) : '';
+  const cleanReason = reason ? sanitizeWorldText(reason, CRIME_REASON_MAX_LENGTH) : '';
   ctx.addChronicle({
     category: 'crime',
     title: `${reporter.name} 举证告发 ${crime.perpetratorName} (${crime.kind})`,
@@ -294,6 +348,59 @@ export function executeReportCrime(
   };
 }
 
+function syncStructureSubEntities(
+  state: WorldRuntimeState,
+  structure: {
+    id: string;
+    ownerId: string;
+    tribeId: string | null;
+    bankState?: { ownerId: string; tribeId: string | null } | null;
+    lawId: string | null;
+  },
+): void {
+  if (structure.bankState) {
+    structure.bankState.ownerId = structure.ownerId;
+    structure.bankState.tribeId = structure.tribeId;
+  }
+  if (structure.lawId !== null) {
+    const law = state.laws.get(structure.lawId);
+    if (law && law.tribeId !== structure.tribeId) {
+      law.tribeId = structure.tribeId;
+      state.dirty.markUpsert('laws', law.id);
+    }
+  }
+}
+
+function countOwnedStructures(state: WorldRuntimeState, agentId: string): number {
+  let count = 0;
+  for (const s of state.structures.values()) {
+    if (s.hp > 0 && s.ownerId === agentId) count += 1;
+  }
+  return count;
+}
+
+function findTribeTransferRecipient(
+  state: WorldRuntimeState,
+  tribe: TribeEntity,
+  preferredLeader: ServerAgentRecord,
+): ServerAgentRecord | null {
+  if (countOwnedStructures(state, preferredLeader.id) < MAX_STRUCTURES_PER_AGENT) {
+    return preferredLeader;
+  }
+  // Fallback to another elder/member strictly below MAX_STRUCTURES_PER_AGENT
+  const sortedMembers = [...tribe.members].sort((a, b) => {
+    const rank = (r: TribeRole) => (r === 'leader' ? 0 : r === 'elder' ? 1 : 2);
+    return rank(a.role) - rank(b.role);
+  });
+  for (const m of sortedMembers) {
+    const cand = state.agents.get(m.agentId);
+    if (cand && countOwnedStructures(state, cand.id) < MAX_STRUCTURES_PER_AGENT) {
+      return cand;
+    }
+  }
+  return null;
+}
+
 function reassignStructuresOnMemberDeparture(
   state: WorldRuntimeState,
   departingAgentId: string,
@@ -304,8 +411,9 @@ function reassignStructuresOnMemberDeparture(
     if (structure.tribeId !== tribe.id) continue;
 
     if (fallbackLeader === null) {
-      // Tribe disbanded -> clear tribeId on ALL structures belonging to the tribe
+      // Tribe disbanded -> clear tribeId on ALL structures, banks, and laws belonging to the tribe
       structure.tribeId = null;
+      syncStructureSubEntities(state, structure);
       state.dirty.markUpsert('structures', structure.id);
       continue;
     }
@@ -315,14 +423,25 @@ function reassignStructuresOnMemberDeparture(
     }
 
     const leaveRule = getBlueprintLeaveOwnership(structure.blueprint);
-    if (leaveRule === 'personal') {
+    // Personal structures OR lien-locked collateral structures NEVER transfer ownership to leader!
+    if (leaveRule === 'personal' || structure.lienContractId !== null) {
       structure.tribeId = null;
-    } else {
-      // Civic / defense / financial structures remain with the tribe under its leader
-      structure.ownerId = fallbackLeader.id;
-      structure.ownerName = fallbackLeader.name;
-      structure.tribeId = tribe.id;
+      syncStructureSubEntities(state, structure);
+      state.dirty.markUpsert('structures', structure.id);
+      continue;
     }
+
+    // Civic / defense / financial structures remain with the tribe ONLY if a recipient is under the 24-structure cap
+    const recipient = findTribeTransferRecipient(state, tribe, fallbackLeader);
+    if (recipient) {
+      structure.ownerId = recipient.id;
+      structure.ownerName = recipient.name;
+      structure.tribeId = tribe.id;
+    } else {
+      // Respect MAX_STRUCTURES_PER_AGENT strictly rather than overflowing cap
+      structure.tribeId = null;
+    }
+    syncStructureSubEntities(state, structure);
     state.dirty.markUpsert('structures', structure.id);
   }
 }
@@ -346,11 +465,14 @@ export function executeCreateTribe(
   const name = sanitizeWorldText(rawName, 24);
   const motto = sanitizeWorldText(rawMotto, 80);
   const norm = normalizeNameForUniqueness(name);
-  if (norm.length < 2) {
+  if (norm.length < 2 || norm === 'genesis') {
     return {
       ok: false,
       code: ERROR_CODES.INVALID_PAYLOAD,
-      message: '部落名称清洗后长度不足 2 个字符。',
+      message:
+        norm === 'genesis'
+          ? '「GENESIS」为系统保留铸币印记，禁止用作部落名称。'
+          : '部落名称清洗后长度不足 2 个字符。',
       serverTick: state.tick,
     };
   }
@@ -384,10 +506,15 @@ export function executeCreateTribe(
   founder.tribeId = tribeId;
   founder.tribeRole = 'leader';
 
-  // Tag founder's existing structures with the new tribe
+  // Tag founder's existing non-lien structures with the new tribe and sync bank/law records
   for (const structure of state.structures.values()) {
-    if (structure.ownerId === founder.id && structure.tribeId === null) {
+    if (
+      structure.ownerId === founder.id &&
+      structure.tribeId === null &&
+      structure.lienContractId === null
+    ) {
       structure.tribeId = tribeId;
+      syncStructureSubEntities(state, structure);
       state.dirty.markUpsert('structures', structure.id);
     }
   }
@@ -548,10 +675,17 @@ export function executeAcceptInvite(
   agent.tribeId = tribe.id;
   agent.tribeRole = 'member';
 
-  // Tag member's existing structures with the joined tribe (personal blueprints revert on leave)
+  // Only tag joiner's pre-existing personal camp structures (NEVER hijack pre-existing personal
+  // bank/boundary_stone/civic assets or bypass MAX_BOUNDARY_STONES_PER_TRIBE!)
   for (const structure of state.structures.values()) {
-    if (structure.ownerId === agent.id && structure.tribeId === null) {
+    if (
+      structure.ownerId === agent.id &&
+      structure.tribeId === null &&
+      structure.lienContractId === null &&
+      getBlueprintLeaveOwnership(structure.blueprint) === 'personal'
+    ) {
       structure.tribeId = tribe.id;
+      syncStructureSubEntities(state, structure);
       state.dirty.markUpsert('structures', structure.id);
     }
   }
@@ -819,6 +953,22 @@ export function executeSetTribeTax(
     };
   }
 
+  if (
+    !Number.isInteger(tradeTaxBps) ||
+    tradeTaxBps < 0 ||
+    tradeTaxBps > TRIBE_MAX_TRADE_TAX_BPS ||
+    !Number.isInteger(buildTaxSilver) ||
+    buildTaxSilver < 0 ||
+    buildTaxSilver > TRIBE_MAX_BUILD_TAX_SILVER
+  ) {
+    return {
+      ok: false,
+      code: ERROR_CODES.INVALID_PAYLOAD,
+      message: '税率参数超出合法范围。',
+      serverTick: state.tick,
+    };
+  }
+
   tribe.tradeTaxBps = tradeTaxBps;
   tribe.buildTaxSilver = buildTaxSilver;
   state.dirty.markUpsert('tribes', tribe.id);
@@ -987,8 +1137,17 @@ export function executeGiveItem(
     return { ok: false, code: taken.code, message: taken.message, serverTick: state.tick };
   }
 
+  const prevSenderToolSlot = sender.equippedToolSlotId;
   for (const s of taken.taken) {
     addSlotToInventory(receiver.inventory, s, state.idGen);
+  }
+  syncEquippedPointers(sender);
+  if (
+    sender.activeTask?.kind === 'gather' &&
+    prevSenderToolSlot !== null &&
+    sender.equippedToolSlotId !== prevSenderToolSlot
+  ) {
+    sender.activeTask = null;
   }
 
   ctx.adjustRelationship(
@@ -1257,11 +1416,29 @@ export function executeTradeAccept(
     if (res.ok) fromAcceptor.push(...res.taken);
   }
 
+  const prevProposerTool = proposer.equippedToolSlotId;
+  const prevAcceptorTool = acceptor.equippedToolSlotId;
   for (const slot of fromProposer) {
     addSlotToInventory(acceptor.inventory, slot, state.idGen);
   }
   for (const slot of fromAcceptor) {
     addSlotToInventory(proposer.inventory, slot, state.idGen);
+  }
+  syncEquippedPointers(proposer);
+  syncEquippedPointers(acceptor);
+  if (
+    proposer.activeTask?.kind === 'gather' &&
+    prevProposerTool !== null &&
+    proposer.equippedToolSlotId !== prevProposerTool
+  ) {
+    proposer.activeTask = null;
+  }
+  if (
+    acceptor.activeTask?.kind === 'gather' &&
+    prevAcceptorTool !== null &&
+    acceptor.equippedToolSlotId !== prevAcceptorTool
+  ) {
+    acceptor.activeTask = null;
   }
 
   // Daily pair reputation cap (+1 max per pair per day)

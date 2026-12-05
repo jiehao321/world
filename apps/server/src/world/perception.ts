@@ -1,9 +1,5 @@
 import {
-  BLIZZARD_VISION_RADIUS,
-  DAY_VISION_RADIUS,
   MAX_CARRY_WEIGHT,
-  NIGHT_CAMPFIRE_VISION_RADIUS,
-  NIGHT_VISION_RADIUS,
   PRICE_BOARD_VISION_RADIUS,
   WHISPER_COOLDOWN_SECONDS,
   WORLD_PROTOCOL_VERSION,
@@ -34,7 +30,7 @@ import {
   type WorldTimeState,
 } from '@world/shared';
 import { cloneSlot, getCarryWeight } from './inventory.js';
-import { isAggressor, isNearLitCampfire } from './survival.js';
+import { computeAgentVisionRadius, isAggressor } from './survival.js';
 import {
   type ServerAgentRecord,
   type WorldExtensionContext,
@@ -46,15 +42,7 @@ export function computeVisionRadius(
   agent: ServerAgentRecord,
   worldTime: WorldTimeState,
 ): number {
-  if (worldTime.weather === 'blizzard') {
-    return BLIZZARD_VISION_RADIUS;
-  }
-  if (worldTime.phase === 'night') {
-    return isNearLitCampfire(state, agent.x, agent.z)
-      ? NIGHT_CAMPFIRE_VISION_RADIUS
-      : NIGHT_VISION_RADIUS;
-  }
-  return DAY_VISION_RADIUS;
+  return computeAgentVisionRadius(state, agent, worldTime);
 }
 
 /**
@@ -511,12 +499,13 @@ export function getDelayedPublicMarketTicks(state: WorldRuntimeState): PublicMar
 export function buildWorldInitSnapshot(
   state: WorldRuntimeState,
   worldTime: WorldTimeState,
+  frameSeqOverride?: number,
 ): WorldInitPayload {
   return {
     type: 'world_init',
     protocolVersion: WORLD_PROTOCOL_VERSION,
     continentId: state.config.continentId,
-    frameSeq: state.frameSeq,
+    frameSeq: frameSeqOverride ?? state.frameSeq,
     delaySec: state.config.observerDelaySec,
     marketDelaySec: state.config.marketPublicDelaySec,
     terrain: state.terrain.summary,
@@ -574,8 +563,9 @@ export function buildWorldTickDelta(
   state: WorldRuntimeState,
   worldTime: WorldTimeState,
   tracker: ObserverDeltaTrackerState,
+  frameSeqOverride?: number,
 ): WorldTickPayload {
-  state.frameSeq += 1;
+  const frameSeq = frameSeqOverride ?? (state.frameSeq += 1);
 
   const currentAgentIds = new Set<string>();
   const agentsUpsert: PublicAgentSummary[] = [];
@@ -635,7 +625,7 @@ export function buildWorldTickDelta(
 
   const payload: WorldTickPayload = {
     type: 'world_tick',
-    frameSeq: state.frameSeq,
+    frameSeq,
     delaySec: state.config.observerDelaySec,
     worldTime,
     agentsDelta: { upsert: agentsUpsert, removeIds: agentsRemoveIds },
@@ -659,6 +649,7 @@ export function buildWorldTickDelta(
 
 export interface DelayedObserverEntry {
   capturedAtTick: number;
+  frameSeq: number;
   initSnapshot: WorldInitPayload;
   tickDelta: WorldTickPayload;
 }

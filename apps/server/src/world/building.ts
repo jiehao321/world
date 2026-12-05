@@ -26,6 +26,7 @@ import {
   getBuildingDurationMultiplier,
   getBuildingHpMultiplier,
   gridToWorld,
+  worldToGrid,
   type ActionResult,
   type BlueprintId,
   type ErrorCode,
@@ -39,6 +40,7 @@ import {
   canFitWeightDelta,
   checkItemAvailability,
   cloneSlot,
+  syncEquippedPointers,
   takeMatchingItems,
 } from './inventory.js';
 import {
@@ -58,18 +60,19 @@ const NOTABLE_CHRONICLE_BLUEPRINTS: ReadonlySet<BlueprintId> = new Set([
   'treasury',
 ]);
 
-function findCoveringBoundaryStone(
+function findCoveringBoundaryStones(
   state: WorldRuntimeState,
   x: number,
   z: number,
-): StructureEntity | null {
+): StructureEntity[] {
+  const hits: StructureEntity[] = [];
   for (const structure of state.structures.values()) {
     if (structure.blueprint !== 'boundary_stone' || structure.hp <= 0) continue;
     if (distance2D(x, z, structure.x, structure.z) <= BOUNDARY_RADIUS) {
-      return structure;
+      hits.push(structure);
     }
   }
-  return null;
+  return hits;
 }
 
 function findTribeTreasury(state: WorldRuntimeState, tribeId: string): StructureEntity | null {
@@ -99,11 +102,18 @@ function validateBuildPreconditions(
 ):
   | { ok: true; buildTaxSilver: number; treasuryId: string | null }
   | { ok: false; code: ErrorCode; message: string } {
-  if (gx < 1 || gx > GRID_SIZE - 2 || gz < 1 || gz > GRID_SIZE - 2) {
+  if (
+    !Number.isInteger(gx) ||
+    !Number.isInteger(gz) ||
+    gx < 1 ||
+    gx > GRID_SIZE - 2 ||
+    gz < 1 ||
+    gz > GRID_SIZE - 2
+  ) {
     return {
       ok: false,
       code: ERROR_CODES.BUILD_FORBIDDEN,
-      message: '建造坐标超出允许边界。',
+      message: '建造坐标超出允许边界或不是有效整数格。',
     };
   }
 
@@ -146,16 +156,12 @@ function validateBuildPreconditions(
   }
 
   const key = tileKey(gx, gz);
-  const resId = state.resourceByTile.get(key);
-  if (resId !== undefined) {
-    const node = state.resources.get(resId);
-    if (node && node.amount > 0) {
-      return {
-        ok: false,
-        code: ERROR_CODES.BUILD_FORBIDDEN,
-        message: '禁止在活跃资源节点所在格建造建筑。',
-      };
-    }
+  if (state.resourceByTile.has(key)) {
+    return {
+      ok: false,
+      code: ERROR_CODES.BUILD_FORBIDDEN,
+      message: '禁止在资源节点所在格（含再生中的枯竭节点）建造建筑。',
+    };
   }
 
   if (state.structureByTile.has(key)) {
@@ -164,6 +170,31 @@ function validateBuildPreconditions(
       code: ERROR_CODES.BUILD_FORBIDDEN,
       message: '目标格已有建筑占据。',
     };
+  }
+
+  // Prevent trapping self or other agents inside blocking structures (P0 anti-grief)
+  if (bp.blocksMovement || bp.blocksWhenLocked || bp.blocksWhenClosed) {
+    for (const other of state.agents.values()) {
+      if (other.status !== 'awake' && other.status !== 'sleeping') continue;
+      const g = worldToGrid(other.x, other.z);
+      if (g.gx !== gx || g.gz !== gz) continue;
+      if (bp.blocksMovement) {
+        return {
+          ok: false,
+          code: ERROR_CODES.BUILD_FORBIDDEN,
+          message: '目标格上有角色停留，禁止建造阻挡型建筑。',
+        };
+      }
+      const isAuthorizedOccupant =
+        other.id === agent.id || (agent.tribeId !== null && other.tribeId === agent.tribeId);
+      if (!isAuthorizedOccupant) {
+        return {
+          ok: false,
+          code: ERROR_CODES.BUILD_FORBIDDEN,
+          message: '目标格上有其他角色停留，无法建造带锁/封闭建筑。',
+        };
+      }
+    }
   }
 
   // Per-agent structure cap
@@ -220,11 +251,12 @@ function validateBuildPreconditions(
     }
   }
 
-  // Foreign boundary territory check + member build tax
+  // Foreign boundary territory check across ALL covering boundary stones (no Map-order bias!)
   let buildTaxSilver = 0;
   let treasuryId: string | null = null;
-  const covering = findCoveringBoundaryStone(state, tileWorld.x, tileWorld.z);
-  if (covering) {
+  const coveringStones = findCoveringBoundaryStones(state, tileWorld.x, tileWorld.z);
+  let ownTribeStone: StructureEntity | null = null;
+  for (const covering of coveringStones) {
     const allowedInTerritory =
       covering.ownerId === agent.id ||
       (covering.tribeId !== null && covering.tribeId === agent.tribeId);
@@ -235,33 +267,36 @@ function validateBuildPreconditions(
         message: '目标位置位于他人领地界碑保护范围内，禁止建造。',
       };
     }
-
     if (covering.tribeId !== null && covering.tribeId === agent.tribeId) {
-      const tribe = state.tribes.get(covering.tribeId);
-      if (tribe && tribe.buildTaxSilver > 0 && tribe.leaderId !== agent.id) {
-        const treasury = findTribeTreasury(state, tribe.id);
-        if (treasury) {
-          buildTaxSilver = tribe.buildTaxSilver;
-          treasuryId = treasury.id;
-          const taxCheck = checkItemAvailability(
-            agent.inventory,
-            {
-              item: 'silver_coin',
-              allowBoundGenesis: false,
-              activeSurvivalSec: agent.activeSurvivalSec,
-            },
-            buildTaxSilver,
-          );
-          if (!taxCheck.ok) {
-            return {
-              ok: false,
-              code:
-                taxCheck.code === ERROR_CODES.GENESIS_COIN_BOUND
-                  ? ERROR_CODES.GENESIS_COIN_BOUND
-                  : ERROR_CODES.INSUFFICIENT_TAX,
-              message: `部落领地建造税需要 ${buildTaxSilver} 枚非绑定银币。`,
-            };
-          }
+      ownTribeStone = covering;
+    }
+  }
+
+  if (ownTribeStone && ownTribeStone.tribeId !== null) {
+    const tribe = state.tribes.get(ownTribeStone.tribeId);
+    if (tribe && tribe.buildTaxSilver > 0 && tribe.leaderId !== agent.id) {
+      const treasury = findTribeTreasury(state, tribe.id);
+      if (treasury) {
+        buildTaxSilver = tribe.buildTaxSilver;
+        treasuryId = treasury.id;
+        const taxCheck = checkItemAvailability(
+          agent.inventory,
+          {
+            item: 'silver_coin',
+            allowBoundGenesis: false,
+            activeSurvivalSec: agent.activeSurvivalSec,
+          },
+          buildTaxSilver,
+        );
+        if (!taxCheck.ok) {
+          return {
+            ok: false,
+            code:
+              taxCheck.code === ERROR_CODES.GENESIS_COIN_BOUND
+                ? ERROR_CODES.GENESIS_COIN_BOUND
+                : ERROR_CODES.INSUFFICIENT_TAX,
+            message: `部落领地建造税需要 ${buildTaxSilver} 枚非绑定银币。`,
+          };
         }
       }
     }
@@ -493,6 +528,49 @@ function getGearRepairMaterial(item: ItemId): ItemId {
   return 'iron';
 }
 
+function findDamagedGearSlot(agent: ServerAgentRecord, targetId: string): InventorySlot | null {
+  const bySlotId = agent.inventory.find(
+    (s) =>
+      s.slotId === targetId &&
+      s.durability !== undefined &&
+      s.maxDurability !== undefined &&
+      s.durability < s.maxDurability,
+  );
+  if (bySlotId) return bySlotId;
+
+  let best: InventorySlot | null = null;
+  let lowestRatio = Infinity;
+  for (const s of agent.inventory) {
+    if (
+      s.item === targetId &&
+      s.durability !== undefined &&
+      s.maxDurability !== undefined &&
+      s.maxDurability > 0 &&
+      s.durability < s.maxDurability
+    ) {
+      const ratio = s.durability / s.maxDurability;
+      if (ratio < lowestRatio) {
+        lowestRatio = ratio;
+        best = s;
+      }
+    }
+  }
+  return best;
+}
+
+function hasNearbyWorkbench(state: WorldRuntimeState, agent: ServerAgentRecord): boolean {
+  for (const s of state.structures.values()) {
+    if (
+      s.blueprint === 'workbench' &&
+      s.hp > 0 &&
+      distance2D(agent.x, agent.z, s.x, s.z) <= INTERACT_RADIUS + 0.5
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function startRepairChannel(
   state: WorldRuntimeState,
   agent: ServerAgentRecord,
@@ -515,6 +593,8 @@ export function startRepairChannel(
       serverTick: state.tick,
     };
   }
+
+  let resolvedTargetId = targetId;
 
   if (targetKind === 'structure') {
     const structure = state.structures.get(targetId);
@@ -561,7 +641,6 @@ export function startRepairChannel(
       return { ok: false, code: matCheck.code, message: matCheck.message, serverTick: state.tick };
     }
   } else {
-    // Repairing an equipment slot requires nearby workbench
     let nearWorkbench = false;
     for (const s of state.structures.values()) {
       if (
@@ -581,13 +660,8 @@ export function startRepairChannel(
         serverTick: state.tick,
       };
     }
-    const slot = agent.inventory.find((s) => s.slotId === targetId || s.item === targetId);
-    if (
-      !slot ||
-      slot.durability === undefined ||
-      slot.maxDurability === undefined ||
-      slot.durability >= slot.maxDurability
-    ) {
+    const slot = findDamagedGearSlot(agent, targetId);
+    if (!slot) {
       return {
         ok: false,
         code: ERROR_CODES.INVALID_TARGET,
@@ -595,6 +669,7 @@ export function startRepairChannel(
         serverTick: state.tick,
       };
     }
+    resolvedTargetId = slot.slotId ?? slot.item;
     const mat = getGearRepairMaterial(slot.item);
     const matCheck = checkItemAvailability(
       agent.inventory,
@@ -616,7 +691,7 @@ export function startRepairChannel(
     startedTick: state.tick,
     completesAtTick: state.tick + totalTicks,
     totalTicks,
-    targetId: `${targetKind}:${targetId}`,
+    targetId: `${targetKind}:${resolvedTargetId}`,
   };
   agent.currentAction = '修理中';
   state.dirty.markUpsert('agents', agent.id);
@@ -643,8 +718,22 @@ export function completeRepairChannel(ctx: WorldExtensionContext, agent: ServerA
     if (
       !structure ||
       structure.hp <= 0 ||
-      distance2D(agent.x, agent.z, structure.x, structure.z) > INTERACT_RADIUS + 0.5
+      distance2D(agent.x, agent.z, structure.x, structure.z) > INTERACT_RADIUS + 0.5 ||
+      !canAccessStructure(structure, agent.id, agent.tribeId)
     ) {
+      ctx.pushEvent(agent, {
+        kind: 'system',
+        code: ERROR_CODES.INVALID_TARGET,
+        message: '修理目标已失效或失去权限，修理取消。',
+      });
+      return;
+    }
+    if (structure.hp >= structure.maxHp) {
+      ctx.pushEvent(agent, {
+        kind: 'system',
+        code: ERROR_CODES.INVALID_TARGET,
+        message: '建筑已完好无损，未消耗修理材料。',
+      });
       return;
     }
     const bp = getBlueprint(structure.blueprint);
@@ -653,17 +742,38 @@ export function completeRepairChannel(ctx: WorldExtensionContext, agent: ServerA
       { item: bp.material, allowBoundGenesis: true },
       1,
     );
-    if (!taken.ok) return;
+    if (!taken.ok) {
+      ctx.pushEvent(agent, { kind: 'system', code: taken.code, message: taken.message });
+      return;
+    }
     structure.hp = Math.min(structure.maxHp, Math.round(structure.hp + structure.maxHp * 0.35));
     state.dirty.markUpsert('structures', structure.id);
     agent.currentAction = `修复了 ${bp.name}`;
     state.dirty.markUpsert('agents', agent.id);
   } else {
-    const slot = agent.inventory.find((s) => s.slotId === rawId || s.item === rawId);
-    if (!slot || slot.durability === undefined || slot.maxDurability === undefined) return;
+    if (!hasNearbyWorkbench(state, agent)) {
+      ctx.pushEvent(agent, {
+        kind: 'system',
+        code: ERROR_CODES.TOO_FAR,
+        message: '附近已无工匠台，装备修理取消。',
+      });
+      return;
+    }
+    const slot = findDamagedGearSlot(agent, rawId);
+    if (!slot || slot.durability === undefined || slot.maxDurability === undefined) {
+      ctx.pushEvent(agent, {
+        kind: 'system',
+        code: ERROR_CODES.INVALID_TARGET,
+        message: '待修理的受损装备已不存在或已满耐久。',
+      });
+      return;
+    }
     const mat = getGearRepairMaterial(slot.item);
     const taken = takeMatchingItems(agent.inventory, { item: mat, allowBoundGenesis: true }, 1);
-    if (!taken.ok) return;
+    if (!taken.ok) {
+      ctx.pushEvent(agent, { kind: 'system', code: taken.code, message: taken.message });
+      return;
+    }
     slot.durability = slot.maxDurability;
     agent.currentAction = `修复了 ${ITEM_META[slot.item].name}`;
     state.dirty.markUpsert('agents', agent.id);
@@ -926,6 +1036,17 @@ export function executeToggleFire(
       serverTick: state.tick,
     };
   }
+  const isCampfireAuthorized =
+    structure.ownerId === agent.id ||
+    (structure.tribeId !== null && structure.tribeId === agent.tribeId);
+  if (!lit && !isCampfireAuthorized) {
+    return {
+      ok: false,
+      code: ERROR_CODES.NO_PERMISSION,
+      message: '只有篝火所有者或同部落成员可以熄灭此篝火。',
+      serverTick: state.tick,
+    };
+  }
   if (!canAccessStructure(structure, agent.id, agent.tribeId)) {
     return {
       ok: false,
@@ -1065,8 +1186,17 @@ export function executeStoreItem(
     return { ok: false, code: taken.code, message: taken.message, serverTick: state.tick };
   }
 
+  const prevToolSlotId = agent.equippedToolSlotId;
   for (const s of taken.taken) {
     addSlotToInventory(structure.inventory, s, state.idGen);
+  }
+  syncEquippedPointers(agent);
+  if (
+    agent.activeTask?.kind === 'gather' &&
+    prevToolSlotId !== null &&
+    agent.equippedToolSlotId !== prevToolSlotId
+  ) {
+    agent.activeTask = null;
   }
 
   state.dirty.markUpsert('structures', structure.id);
@@ -1081,13 +1211,14 @@ export function executeStoreItem(
 }
 
 export function executeTakeItem(
-  state: WorldRuntimeState,
+  ctx: WorldExtensionContext,
   agent: ServerAgentRecord,
   structureId: string,
   item: ItemId,
   qty: number,
   slotId?: string,
 ): ActionResult {
+  const { state, worldTime } = ctx;
   const structure = state.structures.get(structureId);
   if (!structure || structure.hp <= 0) {
     return {
@@ -1154,6 +1285,56 @@ export function executeTakeItem(
     addSlotToInventory(agent.inventory, s, state.idGen);
   }
 
+  // Record vault withdrawal audit log for treasury & bank (GAME_DESIGN.md §6.4 & PROTOCOL.md §1.3)
+  if (bp.restrictedVaultAccess) {
+    const auditMsg = `${agent.name} 从 ${bp.name} 提取了 ${ITEM_META[item].name}×${qty}。`;
+    const notified = new Set<string>();
+    const owner = state.agents.get(structure.ownerId);
+    if (owner && owner.id !== agent.id) {
+      notified.add(owner.id);
+      ctx.pushEvent(owner, {
+        kind: structure.blueprint === 'bank' ? 'bank' : 'tribe',
+        actorId: agent.id,
+        actorName: agent.name,
+        structureId: structure.id,
+        item,
+        qty,
+        message: auditMsg,
+      });
+    }
+    if (structure.tribeId !== null) {
+      const tribe = state.tribes.get(structure.tribeId);
+      if (tribe) {
+        for (const m of tribe.members) {
+          if (m.agentId === agent.id || notified.has(m.agentId)) continue;
+          const peer = state.agents.get(m.agentId);
+          if (peer) {
+            notified.add(peer.id);
+            ctx.pushEvent(peer, {
+              kind: 'tribe',
+              actorId: agent.id,
+              actorName: agent.name,
+              structureId: structure.id,
+              item,
+              qty,
+              message: auditMsg,
+            });
+          }
+        }
+      }
+    }
+    if (ITEM_META[item].isCurrency) {
+      ctx.addChronicle({
+        category: structure.blueprint === 'bank' ? 'bank' : 'tribe',
+        title: `${agent.name} 动用了${bp.name}资金`,
+        detail: `第 ${worldTime.day} 天，${auditMsg}`,
+        actorIds: [agent.id],
+        x: structure.x,
+        z: structure.z,
+      });
+    }
+  }
+
   state.dirty.markUpsert('structures', structure.id);
   state.dirty.markUpsert('agents', agent.id);
 
@@ -1175,11 +1356,8 @@ export function applyDailyStructureWeathering(ctx: WorldExtensionContext, newDay
   for (const structure of state.structures.values()) {
     if (structure.hp <= 0 || structure.lastDecayDay >= newDay) continue;
     const bp = getBlueprint(structure.blueprint);
-    const hadBlizzard =
-      state.weather === 'blizzard' ||
-      state.blizzardOccurredOnDay === newDay - 1 ||
-      state.blizzardOccurredOnDay === newDay;
-    const ratio = hadBlizzard ? bp.blizzardDecayRatio : bp.dailyDecayRatio;
+    const hadBlizzardYesterday = state.blizzardOccurredOnDay === newDay - 1;
+    const ratio = hadBlizzardYesterday ? bp.blizzardDecayRatio : bp.dailyDecayRatio;
     const decay = Math.max(1, Math.round(structure.maxHp * ratio));
     structure.hp = Math.max(0, structure.hp - decay);
     structure.lastDecayDay = newDay;

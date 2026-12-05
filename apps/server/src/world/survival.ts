@@ -4,6 +4,7 @@ import {
   BLIZZARD_CHANCE,
   BLIZZARD_DURATION_SECONDS,
   BLIZZARD_MIN_DAY,
+  BLIZZARD_VISION_RADIUS,
   CAMPFIRE_FUEL_BURN_SECONDS,
   CAMPFIRE_WARMTH_BONUS,
   CAMPFIRE_WARMTH_RADIUS,
@@ -12,6 +13,7 @@ import {
   COOLING_RATE_SLEEP_PER_DEG_SEC,
   DAY_DURATION_SECONDS,
   DAY_PHASE_BOUNDARY_HOURS,
+  DAY_VISION_RADIUS,
   DEATH_DROP_RATIO,
   ERROR_CODES,
   FARMING_BONUS_SKILL_LEVEL,
@@ -31,6 +33,8 @@ import {
   HYPOTHERMIA_HP_THRESHOLD,
   ITEM_META,
   MIN_BODY_TEMP,
+  NIGHT_CAMPFIRE_VISION_RADIUS,
+  NIGHT_VISION_RADIUS,
   NORMAL_BODY_TEMP,
   RESPAWN_COOLDOWN_SECONDS,
   RESPAWN_GRACE_MIN_TEMP,
@@ -68,6 +72,7 @@ import {
   isSlotBoundGenesis,
   syncEquippedPointers,
   unbindExpiredGenesisCoins,
+  wearEquippedGear,
 } from './inventory.js';
 import { findAgentPath, isTilePassableForAgent } from './pathfinding.js';
 import { findSafeSpawn } from './terrain.js';
@@ -125,6 +130,23 @@ export function isNearLitCampfire(state: WorldRuntimeState, x: number, z: number
     }
   }
   return false;
+}
+
+/** Shared vision radius computation (blizzard 10 / night 11 or 15 near campfire / day 18). */
+export function computeAgentVisionRadius(
+  state: WorldRuntimeState,
+  agent: ServerAgentRecord,
+  worldTime: WorldTimeState,
+): number {
+  if (worldTime.weather === 'blizzard') {
+    return BLIZZARD_VISION_RADIUS;
+  }
+  if (worldTime.phase === 'night') {
+    return isNearLitCampfire(state, agent.x, agent.z)
+      ? NIGHT_CAMPFIRE_VISION_RADIUS
+      : NIGHT_VISION_RADIUS;
+  }
+  return DAY_VISION_RADIUS;
 }
 
 export function findAccessibleShelterAt(
@@ -484,6 +506,8 @@ export function findSleepHomeTarget(
 
     if (
       structure.blueprint === 'shelter' &&
+      (structure.ownerId === agent.id ||
+        (structure.tribeId !== null && structure.tribeId === agent.tribeId)) &&
       canAccessStructure(structure, agent.id, agent.tribeId)
     ) {
       if (dist < bestShelterDist) {
@@ -540,11 +564,22 @@ export function stepSleepReturn(state: WorldRuntimeState, agent: ServerAgentReco
     return;
   }
 
+  const isAfkTriggered =
+    !agent.manualSleepRequested &&
+    agent.brainMode === 'external' &&
+    agent.connected &&
+    state.tick - agent.lastManualActionTick >= Math.round(AFK_AUTO_SLEEP_SECONDS / state.dt);
+
   const target = findSleepHomeTarget(state, agent);
   if (target) {
     const dist = distance2D(agent.x, agent.z, target.structure.x, target.structure.z);
     if (dist > target.warmthRadius - 0.4) {
-      if (agent.path.length > 0) {
+      // Only keep existing path if it actually heads toward our sleep target!
+      const headingToTarget =
+        agent.path.length > 0 &&
+        distance2D(agent.targetX, agent.targetZ, target.structure.x, target.structure.z) <=
+          target.warmthRadius + 0.5;
+      if (headingToTarget) {
         agent.activeTask = null;
         return;
       }
@@ -560,6 +595,9 @@ export function stepSleepReturn(state: WorldRuntimeState, agent: ServerAgentReco
 
   // Arrived at shelter/campfire or no warm refuge reachable -> enter sleeping state
   agent.status = 'sleeping';
+  if (isAfkTriggered) {
+    agent.wasAfkSleeping = true;
+  }
   agent.activeTask = null;
   stopAgentMovement(agent);
   agent.currentAction = '休眠中';
@@ -666,8 +704,10 @@ export function handleAgentDeath(
     });
   }
 
-  // Hardcore offline/sleeping death -> `soul` state (no infinite respawn-freeze loop)
-  const enterSoul = !victim.connected || victim.manualSleepRequested || wasSleeping;
+  // Hardcore offline/sleeping/AFK death -> `soul` state (no infinite respawn-freeze loop)
+  const enterSoul =
+    !victim.connected || victim.manualSleepRequested || wasSleeping || victim.wasAfkSleeping;
+  victim.wasAfkSleeping = false;
   if (enterSoul) {
     victim.status = 'soul';
     victim.respawnAtTick = 0;
@@ -727,6 +767,15 @@ export function stepAgentPhysiology(
   // Handle dead respawn countdown
   if (agent.status === 'dead') {
     if (state.tick >= agent.respawnAtTick) {
+      // If external brain disconnected or owner enabled sleep while waiting to respawn, enter soul!
+      if (!agent.connected || agent.manualSleepRequested) {
+        agent.status = 'soul';
+        agent.respawnAtTick = 0;
+        agent.currentAction = '魂魄飘荡（等待唤醒或重连）';
+        state.dirty.markUpsert('agents', agent.id);
+        return;
+      }
+
       const occupied: Array<{ x: number; z: number }> = [];
       for (const other of state.agents.values()) {
         if (other.id !== agent.id && (other.status === 'awake' || other.status === 'sleeping')) {
@@ -824,6 +873,24 @@ export function stepAgentPhysiology(
     if (agent.hp <= 0) {
       fatalCause = state.weather === 'blizzard' ? '暴雪失温' : '严寒失温';
     }
+  }
+
+  // 3b. Outdoor blizzard exposure slowly wears equipped armor durability (GAME_DESIGN.md §4.2)
+  if (worldTime.weather === 'blizzard' && !nearFire && !inShelter && agent.equippedArmor !== null) {
+    agent.blizzardArmorWearSec += dt;
+    if (agent.blizzardArmorWearSec >= 15) {
+      agent.blizzardArmorWearSec -= 15;
+      const brokenArmor = wearEquippedGear(agent, 'armor', 1);
+      if (brokenArmor) {
+        ctx.pushEvent(agent, {
+          kind: 'system',
+          item: brokenArmor,
+          message: `你的防寒护甲 ${ITEM_META[brokenArmor].name} 在暴雪中损毁了。`,
+        });
+      }
+    }
+  } else {
+    agent.blizzardArmorWearSec = 0;
   }
 
   // 4. Natural HP regen ONLY when warm near lit campfire OR inside accessible shelter

@@ -41,10 +41,11 @@ import {
 const BASE_UNARMED_DAMAGE = 10;
 const WATCHTOWER_ARROW_DAMAGE = 16;
 
-function findProtectingLockedShelter(
+function findProtectingLockedShelterForSource(
   state: WorldRuntimeState,
   target: ServerAgentRecord,
-  attacker: ServerAgentRecord,
+  sourceOwnerId: string,
+  sourceTribeId: string | null,
 ): StructureEntity | null {
   if (target.status !== 'sleeping') {
     return null;
@@ -56,7 +57,7 @@ function findProtectingLockedShelter(
       structure.locked &&
       distance2D(target.x, target.z, structure.x, structure.z) <= SHELTER_WARMTH_RADIUS &&
       canAccessStructure(structure, target.id, target.tribeId) &&
-      !canAccessStructure(structure, attacker.id, attacker.tribeId)
+      !canAccessStructure(structure, sourceOwnerId, sourceTribeId)
     ) {
       return structure;
     }
@@ -75,7 +76,10 @@ function computeMeleeDamage(attacker: ServerAgentRecord, defender: ServerAgentRe
   return Math.max(1, Math.round(raw * (1 - reduction)));
 }
 
-function computeSiegeDamage(attacker: ServerAgentRecord, structure: StructureEntity): number {
+function computeSiegeDamage(
+  attacker: ServerAgentRecord,
+  structure: StructureEntity,
+): { damage: number; brokenItem: ReturnType<typeof wearEquippedGear> } {
   const bp = getBlueprint(structure.blueprint);
   const weapon = getEquippedSlot(attacker, 'weapon');
   const tool = getEquippedSlot(attacker, 'tool');
@@ -104,11 +108,8 @@ function computeSiegeDamage(attacker: ServerAgentRecord, structure: StructureEnt
   evaluateSlot(weapon, 'weapon');
   evaluateSlot(tool, 'tool');
 
-  if (usedSlotKind !== null) {
-    wearEquippedGear(attacker, usedSlotKind, 1);
-  }
-
-  return bestDamage;
+  const brokenItem = usedSlotKind !== null ? wearEquippedGear(attacker, usedSlotKind, 1) : null;
+  return { damage: bestDamage, brokenItem };
 }
 
 /**
@@ -240,7 +241,12 @@ export function executeAttackAction(
     }
 
     // Locked intact shelter protects sleepers inside until breached!
-    const shelter = findProtectingLockedShelter(state, target, attacker);
+    const shelter = findProtectingLockedShelterForSource(
+      state,
+      target,
+      attacker.id,
+      attacker.tribeId,
+    );
     if (shelter) {
       return {
         ok: false,
@@ -332,6 +338,7 @@ export function executeAttackAction(
         structureId: null,
         x: target.x,
         z: target.z,
+        includeVictimAsWitness: true,
       });
     } else if (killed && target.reputation <= WANTED_REPUTATION_THRESHOLD) {
       // Legal bounty kill: +8 reputation once per target per day
@@ -386,7 +393,14 @@ export function executeAttackAction(
   attacker.inCombatUntilTick = Math.max(attacker.inCombatUntilTick, state.tick + combatLockTicks);
 
   const bp = getBlueprint(structure.blueprint);
-  const damage = computeSiegeDamage(attacker, structure);
+  const { damage, brokenItem } = computeSiegeDamage(attacker, structure);
+  if (brokenItem) {
+    ctx.pushEvent(attacker, {
+      kind: 'system',
+      item: brokenItem,
+      message: `你的装备 ${ITEM_META[brokenItem].name} 已损毁。`,
+    });
+  }
   structure.hp = Math.max(0, structure.hp - damage);
   attacker.currentAction = `攻打 ${bp.name}`;
 
@@ -401,17 +415,20 @@ export function executeAttackAction(
     tick: state.tick,
   });
 
+  const destroyed = structure.hp <= 0;
   const isForeignStructure =
     structure.ownerId !== attacker.id &&
     (structure.tribeId === null || structure.tribeId !== attacker.tribeId);
+  const isCollateralSiege = structure.lienContractId !== null;
 
-  if (isForeignStructure) {
+  if (isForeignStructure || isCollateralSiege) {
     attacker.aggressorUntilTick = Math.max(
       attacker.aggressorUntilTick,
       state.tick + aggressorTicks,
     );
 
-    const crimeKind = bp.restrictedVaultAccess ? 'vault_heist' : 'siege_vandalism';
+    // Only upgrade to vault_heist when a restricted vault (bank/treasury) is actually breached!
+    const crimeKind = bp.restrictedVaultAccess && destroyed ? 'vault_heist' : 'siege_vandalism';
     const owner = state.agents.get(structure.ownerId) ?? null;
     ctx.recordCrime({
       kind: crimeKind,
@@ -420,9 +437,12 @@ export function executeAttackAction(
       structureId: structure.id,
       x: structure.x,
       z: structure.z,
+      includeVictimAsWitness: false,
     });
 
-    if (owner && owner.id !== attacker.id) {
+    const alerted = new Set<string>([attacker.id]);
+    if (owner && !alerted.has(owner.id)) {
+      alerted.add(owner.id);
       ctx.pushEvent(
         owner,
         {
@@ -436,15 +456,40 @@ export function executeAttackAction(
       );
     }
 
+    // Notify ALL same-tribe members when a tribe structure is under siege (GAME_DESIGN.md §5.1)
+    if (structure.tribeId !== null) {
+      const tribe = state.tribes.get(structure.tribeId);
+      if (tribe) {
+        for (const m of tribe.members) {
+          if (alerted.has(m.agentId)) continue;
+          const member = state.agents.get(m.agentId);
+          if (member && member.status !== 'dead' && member.status !== 'soul') {
+            alerted.add(member.id);
+            ctx.pushEvent(
+              member,
+              {
+                kind: 'combat',
+                actorId: attacker.id,
+                actorName: attacker.name,
+                structureId: structure.id,
+                message: `部落的${bp.name}正在遭到 ${attacker.name} 攻击（剩余耐久 ${Math.ceil(structure.hp)}）！`,
+              },
+              { urgent: true },
+            );
+          }
+        }
+      }
+    }
+
     // Alert any sleeping agent inside a shelter under siege
     if (structure.blueprint === 'shelter') {
       for (const occupant of state.agents.values()) {
         if (
-          occupant.id !== attacker.id &&
-          occupant.id !== structure.ownerId &&
+          !alerted.has(occupant.id) &&
           (occupant.status === 'awake' || occupant.status === 'sleeping') &&
           distance2D(occupant.x, occupant.z, structure.x, structure.z) <= SHELTER_WARMTH_RADIUS
         ) {
+          alerted.add(occupant.id);
           ctx.pushEvent(
             occupant,
             {
@@ -461,7 +506,6 @@ export function executeAttackAction(
     }
   }
 
-  const destroyed = structure.hp <= 0;
   if (destroyed) {
     resolveStructureDestruction(ctx, structure, attacker.id);
     if (isForeignStructure) {
@@ -527,6 +571,14 @@ export function stepWatchtowers(ctx: WorldExtensionContext): void {
         isAggressor(candidate, state.tick) || candidate.reputation <= WANTED_REPUTATION_THRESHOLD;
       if (!hostile) continue;
 
+      // Respect intact locked shelter protection for sleeping targets (GAME_DESIGN.md §5)
+      if (
+        findProtectingLockedShelterForSource(state, candidate, tower.ownerId, tower.tribeId) !==
+        null
+      ) {
+        continue;
+      }
+
       const dist = distance2D(tower.x, tower.z, candidate.x, candidate.z);
       if (dist <= WATCHTOWER_RANGE && dist < bestDist) {
         bestDist = dist;
@@ -542,6 +594,15 @@ export function stepWatchtowers(ctx: WorldExtensionContext): void {
     const reduction = getEquippedArmorDefenseReduction(bestTarget);
     const dmg = Math.max(1, Math.round(WATCHTOWER_ARROW_DAMAGE * (1 - reduction)));
 
+    const brokenArmor = wearEquippedGear(bestTarget, 'armor', 1);
+    if (brokenArmor) {
+      ctx.pushEvent(bestTarget, {
+        kind: 'system',
+        item: brokenArmor,
+        message: `你的护甲 ${ITEM_META[brokenArmor].name} 在箭塔射击下损毁。`,
+      });
+    }
+
     bestTarget.hp = Math.max(0, bestTarget.hp - dmg);
     bestTarget.activeTask = null;
     if (bestTarget.status === 'sleeping') {
@@ -551,6 +612,10 @@ export function stepWatchtowers(ctx: WorldExtensionContext): void {
       bestTarget.inCombatUntilTick,
       state.tick + combatLockTicks,
     );
+    // Record tower position as threat source so `onAttacked: 'flee'` reflex can escape!
+    bestTarget.lastThreatX = tower.x;
+    bestTarget.lastThreatZ = tower.z;
+    bestTarget.lastThreatTick = state.tick;
 
     tower.hp = Math.max(0, tower.hp - WATCHTOWER_DURABILITY_COST);
 

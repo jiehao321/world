@@ -111,8 +111,12 @@ export function startGatherChannel(
   let durationSec = cfg.gatherDurationSeconds;
   const tool = getEquippedSlot(agent, 'tool');
   if (tool && cfg.skill === 'mining') {
-    const reduction = ITEM_META[tool.item].gatherSpeedReduction ?? 0;
-    durationSec *= Math.max(0.4, 1 - reduction);
+    const baseReduction = ITEM_META[tool.item].gatherSpeedReduction ?? 0;
+    const scaledReduction = Math.min(
+      0.6,
+      baseReduction * getQualityMultiplier(tool.quality ?? 'common'),
+    );
+    durationSec *= Math.max(0.4, 1 - scaledReduction);
   }
   if (
     (node.kind === 'silver_vein' || node.kind === 'gold_vein') &&
@@ -426,6 +430,14 @@ export function startMintCoinsChannel(
   oreItem: OreItemId,
   qty: number,
 ): ActionResult {
+  if (!Number.isInteger(qty) || qty < 1 || qty > 100) {
+    return {
+      ok: false,
+      code: ERROR_CODES.INVALID_PAYLOAD,
+      message: '铸币矿石数量必须为 1 至 100 的整数。',
+      serverTick: state.tick,
+    };
+  }
   if (agent.activeTask !== null) {
     return {
       ok: false,

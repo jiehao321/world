@@ -1,4 +1,5 @@
 import {
+  AgentActionSchema,
   DEFAULT_STANDING_ORDERS,
   ERROR_CODES,
   GENESIS_BIND_ACTIVE_SECONDS,
@@ -84,7 +85,8 @@ import {
   autoEquipBestGear,
   canFitWeightDelta,
   cloneSlot,
-  extractGenesisCoins,
+  extractBoundGenesisCoins,
+  findBestEquipSlot,
   recordCoinBurned,
   syncEquippedPointers,
 } from './inventory.js';
@@ -224,6 +226,7 @@ export class WorldEngine {
   private readonly observerTracker: ObserverDeltaTrackerState;
   private readonly observerBuffer: ObserverDelayRingBuffer;
   private lastPersistTick = 0;
+  private lastServedDelayedFrameSeq = -1;
 
   constructor(options: WorldEngineOptions = {}) {
     const config: WorldConfig = { ...DEFAULT_WORLD_CONFIG, ...options.config };
@@ -298,10 +301,12 @@ export class WorldEngine {
     };
 
     this.observerTracker = createObserverDeltaTracker();
-    const observerBufferSize = Math.max(
-      64,
-      Math.ceil(((resolvedConfig.observerDelaySec + 15) * 1000) / OBSERVER_BROADCAST_MS) + 16,
+    const broadcastIntervalTicks = Math.max(
+      1,
+      Math.round(OBSERVER_BROADCAST_MS / resolvedConfig.tickMs),
     );
+    const delayTicks = Math.ceil(resolvedConfig.observerDelaySec / dt);
+    const observerBufferSize = Math.max(64, Math.ceil(delayTicks / broadcastIntervalTicks) + 64);
     this.observerBuffer = new ObserverDelayRingBuffer(observerBufferSize);
 
     if (loaded) {
@@ -319,6 +324,11 @@ export class WorldEngine {
 
   private hydrateFromLoaded(loaded: NonNullable<ReturnType<WorldPersister['loadWorld']>>): void {
     for (const agent of loaded.agents) {
+      // On process boot, no external WS sessions are connected yet (prevents offline respawn loop!)
+      if (agent.brainMode === 'external') {
+        agent.connected = false;
+        agent.offlineSinceTick = agent.offlineSinceTick ?? this.state.tick;
+      }
       this.state.agents.set(agent.id, agent);
       if (agent.agentTokenHash !== null) {
         this.state.tokenIndex.set(agent.agentTokenHash, agent.id);
@@ -513,7 +523,7 @@ export class WorldEngine {
       spawnLootBag,
       destroyStructure: (structure, attackerId) =>
         resolveStructureDestruction(ctx, structure, attackerId),
-      recordCrime: (input): CrimeRecord => recordWitnessedCrime(state, worldTime.day, input),
+      recordCrime: (input): CrimeRecord => recordWitnessedCrime(state, worldTime, input),
     };
 
     return ctx;
@@ -549,6 +559,9 @@ export class WorldEngine {
     if (normalizedName.length < 2) {
       throw new Error('Agent name must contain at least 2 valid characters.');
     }
+    if (normalizedName === 'genesis') {
+      throw new Error('Agent name "GENESIS" is reserved for system stipend minting.');
+    }
 
     for (const existing of this.state.agents.values()) {
       if (existing.normalizedName === normalizedName) {
@@ -558,6 +571,7 @@ export class WorldEngine {
       }
     }
 
+    const prevRngState = this.state.rng.getState();
     const id = this.state.idGen.next('agt');
     const brainMode: BrainMode = options.brainMode ?? 'hosted_heuristic';
     const ownerSecret = generateOwnerSecret();
@@ -645,10 +659,12 @@ export class WorldEngine {
       stamina: MAX_STAMINA,
       foodWarmthBonus: 0,
       foodWarmthUntilTick: 0,
+      blizzardArmorWearSec: 0,
       activeSurvivalSec: 0,
       respawnAtTick: 0,
       respawnGraceUntilTick: 0,
       manualSleepRequested: false,
+      wasAfkSleeping: false,
       sleepStructureId: null,
       lastManualActionTick: this.state.tick,
       offlineSinceTick: brainMode === 'external' ? this.state.tick : null,
@@ -661,6 +677,10 @@ export class WorldEngine {
       lastTradeOfferTick: -1000,
       lastAttackedById: null,
       lastAttackedTick: -1000,
+      lastThreatX: null,
+      lastThreatZ: null,
+      lastThreatTick: -1000,
+      warmthRefugeBackoffUntilTick: {},
       deaths: 0,
       kills: 0,
       reputation: 0,
@@ -721,17 +741,33 @@ export class WorldEngine {
       z: record.z,
     };
 
-    // Transaction isolation: persist to DB BEFORE mutating in-memory maps (ARCHITECTURE.md §6)
+    // Transaction isolation: flush pending dirty entities + persist new agent & accurate metrics
+    // in ONE atomic DB transaction BEFORE mutating in-memory maps (ARCHITECTURE.md §6)
+    const prevMetrics: WorldMetrics = {
+      ...this.state.metrics,
+      silver: { ...this.state.metrics.silver },
+      gold: { ...this.state.metrics.gold },
+    };
     this.state.metrics.silver.genesisIssued += GENESIS_STIPEND_SILVER;
+    this.state.metrics.activeAgents = this.state.agents.size + 1;
+    this.state.metrics.awakeAgents += 1;
+
     try {
-      this.persister?.persistNewAgent(
-        this.state.config.continentId,
-        this.state,
-        record,
-        birthChronicle,
-      );
+      if (this.persister) {
+        this.markPartialTimersDirty();
+        this.persister.persistNewAgent(
+          this.state.config.continentId,
+          this.state,
+          this.state.dirty,
+          record,
+          birthChronicle,
+        );
+        this.state.dirty.clear();
+        this.lastPersistTick = this.state.tick;
+      }
     } catch (err: unknown) {
-      this.state.metrics.silver.genesisIssued -= GENESIS_STIPEND_SILVER;
+      this.state.rng.setState(prevRngState);
+      this.state.metrics = prevMetrics;
       throw err;
     }
 
@@ -753,8 +789,9 @@ export class WorldEngine {
   }
 
   /**
-   * Retires & deletes an agent, burning all held GENESIS coins (bound & unbound) and
-   * conserving all other minted currency cleanly (GAME_DESIGN.md §6.1).
+   * Retires & deletes an agent, burning ONLY bound GENESIS coins (dropping unbound/minted coins
+   * if alive so monetary conservation holds === 0), unlocking personal locked structures, and
+   * rolling back memory cleanly if DB persistence fails (GAME_DESIGN.md §6.1 & ARCHITECTURE.md §6).
    */
   deleteAgent(agentId: string, ownerSecret: string): ActionResult {
     const agent = this.state.agents.get(agentId);
@@ -775,11 +812,69 @@ export class WorldEngine {
       };
     }
 
+    // Snapshot pre-delete state so any DB failure rolls back cleanly without memory/DB divergence
+    const prevMetrics: WorldMetrics = {
+      ...this.state.metrics,
+      silver: { ...this.state.metrics.silver },
+      gold: { ...this.state.metrics.gold },
+    };
+    const prevInventory = agent.inventory.map(cloneSlot);
+    const prevTribeId = agent.tribeId;
+    const prevTribeRole = agent.tribeRole;
+    const prevTribes = new Map(
+      Array.from(this.state.tribes.entries()).map(([k, v]) => [
+        k,
+        { ...v, members: v.members.map((m) => ({ ...m })) },
+      ]),
+    );
+    const prevStructures = new Map(
+      Array.from(this.state.structures.entries()).map(([k, v]) => [
+        k,
+        {
+          ...v,
+          inventory: v.inventory.map(cloneSlot),
+          ...(v.bankState ? { bankState: { ...v.bankState } } : {}),
+        },
+      ]),
+    );
+    const prevLaws = new Map(Array.from(this.state.laws.entries()).map(([k, v]) => [k, { ...v }]));
+    const prevTrades = new Map(this.state.trades.entries());
+    const prevInvites = new Map(this.state.tribeInvites.entries());
+    const prevLootIds = new Set(this.state.lootBags.keys());
+    const prevChronicleLen = this.state.recentChronicles.length;
+    const prevTickChronicleLen = this.state.tickNewChronicles.length;
+    const prevDirtyMeta = this.state.dirty.meta;
+    const prevDirtyChronicles = [...this.state.dirty.newChronicles];
+    const prevDirtyMarketTrades = [...this.state.dirty.newMarketTrades];
+    const prevDirtyBuckets = Object.fromEntries(
+      Object.entries(this.state.dirty.buckets).map(([k, v]) => [
+        k,
+        { upsert: new Set(v.upsert), remove: new Set(v.remove) },
+      ]),
+    );
+    const prevAgentRoles = new Map(
+      Array.from(this.state.agents.entries()).map(([k, v]) => [
+        k,
+        { tribeId: v.tribeId, tribeRole: v.tribeRole },
+      ]),
+    );
+
     const ctx = this.createContext();
 
     // Leave tribe cleanly so structures transfer or clear tribeId
     if (agent.tribeId !== null) {
       executeLeaveTribe(ctx, agent);
+    }
+
+    // Unlock personal non-lien locked structures left behind by the deleted citizen
+    for (const s of this.state.structures.values()) {
+      if (s.ownerId === agent.id && s.tribeId === null && s.lienContractId === null) {
+        if (s.locked || (s.blueprint === 'gate' && !s.gateOpen)) {
+          s.locked = false;
+          if (s.blueprint === 'gate') s.gateOpen = true;
+          this.state.dirty.markUpsert('structures', s.id);
+        }
+      }
     }
 
     // Cancel pending Tier-1 trades involving this agent
@@ -798,10 +893,13 @@ export class WorldEngine {
       }
     }
 
-    // Burn all GENESIS coins (both bound and unbound) and preserve monetary conservation for remaining coins
-    const { genesisRemoved, remaining } = extractGenesisCoins(agent.inventory);
-    if (genesisRemoved.length > 0) {
-      recordCoinBurned(this.state, genesisRemoved, 'genesisBurned');
+    // Burn ONLY bound GENESIS coins; drop unbound/minted coins to loot bag if alive (or rubbleBurned if dead/soul)
+    const { boundGenesisRemoved, remaining } = extractBoundGenesisCoins(
+      agent.inventory,
+      agent.activeSurvivalSec,
+    );
+    if (boundGenesisRemoved.length > 0) {
+      recordCoinBurned(this.state, boundGenesisRemoved, 'genesisBurned');
     }
     if (remaining.length > 0) {
       if (agent.status === 'awake' || agent.status === 'sleeping') {
@@ -821,9 +919,66 @@ export class WorldEngine {
     this.state.dirty.markDelete('agentRelationships', agent.id);
     this.state.dirty.markDelete('agentWhispers', agent.id);
     this.state.dirty.markMeta();
-
     this.refreshPopulationMetrics();
-    this.flushSafe();
+
+    if (this.persister) {
+      try {
+        this.markPartialTimersDirty();
+        this.persister.flushDirty(this.state.config.continentId, this.state, this.state.dirty);
+        this.state.dirty.clear();
+        this.lastPersistTick = this.state.tick;
+      } catch (err: unknown) {
+        // Roll back memory cleanly so DB and memory stay 100% consistent!
+        console.error('[WorldEngine] deleteAgent persistence failed; rolling back:', err);
+        agent.inventory = prevInventory;
+        agent.tribeId = prevTribeId;
+        agent.tribeRole = prevTribeRole;
+        this.state.agents.set(agent.id, agent);
+        if (agent.agentTokenHash !== null) {
+          this.state.tokenIndex.set(agent.agentTokenHash, agent.id);
+        }
+        for (const [aid, roleState] of prevAgentRoles.entries()) {
+          const a = this.state.agents.get(aid);
+          if (a) {
+            a.tribeId = roleState.tribeId;
+            a.tribeRole = roleState.tribeRole;
+          }
+        }
+        this.state.tribes.clear();
+        for (const [k, v] of prevTribes.entries()) this.state.tribes.set(k, v);
+        this.state.structures.clear();
+        for (const [k, v] of prevStructures.entries()) this.state.structures.set(k, v);
+        this.state.laws.clear();
+        for (const [k, v] of prevLaws.entries()) this.state.laws.set(k, v);
+        this.state.trades.clear();
+        for (const [k, v] of prevTrades.entries()) this.state.trades.set(k, v);
+        this.state.tribeInvites.clear();
+        for (const [k, v] of prevInvites.entries()) this.state.tribeInvites.set(k, v);
+        for (const bagId of Array.from(this.state.lootBags.keys())) {
+          if (!prevLootIds.has(bagId)) this.state.lootBags.delete(bagId);
+        }
+        this.state.recentChronicles.length = prevChronicleLen;
+        this.state.tickNewChronicles.length = prevTickChronicleLen;
+        this.state.metrics = prevMetrics;
+        this.state.dirty.clear();
+        this.state.dirty.meta = prevDirtyMeta;
+        this.state.dirty.newChronicles.push(...prevDirtyChronicles);
+        this.state.dirty.newMarketTrades.push(...prevDirtyMarketTrades);
+        for (const [k, snap] of Object.entries(prevDirtyBuckets)) {
+          const targetBucket = this.state.dirty.buckets[k as keyof typeof this.state.dirty.buckets];
+          for (const id of snap.upsert) targetBucket.upsert.add(id);
+          for (const id of snap.remove) targetBucket.remove.add(id);
+        }
+        this.refreshPopulationMetrics();
+
+        return {
+          ok: false,
+          code: ERROR_CODES.INVALID_PAYLOAD,
+          message: '数据库写入失败，角色注销已安全回滚。',
+          serverTick: this.state.tick,
+        };
+      }
+    }
 
     return {
       ok: true,
@@ -854,8 +1009,12 @@ export class WorldEngine {
     if (connected) {
       agent.offlineSinceTick = null;
       agent.lastManualActionTick = this.state.tick;
+      agent.wasAfkSleeping = false;
       if (agent.status === 'soul') {
         awakenSoulAgent(this.state, agent);
+      } else if (agent.status === 'sleeping' && !agent.manualSleepRequested) {
+        agent.status = 'awake';
+        agent.currentAction = '重连苏醒';
       }
     } else {
       agent.offlineSinceTick = this.state.tick;
@@ -909,6 +1068,7 @@ export class WorldEngine {
 
     // Wake up / revive from soul state
     agent.manualSleepRequested = false;
+    agent.wasAfkSleeping = false;
     agent.sleepStructureId = null;
     if (agent.status === 'soul') {
       awakenSoulAgent(this.state, agent);
@@ -1089,9 +1249,38 @@ export class WorldEngine {
       };
     }
 
-    // Stale tick protection (30s non-combat / 5s attack)
+    // Runtime schema validation at engine boundary (prevents negative qty / float gx / invalid payloads!)
+    const parsedAction = AgentActionSchema.safeParse(action);
+    if (!parsedAction.success) {
+      return {
+        ok: false,
+        code: ERROR_CODES.INVALID_PAYLOAD,
+        message: parsedAction.error.issues[0]?.message ?? '非法的行动指令参数。',
+        serverTick: this.state.tick,
+      };
+    }
+    const validAction = parsedAction.data;
+
+    // Stale & future tick protection (30s non-combat / 5s attack)
     if (options.basedOnTick !== undefined) {
-      const maxStale = action.type === 'attack' ? STALE_TICK_MAX_COMBAT : STALE_TICK_MAX_NON_COMBAT;
+      if (!Number.isInteger(options.basedOnTick) || options.basedOnTick < 0) {
+        return {
+          ok: false,
+          code: ERROR_CODES.INVALID_PAYLOAD,
+          message: 'basedOnTick 必须为非负整数。',
+          serverTick: this.state.tick,
+        };
+      }
+      if (options.basedOnTick > this.state.tick) {
+        return {
+          ok: false,
+          code: ERROR_CODES.STALE_TICK,
+          message: `basedOnTick (${options.basedOnTick}) 超过当前服务端 tick (${this.state.tick})。`,
+          serverTick: this.state.tick,
+        };
+      }
+      const maxStale =
+        validAction.type === 'attack' ? STALE_TICK_MAX_COMBAT : STALE_TICK_MAX_NON_COMBAT;
       if (this.state.tick - options.basedOnTick > maxStale) {
         return {
           ok: false,
@@ -1103,14 +1292,15 @@ export class WorldEngine {
     }
 
     const ctx = this.createContext();
-    const result = this.dispatchAction(ctx, agent, action);
+    const result = this.dispatchAction(ctx, agent, validAction);
 
     // Only update manual activity, wake status, and thought log on accepted actions!
     if (result.ok) {
       if (options.isManual !== false) {
         agent.lastManualActionTick = this.state.tick;
+        agent.wasAfkSleeping = false;
       }
-      if (action.type !== 'sleep' && agent.status === 'sleeping') {
+      if (validAction.type !== 'sleep' && agent.status === 'sleeping') {
         agent.status = 'awake';
         agent.manualSleepRequested = false;
       }
@@ -1121,7 +1311,7 @@ export class WorldEngine {
           agent.recentThoughts.push({
             tick: this.state.tick,
             day: ctx.worldTime.day,
-            actionType: action.type,
+            actionType: validAction.type,
             thought: cleanThought,
           });
           if (agent.recentThoughts.length > MAX_RECENT_THOUGHTS) {
@@ -1273,11 +1463,7 @@ export class WorldEngine {
             serverTick: this.state.tick,
           };
         }
-        const slot = action.slotId
-          ? agent.inventory.find(
-              (s) => s.slotId === action.slotId && s.item === action.item && s.qty > 0,
-            )
-          : agent.inventory.find((s) => s.item === action.item && s.qty > 0);
+        const slot = findBestEquipSlot(agent, action.item, action.slotId);
         if (!slot) {
           return {
             ok: false,
@@ -1424,7 +1610,7 @@ export class WorldEngine {
 
       case 'take_item':
         return executeTakeItem(
-          this.state,
+          ctx,
           agent,
           action.structureId,
           action.item,
@@ -1519,10 +1705,11 @@ export class WorldEngine {
     this.state.tick += 1;
     this.state.dirty.markMeta();
 
+    // 1. Roll weather FIRST so same-tick `ctx.worldTime.ambientTemp` immediately reflects new weather!
+    const preWeatherCtx = this.createContext();
+    stepWeather(preWeatherCtx);
     const ctx = this.createContext();
 
-    // 1. Weather, daily transitions (weathering, rep decay, crime expiry), resource regen, structure timers
-    stepWeather(ctx);
     if (ctx.worldTime.day > this.state.lastProcessedDay) {
       const newDay = ctx.worldTime.day;
       this.state.lastProcessedDay = newDay;
@@ -1672,10 +1859,13 @@ export class WorldEngine {
 
   private captureObserverFrame(): void {
     const worldTime = this.getWorldTime();
-    const initSnapshot = buildWorldInitSnapshot(this.state, worldTime);
-    const tickDelta = buildWorldTickDelta(this.state, worldTime, this.observerTracker);
+    this.state.frameSeq += 1;
+    const seq = this.state.frameSeq;
+    const initSnapshot = buildWorldInitSnapshot(this.state, worldTime, seq);
+    const tickDelta = buildWorldTickDelta(this.state, worldTime, this.observerTracker, seq);
     this.observerBuffer.push({
       capturedAtTick: this.state.tick,
+      frameSeq: seq,
       initSnapshot,
       tickDelta,
     });
@@ -1688,9 +1878,16 @@ export class WorldEngine {
   }
 
   getPublicAgentSummary(agentId: string): PublicAgentSummary | null {
+    const delayTicks = Math.round(this.state.config.observerDelaySec / this.state.dt);
+    if (delayTicks > 0) {
+      const delayed = this.observerBuffer.getLatestDelayed(this.state.tick, delayTicks);
+      if (!delayed) return null;
+      const found = delayed.initSnapshot.agents.find((a) => a.id === agentId);
+      return found ? { ...found, appearance: { ...found.appearance } } : null;
+    }
     const agent = this.state.agents.get(agentId);
     if (!agent) return null;
-    return toPublicAgentSummary(agent, this.state.tick, this.state.dt, false);
+    return toPublicAgentSummary(agent, this.state.tick, this.state.dt, true);
   }
 
   getOwnerAgentDetail(agentId: string, ownerSecret: string): OwnerAgentDetail | null {
@@ -1716,6 +1913,20 @@ export class WorldEngine {
     if (delayTicks > 0) {
       const delayed = this.observerBuffer.getLatestDelayed(this.state.tick, delayTicks);
       if (delayed) {
+        if (delayed.frameSeq === this.lastServedDelayedFrameSeq) {
+          // Never replay combatEffects / newChronicles / removeIds on repeated calls for same delayed frame
+          return {
+            ...delayed.tickDelta,
+            agentsDelta: { upsert: delayed.tickDelta.agentsDelta.upsert, removeIds: [] },
+            structuresDelta: { upsert: delayed.tickDelta.structuresDelta.upsert, removeIds: [] },
+            resourcesDelta: [],
+            lootBagsDelta: { upsert: delayed.tickDelta.lootBagsDelta.upsert, removeIds: [] },
+            caravansDelta: { upsert: delayed.tickDelta.caravansDelta.upsert, removeIds: [] },
+            combatEffects: [],
+            newChronicles: [],
+          };
+        }
+        this.lastServedDelayedFrameSeq = delayed.frameSeq;
         return delayed.tickDelta;
       }
     }
@@ -1730,11 +1941,34 @@ export class WorldEngine {
   }
 
   getChronicles(options?: { cursor?: string; limit?: number }): ChronicleEntry[] {
+    const limit = Math.min(100, Math.max(1, Math.floor(options?.limit ?? 50)));
+    const cursor = options?.cursor;
+
+    const merged = new Map<string, ChronicleEntry>();
     if (this.persister) {
-      return this.persister.queryChronicles(this.state.config.continentId, options);
+      for (const entry of this.persister.queryChronicles(this.state.config.continentId, {
+        cursor,
+        limit,
+      })) {
+        merged.set(entry.id, entry);
+      }
+      // Include unflushed chronicles pending inside dirty buffer so callers see them immediately!
+      for (const entry of this.state.dirty.newChronicles) {
+        if (cursor === undefined || entry.id < cursor) {
+          merged.set(entry.id, entry);
+        }
+      }
+    } else {
+      for (const entry of this.state.recentChronicles) {
+        if (cursor === undefined || entry.id < cursor) {
+          merged.set(entry.id, entry);
+        }
+      }
     }
-    const limit = Math.min(100, Math.max(1, options?.limit ?? 50));
-    return this.state.recentChronicles.slice(-limit).reverse();
+
+    return Array.from(merged.values())
+      .sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+      .slice(0, limit);
   }
 
   getMetrics(): WorldMetrics {
@@ -1767,8 +2001,27 @@ export class WorldEngine {
 
   // --- Safe Persistence Lifecycle ---
 
+  private markPartialTimersDirty(): void {
+    for (const node of this.state.resources.values()) {
+      if (node.amount < node.maxAmount && node.regenSec > 0) {
+        this.state.dirty.markUpsert('resources', node.id);
+      }
+    }
+    for (const [structId, extra] of this.state.structureExtra.entries()) {
+      if (extra.campfireBurnSec > 0 || extra.farmGrowSec > 0) {
+        if (this.state.structures.has(structId)) {
+          this.state.dirty.markUpsert('structures', structId);
+        }
+      }
+    }
+  }
+
   flushSafe(): boolean {
-    if (!this.persister || !this.state.dirty.hasChanges()) {
+    if (!this.persister) {
+      return true;
+    }
+    this.markPartialTimersDirty();
+    if (!this.state.dirty.hasChanges()) {
       return true;
     }
     try {

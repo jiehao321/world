@@ -169,10 +169,7 @@ function matchesFilter(slot: InventorySlot, filter: ItemFilter): boolean {
   if (filter.denomination !== undefined && slot.banknote?.denomination !== filter.denomination) {
     return false;
   }
-  if (
-    !filter.allowBoundGenesis &&
-    isSlotBoundGenesis(slot, filter.activeSurvivalSec ?? Number.POSITIVE_INFINITY)
-  ) {
+  if (!filter.allowBoundGenesis && isSlotBoundGenesis(slot, filter.activeSurvivalSec ?? 0)) {
     return false;
   }
   return true;
@@ -193,6 +190,13 @@ export function checkItemAvailability(
   filter: ItemFilter,
   qty: number,
 ): { ok: true } | { ok: false; code: ErrorCode; message: string } {
+  if (!Number.isInteger(qty) || qty < 1) {
+    return {
+      ok: false,
+      code: ERROR_CODES.INVALID_PAYLOAD,
+      message: '物品数量必须为正整数。',
+    };
+  }
   const usable = countMatchingItems(slots, filter);
   if (usable >= qty) {
     return { ok: true };
@@ -312,6 +316,31 @@ export function checkBundleAvailability(
   return { ok: true };
 }
 
+export function findBestEquipSlot(
+  agent: ServerAgentRecord,
+  item: ItemId,
+  slotId?: string,
+): InventorySlot | null {
+  if (slotId !== undefined) {
+    return agent.inventory.find((s) => s.slotId === slotId && s.item === item && s.qty > 0) ?? null;
+  }
+
+  let best: InventorySlot | null = null;
+  let bestScore = -1;
+  for (const slot of agent.inventory) {
+    if (slot.item !== item || slot.qty <= 0) continue;
+    const qualityMult = getQualityMultiplier(slot.quality ?? 'common');
+    const dur = slot.durability ?? slot.maxDurability ?? 1;
+    const nonBrokenBonus = dur > 0 ? 1000 : 0;
+    const score = nonBrokenBonus + qualityMult * 100 + dur * 0.01;
+    if (score > bestScore) {
+      bestScore = score;
+      best = slot;
+    }
+  }
+  return best;
+}
+
 export function getEquippedSlot(
   agent: ServerAgentRecord,
   kind: 'weapon' | 'armor' | 'tool',
@@ -324,8 +353,7 @@ export function getEquippedSlot(
         : agent.equippedToolSlotId;
 
   if (slotId !== null) {
-    const found = agent.inventory.find((s) => s.slotId === slotId && s.qty > 0);
-    if (found) return found;
+    return agent.inventory.find((s) => s.slotId === slotId && s.qty > 0) ?? null;
   }
 
   const itemId =
@@ -336,8 +364,7 @@ export function getEquippedSlot(
         : agent.equippedTool;
 
   if (itemId !== null) {
-    const found = agent.inventory.find((s) => s.item === itemId && s.qty > 0);
-    if (found) return found;
+    return agent.inventory.find((s) => s.item === itemId && s.qty > 0) ?? null;
   }
 
   return null;
@@ -509,24 +536,33 @@ export function recordCoinBurned(
   }
 }
 
-export function extractGenesisCoins(slots: InventorySlot[]): {
-  genesisRemoved: InventorySlot[];
+/**
+ * Splits out ONLY currently bound GENESIS coins (`isSlotBoundGenesis === true`) for burning
+ * on `deleteAgent` (GAME_DESIGN.md §6.1 & PROTOCOL.md §3). Unbound GENESIS coins and any
+ * player-minted coins remain in `remaining`.
+ */
+export function extractBoundGenesisCoins(
+  slots: InventorySlot[],
+  activeSurvivalSec: number,
+): {
+  boundGenesisRemoved: InventorySlot[];
   remaining: InventorySlot[];
 } {
-  const genesisRemoved: InventorySlot[] = [];
+  const boundGenesisRemoved: InventorySlot[] = [];
   const remaining: InventorySlot[] = [];
   for (const slot of slots) {
+    if (slot.qty <= 0) continue;
     if (
-      slot.qty > 0 &&
       (slot.item === 'silver_coin' || slot.item === 'gold_coin') &&
-      slot.mintMark === GENESIS_MINT_MARK
+      slot.mintMark === GENESIS_MINT_MARK &&
+      isSlotBoundGenesis(slot, activeSurvivalSec)
     ) {
-      genesisRemoved.push(slot);
-    } else if (slot.qty > 0) {
+      boundGenesisRemoved.push(slot);
+    } else {
       remaining.push(slot);
     }
   }
-  return { genesisRemoved, remaining };
+  return { boundGenesisRemoved, remaining };
 }
 
 /**

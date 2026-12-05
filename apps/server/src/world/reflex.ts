@@ -6,6 +6,7 @@ import {
   DAY_VISION_RADIUS,
   EAT_COOLDOWN_SECONDS,
   HOME_SEEK_RADIUS,
+  HYPOTHERMIA_HP_THRESHOLD,
   INTERACT_RADIUS,
   ITEM_META,
   MAX_HP,
@@ -15,12 +16,19 @@ import {
   canAccessStructure,
   distance2D,
   getQualityMultiplier,
+  gridToWorld,
+  worldToGrid,
   type ItemId,
   type StructureEntity,
 } from '@world/shared';
 import { executeAttackAction } from './combat.js';
 import { autoEquipBestGear, countMatchingItems, takeMatchingItems } from './inventory.js';
-import { computeEffectiveAmbientTemp, setAgentMoveDestination } from './survival.js';
+import { buildAgentPassabilityGrid, findPathOnGrid } from './pathfinding.js';
+import {
+  computeEffectiveAmbientTemp,
+  setAgentMoveDestination,
+  shouldAutoReturnToSleep,
+} from './survival.js';
 import {
   type ServerAgentRecord,
   type WorldExtensionContext,
@@ -41,6 +49,19 @@ const FOOD_PRIORITY_NORMAL: readonly ItemId[] = [
   'berry',
   'raw_meat',
 ];
+
+const FLEE_ANGLE_OFFSETS: readonly number[] = [
+  0,
+  Math.PI / 4,
+  -Math.PI / 4,
+  Math.PI / 2,
+  -Math.PI / 2,
+  (3 * Math.PI) / 4,
+  -(3 * Math.PI) / 4,
+  Math.PI,
+];
+
+const WARMTH_REFUGE_BACKOFF_SEC = 5;
 
 export function consumeFoodFromInventory(
   state: WorldRuntimeState,
@@ -85,15 +106,17 @@ export function consumeFoodFromInventory(
   return { ok: true, hungerGain, hpDelta };
 }
 
-function findNearestWarmRefuge(
+function listCandidateWarmRefuges(
   state: WorldRuntimeState,
   agent: ServerAgentRecord,
-): { structure: StructureEntity; warmthRadius: number } | null {
-  let best: { structure: StructureEntity; warmthRadius: number } | null = null;
-  let bestDist = Infinity;
+): Array<{ structure: StructureEntity; warmthRadius: number; dist: number }> {
+  const candidates: Array<{ structure: StructureEntity; warmthRadius: number; dist: number }> = [];
 
   for (const structure of state.structures.values()) {
     if (structure.hp <= 0) continue;
+    const backoffUntil = agent.warmthRefugeBackoffUntilTick[structure.id] ?? 0;
+    if (state.tick < backoffUntil) continue;
+
     const dist = distance2D(agent.x, agent.z, structure.x, structure.z);
     if (dist > HOME_SEEK_RADIUS) continue;
 
@@ -101,19 +124,81 @@ function findNearestWarmRefuge(
       structure.blueprint === 'shelter' &&
       canAccessStructure(structure, agent.id, agent.tribeId)
     ) {
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = { structure, warmthRadius: SHELTER_WARMTH_RADIUS };
-      }
+      candidates.push({ structure, warmthRadius: SHELTER_WARMTH_RADIUS, dist });
     } else if (structure.blueprint === 'campfire' && structure.lit && structure.fuel > 0) {
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = { structure, warmthRadius: CAMPFIRE_WARMTH_RADIUS };
+      candidates.push({ structure, warmthRadius: CAMPFIRE_WARMTH_RADIUS, dist });
+    }
+  }
+
+  candidates.sort((a, b) => a.dist - b.dist);
+  return candidates;
+}
+
+/**
+ * Computes an escape path away from `(threatX, threatZ)`, overriding any conflicting path
+ * and testing 8 directional angles so overlapping tiles or map borders never trap the agent.
+ */
+function routeFleeFromThreat(
+  state: WorldRuntimeState,
+  agent: ServerAgentRecord,
+  threatX: number,
+  threatZ: number,
+  reasonLabel: string,
+): boolean {
+  const currentDist = distance2D(agent.x, agent.z, threatX, threatZ);
+  const targetDist = distance2D(agent.targetX, agent.targetZ, threatX, threatZ);
+
+  // Already actively fleeing cleanly away from the threat
+  if (agent.path.length > 0 && targetDist >= currentDist + 4.0) {
+    return true;
+  }
+
+  agent.activeTask = null;
+  const dx = agent.x - threatX;
+  const dz = agent.z - threatZ;
+  const baseAngle = Math.hypot(dx, dz) < 0.05 ? agent.facing : Math.atan2(dz, dx);
+
+  const passableGrid = buildAgentPassabilityGrid(
+    agent.id,
+    agent.tribeId,
+    state.terrain,
+    state.structures,
+  );
+  const start = worldToGrid(agent.x, agent.z);
+
+  for (const offset of FLEE_ANGLE_OFFSETS) {
+    const angle = baseAngle + offset;
+    const fleeX = Math.max(
+      -WORLD_HALF_EXTENT + 3,
+      Math.min(WORLD_HALF_EXTENT - 3, agent.x + Math.cos(angle) * 12),
+    );
+    const fleeZ = Math.max(
+      -WORLD_HALF_EXTENT + 3,
+      Math.min(WORLD_HALF_EXTENT - 3, agent.z + Math.sin(angle) * 12),
+    );
+    if (distance2D(agent.x, agent.z, fleeX, fleeZ) < 2.0) continue;
+
+    const goal = worldToGrid(fleeX, fleeZ);
+    const path = findPathOnGrid(start.gx, start.gz, goal.gx, goal.gz, passableGrid);
+    if (path && path.length > 0) {
+      const end = path[path.length - 1]!;
+      const endWorld = gridToWorld(end.gx, end.gz);
+      // Accept escape path that increases distance or moves meaningfully laterally when cornered
+      if (
+        distance2D(endWorld.x, endWorld.z, threatX, threatZ) > currentDist + 1.0 ||
+        offset !== 0
+      ) {
+        agent.path = path;
+        agent.targetX = endWorld.x;
+        agent.targetZ = endWorld.z;
+        agent.currentAction = reasonLabel;
+        state.dirty.markUpsert('agents', agent.id);
+        return true;
       }
     }
   }
 
-  return best;
+  return false;
 }
 
 /**
@@ -193,13 +278,17 @@ export function stepAgentReflex(ctx: WorldExtensionContext, agent: ServerAgentRe
     }
   }
 
-  // 4. Combat response reflex (`onAttacked`: 'flee' | 'fight_back' | 'hold')
+  // 4. Combat response reflex (`onAttacked`: 'flee' | 'fight_back' | 'hold') for BOTH agent & watchtower threats
   const recentAttackWindowTicks = Math.round(5 / state.dt);
-  const underRecentAttack =
+  const underAgentAttack =
     agent.lastAttackedById !== null &&
     state.tick - agent.lastAttackedTick <= recentAttackWindowTicks;
+  const underTowerAttack =
+    agent.lastThreatX !== null &&
+    agent.lastThreatZ !== null &&
+    state.tick - agent.lastThreatTick <= recentAttackWindowTicks;
 
-  if (underRecentAttack && agent.lastAttackedById !== null) {
+  if (underAgentAttack && agent.lastAttackedById !== null) {
     const attacker = state.agents.get(agent.lastAttackedById);
     if (
       attacker &&
@@ -211,22 +300,7 @@ export function stepAgentReflex(ctx: WorldExtensionContext, agent: ServerAgentRe
         (orders.onAttacked === 'fight_back' && agent.hp <= orders.fleeHpThreshold);
 
       if (shouldFlee) {
-        agent.activeTask = null;
-        if (agent.path.length === 0) {
-          const dx = agent.x - attacker.x;
-          const dz = agent.z - attacker.z;
-          const len = Math.hypot(dx, dz) || 1;
-          const fleeX = Math.max(
-            -WORLD_HALF_EXTENT + 4,
-            Math.min(WORLD_HALF_EXTENT - 4, agent.x + (dx / len) * 10),
-          );
-          const fleeZ = Math.max(
-            -WORLD_HALF_EXTENT + 4,
-            Math.min(WORLD_HALF_EXTENT - 4, agent.z + (dz / len) * 10),
-          );
-          setAgentMoveDestination(state, agent, fleeX, fleeZ);
-          agent.currentAction = `反射逃离 ${attacker.name}`;
-        }
+        routeFleeFromThreat(state, agent, attacker.x, attacker.z, `反射逃离 ${attacker.name}`);
         return;
       }
 
@@ -246,28 +320,84 @@ export function stepAgentReflex(ctx: WorldExtensionContext, agent: ServerAgentRe
         return;
       }
     }
+  } else if (underTowerAttack && agent.lastThreatX !== null && agent.lastThreatZ !== null) {
+    if (orders.onAttacked !== 'hold') {
+      routeFleeFromThreat(state, agent, agent.lastThreatX, agent.lastThreatZ, '反射逃离箭塔射程');
+      return;
+    }
   }
 
   // 5. Auto-seek warmth below temperature threshold when exposed to cold
+  // Suppress when returning to sleep (avoids fighting stepSleepReturn!)
+  if (shouldAutoReturnToSleep(state, agent)) {
+    return;
+  }
+
   if (
     agent.temperature < orders.autoSeekWarmthBelowTemp &&
     effectiveAmbient < COMFORT_TEMP_THRESHOLD &&
     !nearFire &&
     !inShelter
   ) {
-    const refuge = findNearestWarmRefuge(state, agent);
-    if (refuge) {
-      const dist = distance2D(agent.x, agent.z, refuge.structure.x, refuge.structure.z);
+    // Respect active manual move_to or channeling task while NOT yet hypothermic (GAME_DESIGN.md §7.1);
+    // never cancel building a campfire/shelter that solves the cold!
+    const buildingHeatSource =
+      agent.activeTask?.kind === 'build' &&
+      (agent.activeTask.blueprint === 'campfire' || agent.activeTask.blueprint === 'shelter');
+    if (buildingHeatSource) {
+      return;
+    }
+    const isEmergencyFrostbite = agent.temperature < HYPOTHERMIA_HP_THRESHOLD;
+    if (!isEmergencyFrostbite && (agent.activeTask !== null || agent.path.length > 0)) {
+      return;
+    }
+
+    const candidates = listCandidateWarmRefuges(state, agent);
+    if (candidates.length === 0) {
+      return;
+    }
+
+    // If already heading straight toward one of the warm refuges, keep walking without replanning
+    for (const c of candidates) {
       if (
-        dist > refuge.warmthRadius - 0.5 &&
-        (agent.path.length === 0 ||
-          distance2D(agent.targetX, agent.targetZ, refuge.structure.x, refuge.structure.z) > 2.5)
+        agent.path.length > 0 &&
+        distance2D(agent.targetX, agent.targetZ, c.structure.x, c.structure.z) <=
+          c.warmthRadius + 0.5
       ) {
-        if (setAgentMoveDestination(state, agent, refuge.structure.x, refuge.structure.z)) {
-          agent.activeTask = null;
-          agent.currentAction = '反射寻暖避寒';
-        }
+        return;
       }
+    }
+
+    // Build ONE flat passability grid for this agent and try refuges from nearest to farthest,
+    // backing off unreachable refuges for 5s so walled campfires never cause 10 Hz A* storms!
+    const passableGrid = buildAgentPassabilityGrid(
+      agent.id,
+      agent.tribeId,
+      state.terrain,
+      state.structures,
+    );
+    const start = worldToGrid(agent.x, agent.z);
+    const backoffTicks = Math.max(1, Math.round(WARMTH_REFUGE_BACKOFF_SEC / state.dt));
+
+    for (const c of candidates) {
+      if (c.dist <= c.warmthRadius - 0.5) {
+        return;
+      }
+      const goal = worldToGrid(c.structure.x, c.structure.z);
+      const path = findPathOnGrid(start.gx, start.gz, goal.gx, goal.gz, passableGrid);
+      if (path && path.length > 0) {
+        const end = path[path.length - 1]!;
+        const endPos = gridToWorld(end.gx, end.gz);
+        agent.path = path;
+        agent.targetX = endPos.x;
+        agent.targetZ = endPos.z;
+        agent.activeTask = null;
+        agent.currentAction = '反射寻暖避寒';
+        state.dirty.markUpsert('agents', agent.id);
+        return;
+      }
+      // Mark unreachable refuge with 5s backoff and try the next-nearest refuge
+      agent.warmthRefugeBackoffUntilTick[c.structure.id] = state.tick + backoffTicks;
     }
   }
 }

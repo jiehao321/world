@@ -66,6 +66,8 @@ interface PersistedAgentStateJson {
   moveSpeed: number;
   foodWarmthBonus: number;
   foodWarmthUntilTick: number;
+  blizzardArmorWearSec: number;
+  wasAfkSleeping: boolean;
   sleepStructureId: string | null;
   lastManualActionTick: number;
   offlineSinceTick: number | null;
@@ -75,6 +77,9 @@ interface PersistedAgentStateJson {
   lastTradeOfferTick: number;
   lastAttackedById: string | null;
   lastAttackedTick: number;
+  lastThreatX: number | null;
+  lastThreatZ: number | null;
+  lastThreatTick: number;
   wantedKillRewardDays: Record<string, number>;
   dailyTradeRepPairs: Record<string, number>;
   equippedWeaponSlotId: string | null;
@@ -305,7 +310,7 @@ export class SqliteWorldStorage implements WorldPersister {
           ON agent_whispers(continent_id, agent_id, created_at_tick);
 
         CREATE TABLE IF NOT EXISTS resources (
-          id TEXT PRIMARY KEY,
+          id TEXT NOT NULL,
           continent_id TEXT NOT NULL,
           kind TEXT NOT NULL,
           gx INTEGER NOT NULL,
@@ -315,7 +320,8 @@ export class SqliteWorldStorage implements WorldPersister {
           amount INTEGER NOT NULL,
           max_amount INTEGER NOT NULL,
           biome TEXT NOT NULL,
-          regen_sec REAL NOT NULL DEFAULT 0
+          regen_sec REAL NOT NULL DEFAULT 0,
+          PRIMARY KEY (continent_id, id)
         );
         CREATE INDEX IF NOT EXISTS idx_resources_continent ON resources(continent_id);
 
@@ -629,7 +635,7 @@ export class SqliteWorldStorage implements WorldPersister {
         INSERT INTO resources (
           id, continent_id, kind, gx, gz, x, z, amount, max_amount, biome, regen_sec
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
+        ON CONFLICT(continent_id, id) DO UPDATE SET
           amount = excluded.amount,
           max_amount = excluded.max_amount,
           regen_sec = excluded.regen_sec
@@ -809,6 +815,8 @@ export class SqliteWorldStorage implements WorldPersister {
       moveSpeed: agent.moveSpeed,
       foodWarmthBonus: agent.foodWarmthBonus,
       foodWarmthUntilTick: agent.foodWarmthUntilTick,
+      blizzardArmorWearSec: agent.blizzardArmorWearSec,
+      wasAfkSleeping: agent.wasAfkSleeping,
       sleepStructureId: agent.sleepStructureId,
       lastManualActionTick: agent.lastManualActionTick,
       offlineSinceTick: agent.offlineSinceTick,
@@ -818,6 +826,9 @@ export class SqliteWorldStorage implements WorldPersister {
       lastTradeOfferTick: agent.lastTradeOfferTick,
       lastAttackedById: agent.lastAttackedById,
       lastAttackedTick: agent.lastAttackedTick,
+      lastThreatX: agent.lastThreatX,
+      lastThreatZ: agent.lastThreatZ,
+      lastThreatTick: agent.lastThreatTick,
       wantedKillRewardDays: agent.wantedKillRewardDays,
       dailyTradeRepPairs: agent.dailyTradeRepPairs,
       equippedWeaponSlotId: agent.equippedWeaponSlotId,
@@ -930,6 +941,7 @@ export class SqliteWorldStorage implements WorldPersister {
   persistNewAgent(
     continentId: string,
     state: WorldRuntimeState,
+    dirty: DirtyTracker,
     agent: ServerAgentRecord,
     chronicle: ChronicleEntry | null,
   ): void {
@@ -939,6 +951,10 @@ export class SqliteWorldStorage implements WorldPersister {
 
     this.db.exec('BEGIN IMMEDIATE;');
     try {
+      // Flush all pending dirty entities atomically in the SAME transaction before writing world_meta!
+      if (dirty.hasChanges()) {
+        this.applyDirtyEntitiesInTx(continentId, state, dirty);
+      }
       this.bindWorldMeta(continentId, state);
       this.bindAgentRow(continentId, agent);
       if (agent.memories.length > 0) {
@@ -986,311 +1002,7 @@ export class SqliteWorldStorage implements WorldPersister {
       if (dirty.meta) {
         this.bindWorldMeta(continentId, state);
       }
-
-      // Agents
-      for (const id of dirty.buckets.agents.remove) {
-        this.stmts.deleteAgent.run(continentId, id);
-      }
-      for (const id of dirty.buckets.agents.upsert) {
-        const agent = state.agents.get(id);
-        if (agent) {
-          this.bindAgentRow(continentId, agent);
-        }
-      }
-
-      // Normalized agent sub-tables (only touched for specifically dirtied agent IDs)
-      for (const agentId of dirty.buckets.agentMemories.remove) {
-        this.stmts.deleteAgentMemoriesByAgent.run(continentId, agentId);
-      }
-      for (const agentId of dirty.buckets.agentMemories.upsert) {
-        const agent = state.agents.get(agentId);
-        if (agent) this.syncSingleAgentMemories(continentId, agent);
-      }
-
-      for (const agentId of dirty.buckets.agentRelationships.remove) {
-        this.stmts.deleteAgentRelationshipsByAgent.run(continentId, agentId);
-      }
-      for (const agentId of dirty.buckets.agentRelationships.upsert) {
-        const agent = state.agents.get(agentId);
-        if (agent) this.syncSingleAgentRelationships(continentId, agent);
-      }
-
-      for (const agentId of dirty.buckets.agentWhispers.remove) {
-        this.stmts.deleteAgentWhispersByAgent.run(continentId, agentId);
-      }
-      for (const agentId of dirty.buckets.agentWhispers.upsert) {
-        const agent = state.agents.get(agentId);
-        if (agent) this.syncSingleAgentWhispers(continentId, agent);
-      }
-
-      // Resources
-      for (const id of dirty.buckets.resources.remove) {
-        this.stmts.deleteResource.run(continentId, id);
-      }
-      for (const id of dirty.buckets.resources.upsert) {
-        const node = state.resources.get(id);
-        if (node) {
-          this.stmts.upsertResource.run(
-            node.id,
-            continentId,
-            node.kind,
-            node.gx,
-            node.gz,
-            node.x,
-            node.z,
-            node.amount,
-            node.maxAmount,
-            node.biome,
-            node.regenSec,
-          );
-        }
-      }
-
-      // Structures
-      for (const id of dirty.buckets.structures.remove) {
-        this.stmts.deleteStructure.run(continentId, id);
-      }
-      for (const id of dirty.buckets.structures.upsert) {
-        const s = state.structures.get(id);
-        if (s) {
-          const extra = state.structureExtra.get(id) ?? {
-            campfireBurnSec: 0,
-            farmGrowSec: 0,
-            lastTowerFireTick: -1000,
-          };
-          this.stmts.upsertStructure.run(
-            s.id,
-            continentId,
-            s.blueprint,
-            s.gx,
-            s.gz,
-            s.x,
-            s.z,
-            s.hp,
-            s.maxHp,
-            s.ownerId,
-            s.ownerName,
-            s.tribeId,
-            s.locked ? 1 : 0,
-            s.gateOpen ? 1 : 0,
-            s.lit ? 1 : 0,
-            s.fuel,
-            JSON.stringify(s.inventory),
-            s.shopListings ? JSON.stringify(s.shopListings) : null,
-            s.bankState ? JSON.stringify(s.bankState) : null,
-            s.linkedMarketId ?? null,
-            s.lienContractId,
-            s.lawId,
-            s.createdDay,
-            s.lastDecayDay,
-            JSON.stringify(extra),
-          );
-        }
-      }
-
-      // Loot bags
-      for (const id of dirty.buckets.lootBags.remove) {
-        this.stmts.deleteLootBag.run(continentId, id);
-      }
-      for (const id of dirty.buckets.lootBags.upsert) {
-        const bag = state.lootBags.get(id);
-        if (bag) {
-          this.stmts.upsertLootBag.run(
-            bag.id,
-            continentId,
-            bag.x,
-            bag.z,
-            bag.ownerName,
-            JSON.stringify(bag.items),
-            bag.expiresAtTick,
-          );
-        }
-      }
-
-      // Trades
-      for (const id of dirty.buckets.trades.remove) {
-        this.stmts.deleteTrade.run(continentId, id);
-      }
-      for (const id of dirty.buckets.trades.upsert) {
-        const trade = state.trades.get(id);
-        if (trade) {
-          this.stmts.upsertTrade.run(
-            trade.id,
-            continentId,
-            trade.fromAgentId,
-            trade.fromAgentName,
-            trade.toAgentId,
-            JSON.stringify(trade.give),
-            JSON.stringify(trade.want),
-            trade.createdTick,
-            trade.expiresAtTick,
-          );
-        }
-      }
-
-      // Tribes
-      for (const id of dirty.buckets.tribes.remove) {
-        this.stmts.deleteTribe.run(continentId, id);
-      }
-      for (const id of dirty.buckets.tribes.upsert) {
-        const tribe = state.tribes.get(id);
-        if (tribe) {
-          this.stmts.upsertTribe.run(
-            tribe.id,
-            continentId,
-            tribe.name,
-            tribe.motto,
-            tribe.color,
-            tribe.leaderId,
-            JSON.stringify(tribe.members),
-            tribe.tradeTaxBps,
-            tribe.buildTaxSilver,
-            tribe.createdDay,
-          );
-        }
-      }
-
-      // Tribe invites
-      for (const id of dirty.buckets.tribeInvites.remove) {
-        this.stmts.deleteTribeInvite.run(continentId, id);
-      }
-      for (const id of dirty.buckets.tribeInvites.upsert) {
-        const inv = state.tribeInvites.get(id);
-        if (inv) {
-          this.stmts.upsertTribeInvite.run(
-            inv.id,
-            continentId,
-            inv.tribeId,
-            inv.tribeName,
-            inv.inviterId,
-            inv.inviterName,
-            inv.inviteeId,
-            inv.createdTick,
-            inv.expiresAtTick,
-          );
-        }
-      }
-
-      // Laws
-      for (const id of dirty.buckets.laws.remove) {
-        this.stmts.deleteLaw.run(continentId, id);
-      }
-      for (const id of dirty.buckets.laws.upsert) {
-        const law = state.laws.get(id);
-        if (law) {
-          this.stmts.upsertLaw.run(
-            law.id,
-            continentId,
-            law.structureId,
-            law.tribeId,
-            law.authorId,
-            law.authorName,
-            law.title,
-            law.text,
-            law.gx,
-            law.gz,
-            law.createdDay,
-            law.updatedDay,
-          );
-        }
-      }
-
-      // Crimes
-      for (const id of dirty.buckets.crimes.remove) {
-        this.stmts.deleteCrime.run(continentId, id);
-      }
-      for (const id of dirty.buckets.crimes.upsert) {
-        const crime = state.crimes.get(id);
-        if (crime) {
-          this.stmts.upsertCrime.run(
-            crime.id,
-            continentId,
-            crime.kind,
-            crime.perpetratorId,
-            crime.perpetratorName,
-            crime.victimId,
-            crime.victimName,
-            crime.structureId,
-            JSON.stringify(crime.witnessIds),
-            JSON.stringify(crime.reportedByIds),
-            crime.resolved ? 1 : 0,
-            crime.x,
-            crime.z,
-            crime.tick,
-            crime.day,
-            crime.expiresAtDay,
-          );
-        }
-      }
-
-      // Append-only chronicles (NEVER truncated!)
-      for (const entry of dirty.newChronicles) {
-        this.stmts.insertChronicle.run(
-          entry.id,
-          continentId,
-          entry.tick,
-          entry.day,
-          entry.category,
-          entry.title,
-          entry.detail,
-          JSON.stringify(entry.actorIds),
-          entry.x ?? null,
-          entry.z ?? null,
-        );
-      }
-
-      // Extension tables (3b/3c)
-      for (const id of dirty.buckets.caravans.remove) {
-        this.stmts.deleteCaravan.run(continentId, id);
-      }
-      for (const id of dirty.buckets.caravans.upsert) {
-        const caravan = state.caravans.get(id);
-        if (caravan) {
-          this.stmts.upsertCaravan.run(caravan.id, continentId, JSON.stringify(caravan));
-        }
-      }
-
-      for (const id of dirty.buckets.marketOrders.remove) {
-        this.stmts.deleteMarketOrder.run(continentId, id);
-      }
-      for (const id of dirty.buckets.marketOrders.upsert) {
-        const order = state.marketOrders.get(id);
-        if (order) {
-          this.stmts.upsertMarketOrder.run(
-            order.id,
-            continentId,
-            order.marketStructureId,
-            order.status,
-            JSON.stringify(order),
-          );
-        }
-      }
-
-      for (const trade of dirty.newMarketTrades) {
-        this.stmts.insertMarketTrade.run(
-          trade.id,
-          continentId,
-          trade.marketStructureId,
-          trade.tick,
-          JSON.stringify(trade),
-        );
-      }
-
-      for (const id of dirty.buckets.contracts.remove) {
-        this.stmts.deleteContract.run(continentId, id);
-      }
-      for (const id of dirty.buckets.contracts.upsert) {
-        const contract = state.contracts.get(id);
-        if (contract) {
-          this.stmts.upsertContract.run(
-            contract.id,
-            continentId,
-            contract.status,
-            JSON.stringify(contract),
-          );
-        }
-      }
-
+      this.applyDirtyEntitiesInTx(continentId, state, dirty);
       this.db.exec('COMMIT;');
     } catch (err: unknown) {
       if (this.db.isTransaction) {
@@ -1300,7 +1012,320 @@ export class SqliteWorldStorage implements WorldPersister {
     }
   }
 
+  private applyDirtyEntitiesInTx(
+    continentId: string,
+    state: WorldRuntimeState,
+    dirty: DirtyTracker,
+  ): void {
+    // Agents
+    for (const id of dirty.buckets.agents.remove) {
+      this.stmts.deleteAgent.run(continentId, id);
+    }
+    for (const id of dirty.buckets.agents.upsert) {
+      const agent = state.agents.get(id);
+      if (agent) {
+        this.bindAgentRow(continentId, agent);
+      }
+    }
+
+    // Normalized agent sub-tables (only touched for specifically dirtied agent IDs)
+    for (const agentId of dirty.buckets.agentMemories.remove) {
+      this.stmts.deleteAgentMemoriesByAgent.run(continentId, agentId);
+    }
+    for (const agentId of dirty.buckets.agentMemories.upsert) {
+      const agent = state.agents.get(agentId);
+      if (agent) this.syncSingleAgentMemories(continentId, agent);
+    }
+
+    for (const agentId of dirty.buckets.agentRelationships.remove) {
+      this.stmts.deleteAgentRelationshipsByAgent.run(continentId, agentId);
+    }
+    for (const agentId of dirty.buckets.agentRelationships.upsert) {
+      const agent = state.agents.get(agentId);
+      if (agent) this.syncSingleAgentRelationships(continentId, agent);
+    }
+
+    for (const agentId of dirty.buckets.agentWhispers.remove) {
+      this.stmts.deleteAgentWhispersByAgent.run(continentId, agentId);
+    }
+    for (const agentId of dirty.buckets.agentWhispers.upsert) {
+      const agent = state.agents.get(agentId);
+      if (agent) this.syncSingleAgentWhispers(continentId, agent);
+    }
+
+    // Resources
+    for (const id of dirty.buckets.resources.remove) {
+      this.stmts.deleteResource.run(continentId, id);
+    }
+    for (const id of dirty.buckets.resources.upsert) {
+      const node = state.resources.get(id);
+      if (node) {
+        this.stmts.upsertResource.run(
+          node.id,
+          continentId,
+          node.kind,
+          node.gx,
+          node.gz,
+          node.x,
+          node.z,
+          node.amount,
+          node.maxAmount,
+          node.biome,
+          node.regenSec,
+        );
+      }
+    }
+
+    // Structures
+    for (const id of dirty.buckets.structures.remove) {
+      this.stmts.deleteStructure.run(continentId, id);
+    }
+    for (const id of dirty.buckets.structures.upsert) {
+      const s = state.structures.get(id);
+      if (s) {
+        const extra = state.structureExtra.get(id) ?? {
+          campfireBurnSec: 0,
+          farmGrowSec: 0,
+          lastTowerFireTick: -1000,
+        };
+        this.stmts.upsertStructure.run(
+          s.id,
+          continentId,
+          s.blueprint,
+          s.gx,
+          s.gz,
+          s.x,
+          s.z,
+          s.hp,
+          s.maxHp,
+          s.ownerId,
+          s.ownerName,
+          s.tribeId,
+          s.locked ? 1 : 0,
+          s.gateOpen ? 1 : 0,
+          s.lit ? 1 : 0,
+          s.fuel,
+          JSON.stringify(s.inventory),
+          s.shopListings ? JSON.stringify(s.shopListings) : null,
+          s.bankState ? JSON.stringify(s.bankState) : null,
+          s.linkedMarketId ?? null,
+          s.lienContractId,
+          s.lawId,
+          s.createdDay,
+          s.lastDecayDay,
+          JSON.stringify(extra),
+        );
+      }
+    }
+
+    // Loot bags
+    for (const id of dirty.buckets.lootBags.remove) {
+      this.stmts.deleteLootBag.run(continentId, id);
+    }
+    for (const id of dirty.buckets.lootBags.upsert) {
+      const bag = state.lootBags.get(id);
+      if (bag) {
+        this.stmts.upsertLootBag.run(
+          bag.id,
+          continentId,
+          bag.x,
+          bag.z,
+          bag.ownerName,
+          JSON.stringify(bag.items),
+          bag.expiresAtTick,
+        );
+      }
+    }
+
+    // Trades
+    for (const id of dirty.buckets.trades.remove) {
+      this.stmts.deleteTrade.run(continentId, id);
+    }
+    for (const id of dirty.buckets.trades.upsert) {
+      const trade = state.trades.get(id);
+      if (trade) {
+        this.stmts.upsertTrade.run(
+          trade.id,
+          continentId,
+          trade.fromAgentId,
+          trade.fromAgentName,
+          trade.toAgentId,
+          JSON.stringify(trade.give),
+          JSON.stringify(trade.want),
+          trade.createdTick,
+          trade.expiresAtTick,
+        );
+      }
+    }
+
+    // Tribes
+    for (const id of dirty.buckets.tribes.remove) {
+      this.stmts.deleteTribe.run(continentId, id);
+    }
+    for (const id of dirty.buckets.tribes.upsert) {
+      const tribe = state.tribes.get(id);
+      if (tribe) {
+        this.stmts.upsertTribe.run(
+          tribe.id,
+          continentId,
+          tribe.name,
+          tribe.motto,
+          tribe.color,
+          tribe.leaderId,
+          JSON.stringify(tribe.members),
+          tribe.tradeTaxBps,
+          tribe.buildTaxSilver,
+          tribe.createdDay,
+        );
+      }
+    }
+
+    // Tribe invites
+    for (const id of dirty.buckets.tribeInvites.remove) {
+      this.stmts.deleteTribeInvite.run(continentId, id);
+    }
+    for (const id of dirty.buckets.tribeInvites.upsert) {
+      const inv = state.tribeInvites.get(id);
+      if (inv) {
+        this.stmts.upsertTribeInvite.run(
+          inv.id,
+          continentId,
+          inv.tribeId,
+          inv.tribeName,
+          inv.inviterId,
+          inv.inviterName,
+          inv.inviteeId,
+          inv.createdTick,
+          inv.expiresAtTick,
+        );
+      }
+    }
+
+    // Laws
+    for (const id of dirty.buckets.laws.remove) {
+      this.stmts.deleteLaw.run(continentId, id);
+    }
+    for (const id of dirty.buckets.laws.upsert) {
+      const law = state.laws.get(id);
+      if (law) {
+        this.stmts.upsertLaw.run(
+          law.id,
+          continentId,
+          law.structureId,
+          law.tribeId,
+          law.authorId,
+          law.authorName,
+          law.title,
+          law.text,
+          law.gx,
+          law.gz,
+          law.createdDay,
+          law.updatedDay,
+        );
+      }
+    }
+
+    // Crimes
+    for (const id of dirty.buckets.crimes.remove) {
+      this.stmts.deleteCrime.run(continentId, id);
+    }
+    for (const id of dirty.buckets.crimes.upsert) {
+      const crime = state.crimes.get(id);
+      if (crime) {
+        this.stmts.upsertCrime.run(
+          crime.id,
+          continentId,
+          crime.kind,
+          crime.perpetratorId,
+          crime.perpetratorName,
+          crime.victimId,
+          crime.victimName,
+          crime.structureId,
+          JSON.stringify(crime.witnessIds),
+          JSON.stringify(crime.reportedByIds),
+          crime.resolved ? 1 : 0,
+          crime.x,
+          crime.z,
+          crime.tick,
+          crime.day,
+          crime.expiresAtDay,
+        );
+      }
+    }
+
+    // Append-only chronicles (NEVER truncated!)
+    for (const entry of dirty.newChronicles) {
+      this.stmts.insertChronicle.run(
+        entry.id,
+        continentId,
+        entry.tick,
+        entry.day,
+        entry.category,
+        entry.title,
+        entry.detail,
+        JSON.stringify(entry.actorIds),
+        entry.x ?? null,
+        entry.z ?? null,
+      );
+    }
+
+    // Extension tables (3b/3c)
+    for (const id of dirty.buckets.caravans.remove) {
+      this.stmts.deleteCaravan.run(continentId, id);
+    }
+    for (const id of dirty.buckets.caravans.upsert) {
+      const caravan = state.caravans.get(id);
+      if (caravan) {
+        this.stmts.upsertCaravan.run(caravan.id, continentId, JSON.stringify(caravan));
+      }
+    }
+
+    for (const id of dirty.buckets.marketOrders.remove) {
+      this.stmts.deleteMarketOrder.run(continentId, id);
+    }
+    for (const id of dirty.buckets.marketOrders.upsert) {
+      const order = state.marketOrders.get(id);
+      if (order) {
+        this.stmts.upsertMarketOrder.run(
+          order.id,
+          continentId,
+          order.marketStructureId,
+          order.status,
+          JSON.stringify(order),
+        );
+      }
+    }
+
+    for (const trade of dirty.newMarketTrades) {
+      this.stmts.insertMarketTrade.run(
+        trade.id,
+        continentId,
+        trade.marketStructureId,
+        trade.tick,
+        JSON.stringify(trade),
+      );
+    }
+
+    for (const id of dirty.buckets.contracts.remove) {
+      this.stmts.deleteContract.run(continentId, id);
+    }
+    for (const id of dirty.buckets.contracts.upsert) {
+      const contract = state.contracts.get(id);
+      if (contract) {
+        this.stmts.upsertContract.run(
+          contract.id,
+          continentId,
+          contract.status,
+          JSON.stringify(contract),
+        );
+      }
+    }
+  }
+
   loadWorld(continentId: string): LoadedWorldSnapshot | null {
+    if (this.closed) {
+      throw new Error('SqliteWorldStorage is closed.');
+    }
     const metaRow = this.db
       .prepare('SELECT * FROM world_meta WHERE continent_id = ?')
       .get(continentId) as SqlRow | undefined;
@@ -1417,10 +1442,12 @@ export class SqliteWorldStorage implements WorldPersister {
         stamina: asNumber(row.stamina, 100),
         foodWarmthBonus: st.foodWarmthBonus ?? 0,
         foodWarmthUntilTick: st.foodWarmthUntilTick ?? 0,
+        blizzardArmorWearSec: st.blizzardArmorWearSec ?? 0,
         activeSurvivalSec: asNumber(row.active_survival_sec, 0),
         respawnAtTick: asNumber(row.respawn_at_tick, 0),
         respawnGraceUntilTick: asNumber(row.respawn_grace_until_tick, 0),
         manualSleepRequested: asNumber(row.manual_sleep_requested) === 1,
+        wasAfkSleeping: st.wasAfkSleeping ?? false,
         sleepStructureId: st.sleepStructureId ?? null,
         lastManualActionTick: st.lastManualActionTick ?? 0,
         offlineSinceTick: st.offlineSinceTick ?? null,
@@ -1433,6 +1460,10 @@ export class SqliteWorldStorage implements WorldPersister {
         lastTradeOfferTick: st.lastTradeOfferTick ?? -1000,
         lastAttackedById: st.lastAttackedById ?? null,
         lastAttackedTick: st.lastAttackedTick ?? -1000,
+        lastThreatX: st.lastThreatX ?? null,
+        lastThreatZ: st.lastThreatZ ?? null,
+        lastThreatTick: st.lastThreatTick ?? -1000,
+        warmthRefugeBackoffUntilTick: {},
         deaths: asNumber(row.deaths, 0),
         kills: asNumber(row.kills, 0),
         reputation: asNumber(row.reputation, 0),
@@ -1700,6 +1731,9 @@ export class SqliteWorldStorage implements WorldPersister {
     continentId: string,
     options: { cursor?: string; limit?: number } = {},
   ): ChronicleEntry[] {
+    if (this.closed) {
+      throw new Error('SqliteWorldStorage is closed.');
+    }
     const limit = Math.min(100, Math.max(1, Math.floor(options.limit ?? 50)));
     const rows = options.cursor
       ? (this.db
@@ -1737,6 +1771,9 @@ export class SqliteWorldStorage implements WorldPersister {
   }
 
   countTotalChronicles(continentId: string): number {
+    if (this.closed) {
+      throw new Error('SqliteWorldStorage is closed.');
+    }
     const row = this.db
       .prepare('SELECT COUNT(*) as cnt FROM chronicles WHERE continent_id = ?')
       .get(continentId) as SqlRow | undefined;

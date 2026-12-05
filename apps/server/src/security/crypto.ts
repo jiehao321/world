@@ -71,7 +71,7 @@ export class SecretCipher {
   private readonly key: Buffer;
 
   constructor(options: SecretCipherOptions = {}) {
-    if (options.keyHex !== undefined && options.keyHex.trim().length > 0) {
+    if (options.keyHex !== undefined) {
       this.key = parseValidatedKeyHex(options.keyHex, 'keyHex option');
       return;
     }
@@ -92,14 +92,13 @@ export class SecretCipher {
   }
 
   encrypt(plaintext: string, aad: string): string {
-    const cleanAad = aad.trim();
-    if (cleanAad.length === 0) {
+    if (aad.trim().length === 0) {
       throw new Error('SecretCipher.encrypt requires a non-empty AAD (e.g. agentId).');
     }
 
     const iv = randomBytes(GCM_IV_BYTES);
     const cipher = createCipheriv('aes-256-gcm', this.key, iv);
-    cipher.setAAD(Buffer.from(cleanAad, 'utf8'));
+    cipher.setAAD(Buffer.from(aad, 'utf8'));
     const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
     const tag = cipher.getAuthTag();
 
@@ -107,8 +106,7 @@ export class SecretCipher {
   }
 
   decrypt(payload: string, aad: string): string {
-    const cleanAad = aad.trim();
-    if (cleanAad.length === 0) {
+    if (aad.trim().length === 0) {
       throw new Error('SecretCipher.decrypt requires a non-empty AAD (e.g. agentId).');
     }
 
@@ -134,7 +132,7 @@ export class SecretCipher {
     }
 
     const decipher = createDecipheriv('aes-256-gcm', this.key, iv);
-    decipher.setAAD(Buffer.from(cleanAad, 'utf8'));
+    decipher.setAAD(Buffer.from(aad, 'utf8'));
     decipher.setAuthTag(tag);
 
     const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);

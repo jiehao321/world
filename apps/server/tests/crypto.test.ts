@@ -28,14 +28,23 @@ describe('SecretCipher & security helpers', () => {
 
   it('fails fast when neither keyHex, fallbackKeyPath, nor allowEphemeral is supplied', () => {
     expect(() => new SecretCipher()).toThrow(/SecretCipher initialization failed/);
-    expect(() => new SecretCipher({ keyHex: '   ' })).toThrow(/SecretCipher initialization failed/);
     expect(() => new SecretCipher({ allowEphemeral: false })).toThrow(
       /SecretCipher initialization failed/,
     );
   });
 
-  it('fails fast on malformed keyHex instead of silently falling back', () => {
+  it('fails fast on malformed or whitespace keyHex instead of silently falling back', () => {
+    const dir = makeTempDir();
+    const keyPath = join(dir, 'unused-fallback');
+
     expect(() => new SecretCipher({ keyHex: 'not-a-hex-key' })).toThrow(/Invalid SecretCipher/);
+    expect(() => new SecretCipher({ keyHex: '   ' })).toThrow(/Invalid SecretCipher/);
+    expect(() => new SecretCipher({ keyHex: '   ', fallbackKeyPath: keyPath })).toThrow(
+      /Invalid SecretCipher/,
+    );
+    expect(() => new SecretCipher({ keyHex: '', allowEphemeral: true })).toThrow(
+      /Invalid SecretCipher/,
+    );
     expect(() => new SecretCipher({ keyHex: 'ab'.repeat(31) })).toThrow(/Invalid SecretCipher/);
     expect(() => new SecretCipher({ keyHex: 'ab'.repeat(33) })).toThrow(/Invalid SecretCipher/);
     expect(() => new SecretCipher({ keyHex: 'zz'.repeat(32) })).toThrow(/Invalid SecretCipher/);
@@ -76,10 +85,13 @@ describe('SecretCipher & security helpers', () => {
   it('enforces AES-256-GCM AAD binding and rejects cross-agent ciphertext substitution', () => {
     const cipher = new SecretCipher({ allowEphemeral: true });
     const ct = cipher.encrypt('sk-super-secret', 'agt_alpha');
+    const emptyCt = cipher.encrypt('', 'agt_alpha');
 
     expect(ct.startsWith('enc:v2:')).toBe(true);
     expect(cipher.decrypt(ct, 'agt_alpha')).toBe('sk-super-secret');
+    expect(cipher.decrypt(emptyCt, 'agt_alpha')).toBe('');
     expect(() => cipher.decrypt(ct, 'agt_beta')).toThrow();
+    expect(() => cipher.decrypt(ct, ' agt_alpha ')).toThrow();
     expect(() => cipher.encrypt('hello', '')).toThrow(/non-empty AAD/);
     expect(() => cipher.decrypt(ct, '   ')).toThrow(/non-empty AAD/);
   });
@@ -90,6 +102,18 @@ describe('SecretCipher & security helpers', () => {
     expect(() => cipher.decrypt('sk-raw-plaintext-key', 'agt_alpha')).toThrow(/enc:v2:/);
     expect(() => cipher.decrypt('enc:v1:abc:def:ghi', 'agt_alpha')).toThrow(/enc:v2:/);
     expect(() => cipher.decrypt('enc:v2:only-two-parts:abc', 'agt_alpha')).toThrow(/malformed/);
+    expect(() =>
+      cipher.decrypt(
+        `enc:v2:${Buffer.alloc(4).toString('base64')}:${Buffer.alloc(16).toString('base64')}:AA==`,
+        'agt_alpha',
+      ),
+    ).toThrow(/invalid IV or auth tag/);
+    expect(() =>
+      cipher.decrypt(
+        `enc:v2:${Buffer.alloc(12).toString('base64')}:${Buffer.alloc(8).toString('base64')}:AA==`,
+        'agt_alpha',
+      ),
+    ).toThrow(/invalid IV or auth tag/);
 
     const valid = cipher.encrypt('secret-payload', 'agt_alpha');
     const parts = valid.split(':');

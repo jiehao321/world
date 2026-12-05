@@ -152,26 +152,44 @@ export function generateTerrain(seed: number, continentId: string): TerrainMap {
   };
 
   const getBiome = (gx: number, gz: number): BiomeType => {
-    if (gx < 0 || gx >= GRID_SIZE || gz < 0 || gz >= GRID_SIZE) {
+    if (!Number.isFinite(gx) || !Number.isFinite(gz)) {
       return 'river';
     }
-    return biomes[gz * GRID_SIZE + gx] ?? 'meadow';
+    const ix = Math.floor(gx);
+    const iz = Math.floor(gz);
+    if (ix < 0 || ix >= GRID_SIZE || iz < 0 || iz >= GRID_SIZE) {
+      return 'river';
+    }
+    return biomes[iz * GRID_SIZE + ix] ?? 'river';
   };
 
   const getHeight = (gx: number, gz: number): number => {
-    if (gx < 0 || gx >= GRID_SIZE || gz < 0 || gz >= GRID_SIZE) {
+    if (!Number.isFinite(gx) || !Number.isFinite(gz)) {
       return 0;
     }
-    return heights[gz * GRID_SIZE + gx] ?? 0;
+    const ix = Math.floor(gx);
+    const iz = Math.floor(gz);
+    if (ix < 0 || ix >= GRID_SIZE || iz < 0 || iz >= GRID_SIZE) {
+      return 0;
+    }
+    return heights[iz * GRID_SIZE + ix] ?? 0;
   };
 
-  const isFord = (gx: number, gz: number): boolean => fordKeys.has(tileKey(gx, gz));
+  const isFord = (gx: number, gz: number): boolean => {
+    if (!Number.isFinite(gx) || !Number.isFinite(gz)) return false;
+    return fordKeys.has(tileKey(Math.floor(gx), Math.floor(gz)));
+  };
 
   const isWalkableTerrain = (gx: number, gz: number): boolean => {
-    if (gx < 0 || gx >= GRID_SIZE || gz < 0 || gz >= GRID_SIZE) {
+    if (!Number.isFinite(gx) || !Number.isFinite(gz)) {
       return false;
     }
-    return getBiome(gx, gz) !== 'river';
+    const ix = Math.floor(gx);
+    const iz = Math.floor(gz);
+    if (ix < 0 || ix >= GRID_SIZE || iz < 0 || iz >= GRID_SIZE) {
+      return false;
+    }
+    return getBiome(ix, iz) !== 'river';
   };
 
   return {
@@ -360,9 +378,83 @@ function isTileBlockedForSpawn(
   return false;
 }
 
+function computeReachableFromAnchor(
+  terrain: TerrainMap,
+  structures: ReadonlyMap<string, StructureEntity>,
+): Uint8Array {
+  const total = GRID_SIZE * GRID_SIZE;
+  const passable = new Uint8Array(total);
+  const biomes = terrain.summary.biomes;
+  for (let i = 0; i < total; i += 1) {
+    passable[i] = biomes[i] !== 'river' ? 1 : 0;
+  }
+  for (const s of structures.values()) {
+    if (s.hp <= 0) continue;
+    const bp = getBlueprint(s.blueprint);
+    if (
+      bp.blocksMovement ||
+      (bp.blocksWhenLocked && s.locked) ||
+      (bp.blocksWhenClosed && !s.gateOpen)
+    ) {
+      if (s.gx >= 0 && s.gx < GRID_SIZE && s.gz >= 0 && s.gz < GRID_SIZE) {
+        passable[s.gz * GRID_SIZE + s.gx] = 0;
+      }
+    }
+  }
+
+  const reachable = new Uint8Array(total);
+  const startIdx = terrain.spawnAnchor.gz * GRID_SIZE + terrain.spawnAnchor.gx;
+  if (passable[startIdx] !== 1) {
+    return reachable;
+  }
+
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+  reachable[startIdx] = 1;
+  queue[tail++] = startIdx;
+
+  while (head < tail) {
+    const cur = queue[head++]!;
+    const cx = cur % GRID_SIZE;
+    const cz = Math.floor(cur / GRID_SIZE);
+
+    if (cx + 1 < GRID_SIZE) {
+      const n = cur + 1;
+      if (reachable[n] === 0 && passable[n] === 1) {
+        reachable[n] = 1;
+        queue[tail++] = n;
+      }
+    }
+    if (cx - 1 >= 0) {
+      const n = cur - 1;
+      if (reachable[n] === 0 && passable[n] === 1) {
+        reachable[n] = 1;
+        queue[tail++] = n;
+      }
+    }
+    if (cz + 1 < GRID_SIZE) {
+      const n = cur + GRID_SIZE;
+      if (reachable[n] === 0 && passable[n] === 1) {
+        reachable[n] = 1;
+        queue[tail++] = n;
+      }
+    }
+    if (cz - 1 >= 0) {
+      const n = cur - GRID_SIZE;
+      if (reachable[n] === 0 && passable[n] === 1) {
+        reachable[n] = 1;
+        queue[tail++] = n;
+      }
+    }
+  }
+
+  return reachable;
+}
+
 /**
- * Finds a guaranteed walkable spawn tile avoiding rivers, fords, resource nodes,
- * and blocking structures. Never falls back blindly to an unvalidated coordinate.
+ * Finds a guaranteed walkable spawn tile reachable from `spawnAnchor`, avoiding rivers,
+ * fords, resource nodes, blocking structures, enclosed wall traps, and freezing highland on respawn.
  */
 export function findSafeSpawn(
   terrain: TerrainMap,
@@ -375,9 +467,24 @@ export function findSafeSpawn(
 ): { gx: number; gz: number; x: number; z: number } {
   const anchor = terrain.spawnAnchor;
   const minDistFromOthers = 3.0;
+  const reachable = computeReachableFromAnchor(terrain, structures);
+  const anchorReachable = reachable[anchor.gz * GRID_SIZE + anchor.gx] === 1;
 
-  // 1. Randomized candidate sampling near spawn or outer ring
-  const attempts = 80;
+  const isEligible = (gx: number, gz: number, avoidHighland: boolean): boolean => {
+    if (isTileBlockedForSpawn(gx, gz, terrain, structureByTile, structures, resourceByTile)) {
+      return false;
+    }
+    if (anchorReachable && reachable[gz * GRID_SIZE + gx] !== 1) {
+      return false;
+    }
+    if (avoidHighland && terrain.getBiome(gx, gz) === 'highland') {
+      return false;
+    }
+    return true;
+  };
+
+  // 1. Randomized candidate sampling near spawn or outer ring (avoiding highland & sealed enclosures)
+  const attempts = 96;
   for (let i = 0; i < attempts; i += 1) {
     let gx: number;
     let gz: number;
@@ -393,7 +500,7 @@ export function findSafeSpawn(
       gz = Math.round(anchor.gz + Math.sin(angle) * rad);
     }
 
-    if (isTileBlockedForSpawn(gx, gz, terrain, structureByTile, structures, resourceByTile)) {
+    if (!isEligible(gx, gz, true)) {
       continue;
     }
 
@@ -410,16 +517,18 @@ export function findSafeSpawn(
     }
   }
 
-  // 2. Deterministic spiral scan around spawn anchor ignoring crowd check
-  for (let radius = 0; radius < GRID_SIZE; radius += 1) {
-    for (let dz = -radius; dz <= radius; dz += 1) {
-      for (let dx = -radius; dx <= radius; dx += 1) {
-        if (Math.abs(dx) !== radius && Math.abs(dz) !== radius) continue;
-        const gx = anchor.gx + dx;
-        const gz = anchor.gz + dz;
-        if (!isTileBlockedForSpawn(gx, gz, terrain, structureByTile, structures, resourceByTile)) {
-          const pos = gridToWorld(gx, gz);
-          return { gx, gz, x: pos.x, z: pos.z };
+  // 2. Deterministic spiral scan around spawn anchor (reachable & non-highland first)
+  for (const avoidHighland of [true, false]) {
+    for (let radius = 0; radius < GRID_SIZE; radius += 1) {
+      for (let dz = -radius; dz <= radius; dz += 1) {
+        for (let dx = -radius; dx <= radius; dx += 1) {
+          if (Math.abs(dx) !== radius && Math.abs(dz) !== radius) continue;
+          const gx = anchor.gx + dx;
+          const gz = anchor.gz + dz;
+          if (isEligible(gx, gz, avoidHighland)) {
+            const pos = gridToWorld(gx, gz);
+            return { gx, gz, x: pos.x, z: pos.z };
+          }
         }
       }
     }
