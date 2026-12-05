@@ -160,6 +160,8 @@ export interface McpBridgeServerOptions {
   client: WorldAgentClient;
   input: Readable;
   output: Writable;
+  /** Optional startup connect promise awaited before executing live world tools. */
+  readyPromise?: Promise<unknown>;
 }
 
 /**
@@ -170,6 +172,7 @@ export class McpBridgeServer {
   private readonly client: WorldAgentClient;
   private readonly input: Readable;
   private readonly output: Writable;
+  private readonly readyPromise: Promise<unknown> | null;
   private buffer = '';
   private started = false;
 
@@ -177,6 +180,23 @@ export class McpBridgeServer {
     this.client = options.client;
     this.input = options.input;
     this.output = options.output;
+    this.readyPromise = options.readyPromise ?? null;
+  }
+
+  private async waitUntilReady(timeoutMs = 5000): Promise<void> {
+    if (this.client.isConnected() || this.readyPromise === null) {
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    await Promise.race([
+      this.readyPromise.catch(() => undefined),
+      new Promise<void>((resolveWait) => {
+        timer = setTimeout(resolveWait, Math.max(50, timeoutMs));
+        timer.unref();
+      }),
+    ]).finally(() => {
+      if (timer !== null) clearTimeout(timer);
+    });
   }
 
   start(): void {
@@ -349,6 +369,7 @@ export class McpBridgeServer {
         typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs)
           ? Math.max(100, Math.min(15_000, Math.floor(args.timeoutMs)))
           : 3000;
+      await this.waitUntilReady(timeoutMs);
       try {
         const packet = await this.client.waitForPerception({ fresh, timeoutMs });
         return asText(packet);
@@ -380,6 +401,7 @@ export class McpBridgeServer {
         typeof args.basedOnTick === 'number' && Number.isInteger(args.basedOnTick)
           ? args.basedOnTick
           : undefined;
+      await this.waitUntilReady(5000);
       try {
         const result = await this.client.act(parsedAction.data as AgentAction, thought, {
           ...(basedOnTick !== undefined ? { basedOnTick } : {}),
@@ -398,6 +420,7 @@ export class McpBridgeServer {
     }
 
     if (name === 'world_status') {
+      await this.waitUntilReady(5000);
       const status = this.client.getStatus();
       const self = status.latestPerception?.self ?? null;
       let silverCoins = 0;
@@ -469,24 +492,28 @@ async function runCli(): Promise<void> {
     console.error('[world-mcp-bridge] WorldAgentClient error:', err.message);
   });
 
+  const readyPromise = client
+    .connect()
+    .then((info) => {
+      console.error(
+        `[world-mcp-bridge] Connected as ${info.agentId} on ${info.continentId} (protocol ${info.protocolVersion})`,
+      );
+    })
+    .catch((err: unknown) => {
+      console.error(
+        '[world-mcp-bridge] Initial connection failed (will keep retrying if transient):',
+        err instanceof Error ? err.message : String(err),
+      );
+    });
+
   const bridge = new McpBridgeServer({
     client,
     input: process.stdin,
     output: process.stdout,
+    readyPromise,
   });
   bridge.start();
-
-  try {
-    const info = await client.connect();
-    console.error(
-      `[world-mcp-bridge] Connected as ${info.agentId} on ${info.continentId} (protocol ${info.protocolVersion})`,
-    );
-  } catch (err: unknown) {
-    console.error(
-      '[world-mcp-bridge] Initial connection failed (will keep retrying if transient):',
-      err instanceof Error ? err.message : String(err),
-    );
-  }
+  await readyPromise;
 
   const shutdown = (): void => {
     bridge.stop();

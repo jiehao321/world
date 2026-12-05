@@ -1,11 +1,11 @@
 import {
   AFK_ASSIST_SECONDS,
   AFK_AUTO_SLEEP_SECONDS,
-  ERROR_CODES,
   LLM_GLOBAL_MAX_CONCURRENCY,
   LLM_INFERENCE_TIMEOUT_MS,
   LLM_PER_KEY_CONCURRENCY,
   type ActionResult,
+  type PerceptionPacket,
   type WeatherType,
 } from '@world/shared';
 import { hashSecret, type SecretCipher } from '../security/crypto.js';
@@ -63,8 +63,9 @@ export interface BrainRunnerStats {
  *
  * Key invariants:
  * - Global concurrency cap (64) + per-(baseUrl, apiKey) bulkhead (2) + max 1 in-flight per agent
- * - `sleeping` / `dead` / `soul` agents make ZERO LLM calls
- * - Failed LLM calls NEVER acknowledge `eventInbox` or `whispers` (zero message loss!)
+ * - `sleeping` / `dead` / `soul` / out-of-combat `manualSleepRequested` agents make ZERO LLM calls
+ * - Failed LLM calls and rejected actions NEVER drop `eventInbox` or `whispers`
+ * - Urgent wakes arriving mid-flight are preserved for immediate post-flight scheduling
  * - 3 consecutive LLM failures trip circuit breaker -> heuristic fallback + memory notice + 5m->15m->60m probe
  * - Emergency combat-lock defense for disconnected external agents & AFK safety for idle connected agents
  */
@@ -147,6 +148,10 @@ export class BrainRunner {
     this.stopped = true;
   }
 
+  private isHomingForManualSleep(agent: ServerAgentRecord): boolean {
+    return agent.manualSleepRequested && this.engine.state.tick >= agent.inCombatUntilTick;
+  }
+
   /**
    * Evaluates all awake agents and triggers due heuristic steps, LLM turns,
    * disconnected combat-lock defense, and AFK safety actions.
@@ -159,7 +164,11 @@ export class BrainRunner {
     const currentWeather = this.engine.state.weather;
     if (currentWeather === 'blizzard' && this.lastObservedWeather !== 'blizzard') {
       for (const agent of this.engine.state.agents.values()) {
-        if (agent.status === 'awake' && agent.brainMode === 'hosted_llm') {
+        if (
+          agent.status === 'awake' &&
+          agent.brainMode === 'hosted_llm' &&
+          !this.isHomingForManualSleep(agent)
+        ) {
           const jitter = Math.floor(this.randomFn() * MASS_WEATHER_MAX_JITTER_MS);
           const targetWake = now + jitter;
           const prev = this.nextThinkAtMs.get(agent.id) ?? Infinity;
@@ -172,8 +181,8 @@ export class BrainRunner {
     this.lastObservedWeather = currentWeather;
 
     for (const agent of this.engine.state.agents.values()) {
-      // Sleeping, dead, and soul agents strictly make ZERO LLM or heuristic brain calls
-      if (agent.status !== 'awake') {
+      // Sleeping, dead, soul, and out-of-combat manual-sleep homing agents make ZERO brain calls
+      if (agent.status !== 'awake' || this.isHomingForManualSleep(agent)) {
         continue;
       }
 
@@ -264,13 +273,11 @@ export class BrainRunner {
     });
     this.lastActionResults.set(agent.id, result);
 
-    if (result.code !== ERROR_CODES.STALE_TICK && result.code !== ERROR_CODES.DEAD_OR_SOUL) {
+    // Acknowledge events & explicitly handled whispers ONLY when the decision succeeded cleanly
+    if (result.ok) {
       this.engine.ackEvents(agent.id, perception.eventSeq);
-      if (perception.whispers.length > 0) {
-        this.engine.ackWhispers(
-          agent.id,
-          perception.whispers.map((w) => w.id),
-        );
+      if (decision.handledWhisperIds && decision.handledWhisperIds.length > 0) {
+        this.engine.ackWhispers(agent.id, decision.handledWhisperIds);
       }
     }
 
@@ -278,9 +285,8 @@ export class BrainRunner {
   }
 
   private maybeRunHostedLlm(agent: ServerAgentRecord, now: number): void {
-    // At most 1 in-flight LLM call per agent (merge/drop duplicate wakes)
+    // At most 1 in-flight LLM call per agent; NEVER clear `urgentWakeRequested` here so mid-flight wakes survive!
     if (this.inFlightAgents.has(agent.id)) {
-      agent.urgentWakeRequested = false;
       return;
     }
 
@@ -345,56 +351,47 @@ export class BrainRunner {
     if (!perception) return;
 
     agent.urgentWakeRequested = false;
-    this.inFlightAgents.add(agent.id);
-    this.globalInFlight += 1;
-    this.keyInFlight.set(bulkheadKey, keyActive + 1);
-    this.totalLlmCalls += 1;
-
     const endpoint = {
       baseUrl: agent.llmConfig.baseUrl,
       apiKey,
       model: agent.llmConfig.model,
     };
 
-    const nonce = generatePromptNonce();
-    const systemPrompt = buildBrainSystemPrompt(nonce, agent.personality);
-    const userPrompt = buildBrainUserPrompt({
-      perception,
-      nonce,
-      personality: agent.personality,
-      memories: agent.memories,
-      relationships: agent.relationships,
-      shortTermSpeech: agent.shortTermSpeech,
-      lastActionResult: this.lastActionResults.get(agent.id) ?? null,
-    });
+    // Reserve bulkhead slots inside executeLlmTurn's try/finally so synchronous errors cannot leak slots
+    this.inFlightAgents.add(agent.id);
+    this.globalInFlight += 1;
+    this.keyInFlight.set(bulkheadKey, keyActive + 1);
+    this.totalLlmCalls += 1;
 
+    void this.executeLlmTurn(agent, endpoint, bulkheadKey, perception).catch((err: unknown) => {
+      console.error('[BrainRunner] Unexpected error in executeLlmTurn:', err);
+    });
+  }
+
+  private async executeLlmTurn(
+    agentSnapshot: ServerAgentRecord,
+    endpoint: { baseUrl: string; apiKey: string; model: string },
+    bulkheadKey: string,
+    perception: PerceptionPacket,
+  ): Promise<void> {
+    const agentId = agentSnapshot.id;
     const basedOnTick = perception.tick;
     const eventSeq = perception.eventSeq;
     const whisperIds = perception.whispers.map((w) => w.id);
 
-    void this.executeLlmTurn(
-      agent.id,
-      endpoint,
-      bulkheadKey,
-      systemPrompt,
-      userPrompt,
-      basedOnTick,
-      eventSeq,
-      whisperIds,
-    );
-  }
-
-  private async executeLlmTurn(
-    agentId: string,
-    endpoint: { baseUrl: string; apiKey: string; model: string },
-    bulkheadKey: string,
-    systemPrompt: string,
-    userPrompt: string,
-    basedOnTick: number,
-    eventSeq: number,
-    whisperIds: readonly string[],
-  ): Promise<void> {
     try {
+      const nonce = generatePromptNonce();
+      const systemPrompt = buildBrainSystemPrompt(nonce, agentSnapshot.personality);
+      const userPrompt = buildBrainUserPrompt({
+        perception,
+        nonce,
+        personality: agentSnapshot.personality,
+        memories: agentSnapshot.memories,
+        relationships: agentSnapshot.relationships,
+        shortTermSpeech: agentSnapshot.shortTermSpeech,
+        lastActionResult: this.lastActionResults.get(agentId) ?? null,
+      });
+
       const decision = await requestLlmDecision(endpoint, systemPrompt, userPrompt, {
         allowPrivateHosts: this.allowPrivateHosts,
         timeoutMs: this.llmTimeoutMs,
@@ -403,7 +400,14 @@ export class BrainRunner {
 
       if (this.stopped) return;
       const agent = this.engine.state.agents.get(agentId);
-      if (!agent || agent.status !== 'awake') return;
+      if (
+        !agent ||
+        agent.status !== 'awake' ||
+        agent.brainMode !== 'hosted_llm' ||
+        this.isHomingForManualSleep(agent)
+      ) {
+        return;
+      }
 
       // Reset failure counter & recover circuit breaker if it was open
       this.consecutiveFailures.set(agentId, 0);
@@ -424,8 +428,9 @@ export class BrainRunner {
       });
       this.lastActionResults.set(agentId, result);
 
-      // Acknowledge events & whispers ONLY after successful decision submission (never on LLM failure!)
-      if (result.code !== ERROR_CODES.STALE_TICK && result.code !== ERROR_CODES.DEAD_OR_SOUL) {
+      // Acknowledge events & whispers ONLY when the engine accepted the action (result.ok === true),
+      // so failed/rejected turns (e.g. BUSY_CHANNELING / LOW_STAMINA / STALE_TICK) NEVER lose whispers!
+      if (result.ok) {
         this.engine.ackEvents(agentId, eventSeq);
         if (whisperIds.length > 0) {
           this.engine.ackWhispers(agentId, whisperIds);
@@ -445,7 +450,7 @@ export class BrainRunner {
     } catch {
       if (!this.stopped) {
         const agent = this.engine.state.agents.get(agentId);
-        if (agent) {
+        if (agent && agent.brainMode === 'hosted_llm') {
           this.recordLlmFailure(agent, this.nowFn());
         }
       }

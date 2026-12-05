@@ -72,6 +72,7 @@ const FATAL_CLOSE_CODES = new Set<number>([
   4003, // NO_PERMISSION
   WS_CLOSE_SESSION_REPLACED, // 4009 SESSION_REPLACED
 ]);
+const MAX_ACKED_WHISPER_CACHE = 500;
 
 function rawDataToString(data: RawData): string {
   if (typeof data === 'string') return data;
@@ -110,6 +111,7 @@ export class WorldAgentClient {
   private readonly ackedWhisperIds = new Set<string>();
 
   private ws: WebSocket | null = null;
+  private connectPromise: Promise<AuthOkInfo> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempts = 0;
@@ -183,7 +185,7 @@ export class WorldAgentClient {
     };
   }
 
-  /** Connects to `/ws/agent` and completes the `auth` handshake. */
+  /** Connects to `/ws/agent` and completes the `auth` handshake (reuses in-flight connect). */
   async connect(): Promise<AuthOkInfo> {
     this.manuallyClosed = false;
     if (this.reconnectTimer !== null) {
@@ -201,15 +203,46 @@ export class WorldAgentClient {
       };
     }
 
-    return this.openSocketAndAuth();
+    if (this.connectPromise !== null) {
+      return this.connectPromise;
+    }
+
+    const pending = this.openSocketAndAuth().finally(() => {
+      if (this.connectPromise === pending) {
+        this.connectPromise = null;
+      }
+    });
+    this.connectPromise = pending;
+    return pending;
+  }
+
+  private recordAckedWhispers(ids: readonly string[]): void {
+    for (const wid of ids) {
+      this.ackedWhisperIds.add(wid);
+    }
+    while (this.ackedWhisperIds.size > MAX_ACKED_WHISPER_CACHE) {
+      const oldest = this.ackedWhisperIds.values().next().value;
+      if (oldest === undefined) break;
+      this.ackedWhisperIds.delete(oldest);
+    }
   }
 
   private openSocketAndAuth(): Promise<AuthOkInfo> {
     return new Promise<AuthOkInfo>((resolve, reject) => {
       let settled = false;
+
+      // Cleanly detach any superseded socket before creating a new one
+      const previousWs = this.ws;
       const ws = new WebSocket(this.wsUrl);
       this.ws = ws;
       this.authenticated = false;
+      if (
+        previousWs &&
+        previousWs !== ws &&
+        (previousWs.readyState === WebSocket.OPEN || previousWs.readyState === WebSocket.CONNECTING)
+      ) {
+        previousWs.close(1000, 'CLIENT_RECONNECT');
+      }
 
       const authTimer = setTimeout(() => {
         if (settled) return;
@@ -234,6 +267,7 @@ export class WorldAgentClient {
       };
 
       ws.on('open', () => {
+        if (this.ws !== ws) return;
         ws.send(
           JSON.stringify({
             type: 'auth',
@@ -244,6 +278,9 @@ export class WorldAgentClient {
       });
 
       ws.on('message', (raw) => {
+        // Strictly ignore messages from obsolete sockets
+        if (this.ws !== ws) return;
+
         let parsed: AgentServerMessage;
         try {
           parsed = JSON.parse(rawDataToString(raw)) as AgentServerMessage;
@@ -252,6 +289,15 @@ export class WorldAgentClient {
         }
 
         if (parsed.type === 'auth_ok') {
+          const serverReset =
+            (this.continentId !== null && parsed.continentId !== this.continentId) ||
+            parsed.serverTick < this.serverTick;
+          if (serverReset) {
+            this.lastAckedEventSeq = 0;
+            this.ackedWhisperIds.clear();
+            this.latestPerception = null;
+          }
+
           this.authenticated = true;
           this.agentId = parsed.agentId;
           this.continentId = parsed.continentId;
@@ -318,20 +364,24 @@ export class WorldAgentClient {
 
       ws.on('close', (code, reasonBuf) => {
         const reason = reasonBuf.toString('utf8');
-        this.stopHeartbeat();
-        const wasCurrent = this.ws === ws;
-        if (wasCurrent) {
-          this.authenticated = false;
-          this.ws = null;
-        }
-
-        this.rejectAllPending(
-          new Error(`WebSocket closed before action completed (code=${code}, reason=${reason}).`),
-        );
+        const isCurrent = this.ws === ws;
 
         if (!settled) {
           finishReject(new Error(`WebSocket closed during auth (code=${code}, reason=${reason}).`));
         }
+
+        // Obsolete socket close MUST NEVER stop the current socket's heartbeat, reject active actions, or reconnect!
+        if (!isCurrent) {
+          return;
+        }
+
+        this.stopHeartbeat();
+        this.authenticated = false;
+        this.ws = null;
+
+        this.rejectAllPending(
+          new Error(`WebSocket closed before action completed (code=${code}, reason=${reason}).`),
+        );
 
         this.emitter.emit('disconnected', { code, reason });
 
@@ -342,10 +392,11 @@ export class WorldAgentClient {
 
       ws.on('error', (err) => {
         const errorObj = err instanceof Error ? err : new Error(String(err));
-        this.emitErrorIfObserved(errorObj);
         if (!settled) {
           finishReject(errorObj);
         }
+        if (this.ws !== ws) return;
+        this.emitErrorIfObserved(errorObj);
       });
     });
   }
@@ -388,7 +439,7 @@ export class WorldAgentClient {
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (this.manuallyClosed) return;
-      void this.openSocketAndAuth().catch((err: unknown) => {
+      void this.connect().catch((err: unknown) => {
         const errorObj = err instanceof Error ? err : new Error(String(err));
         this.emitErrorIfObserved(errorObj);
       });
@@ -487,7 +538,7 @@ export class WorldAgentClient {
               this.lastAckedEventSeq = Math.max(this.lastAckedEventSeq, ackEventSeq);
             }
             if (ackWhisperIds) {
-              for (const wid of ackWhisperIds) this.ackedWhisperIds.add(wid);
+              this.recordAckedWhispers(ackWhisperIds);
             }
           }
           resolve(res);
@@ -544,15 +595,14 @@ export class WorldAgentClient {
     if (seq !== undefined) {
       this.lastAckedEventSeq = Math.max(this.lastAckedEventSeq, seq);
     }
-    for (const wid of whispers) {
-      this.ackedWhisperIds.add(wid);
-    }
+    this.recordAckedWhispers(whispers);
     return true;
   }
 
   /** Cleanly closes the WebSocket connection and disables auto-reconnect. */
   async close(): Promise<void> {
     this.manuallyClosed = true;
+    this.connectPromise = null;
     this.stopHeartbeat();
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);

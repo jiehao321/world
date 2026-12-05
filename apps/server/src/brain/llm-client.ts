@@ -84,20 +84,46 @@ const OpenAiChatResponseSchema = z.object({
     .min(1),
 });
 
-function buildChatCompletionsUrl(baseUrl: string): string {
+/**
+ * Builds the OpenAI-compatible `/chat/completions` URL cleanly:
+ * - Bare origins (`https://api.openai.com`, `http://127.0.0.1:11434`) -> `/v1/chat/completions`
+ * - Paths already ending in `/chat/completions` -> preserved as-is
+ * - Versioned prefixes (`/v1`, `/openai/deployments/...`) -> `<prefix>/chat/completions`
+ * - Preserves query string (e.g. Azure `api-version`) and strips fragments.
+ */
+export function buildChatCompletionsUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim();
   try {
     const parsed = new URL(trimmed);
     const cleanPath = parsed.pathname.replace(/\/+$/, '');
-    parsed.pathname = cleanPath.endsWith('/chat/completions')
-      ? cleanPath
-      : `${cleanPath}/chat/completions`;
+    if (cleanPath === '') {
+      parsed.pathname = '/v1/chat/completions';
+    } else if (cleanPath.endsWith('/chat/completions')) {
+      parsed.pathname = cleanPath;
+    } else {
+      parsed.pathname = `${cleanPath}/chat/completions`;
+    }
     parsed.hash = '';
     return parsed.toString();
   } catch {
     const stripped = trimmed.replace(/\/+$/, '');
     return stripped.endsWith('/chat/completions') ? stripped : `${stripped}/chat/completions`;
   }
+}
+
+/** Strips CR/LF/control chars and validates ASCII-safe Bearer token header characters. */
+function sanitizeApiKeyHeaderValue(rawKey: string): string {
+  const stripped = rawKey.trim().replace(/[\r\n\0]/g, '');
+  if (stripped.length === 0) {
+    return '';
+  }
+  for (let i = 0; i < stripped.length; i += 1) {
+    const code = stripped.charCodeAt(i);
+    if (code < 0x21 || code > 0x7e) {
+      throw new LlmClientError('AUTH_FAILED', 'API Key 包含非法不可见字符或非 ASCII 字符。');
+    }
+  }
+  return stripped;
 }
 
 function mapHttpStatusToError(status: number): LlmClientError {
@@ -113,7 +139,7 @@ function mapHttpStatusToError(status: number): LlmClientError {
 function mapSsrfError(err: SsrfFetchError): LlmClientError {
   switch (err.code) {
     case 'INVALID_URL':
-      return new LlmClientError('INVALID_URL', '大模型 Base URL 格式不合法。');
+      return new LlmClientError('INVALID_URL', '大模型 Base URL 或请求头格式不合法。');
     case 'SSRF_BLOCKED':
       return new LlmClientError('SSRF_BLOCKED', '目标地址被 SSRF 安全策略拦截。');
     case 'DNS_FAILED':
@@ -156,8 +182,43 @@ function extractMessageContent(rawBody: string): string {
 }
 
 /**
- * Extracts a JSON object from raw model output (handles plain JSON, fenced ```json blocks,
- * or prose-wrapped balanced `{...}` objects without regex backtracking).
+ * Linear-time ($O(N)$) markdown code-fence extractor (replaces backtracking regex to prevent ReDoS).
+ */
+function stripFirstCodeFenceLinear(text: string): string {
+  const openIdx = text.indexOf('```');
+  if (openIdx === -1) {
+    return text;
+  }
+  const afterTicks = openIdx + 3;
+  const closeIdx = text.indexOf('```', afterTicks);
+  if (closeIdx === -1) {
+    return text;
+  }
+
+  let bodyStart = afterTicks;
+  // Skip optional language identifier (e.g. "json") up to newline or whitespace
+  const nlIdx = text.indexOf('\n', afterTicks);
+  if (nlIdx !== -1 && nlIdx < closeIdx) {
+    const header = text.slice(afterTicks, nlIdx).trim();
+    if (/^[a-zA-Z0-9_-]{0,20}$/.test(header)) {
+      bodyStart = nlIdx + 1;
+    }
+  } else {
+    const maybeLang = text.slice(afterTicks, closeIdx).trimStart();
+    if (maybeLang.toLowerCase().startsWith('json') && /\s/.test(maybeLang[4] ?? '')) {
+      const langPos = text.toLowerCase().indexOf('json', afterTicks);
+      if (langPos !== -1 && langPos + 4 < closeIdx) {
+        bodyStart = langPos + 4;
+      }
+    }
+  }
+
+  return text.slice(bodyStart, closeIdx).trim();
+}
+
+/**
+ * Extracts a JSON object from raw model output in guaranteed $O(N)$ linear time
+ * (handles plain JSON, fenced ```json blocks, or prose-wrapped balanced `{...}` objects).
  */
 export function extractJsonObjectFromModelText(rawText: string): unknown {
   const trimmed = rawText.trim();
@@ -165,8 +226,7 @@ export function extractJsonObjectFromModelText(rawText: string): unknown {
     throw new LlmClientError('INVALID_JSON', '大模型返回内容为空。');
   }
 
-  const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
-  const candidate = (fenceMatch?.[1] ?? trimmed).trim();
+  const candidate = stripFirstCodeFenceLinear(trimmed);
 
   try {
     return JSON.parse(candidate);
@@ -230,8 +290,9 @@ export async function requestLlmDecision(
     'Content-Type': 'application/json',
     Accept: 'application/json',
   };
-  if (endpoint.apiKey.trim().length > 0) {
-    headers.Authorization = `Bearer ${endpoint.apiKey.trim()}`;
+  const safeApiKey = sanitizeApiKeyHeaderValue(endpoint.apiKey);
+  if (safeApiKey.length > 0) {
+    headers.Authorization = `Bearer ${safeApiKey}`;
   }
 
   const requestBody = JSON.stringify({
@@ -296,22 +357,24 @@ export async function testLlmConnection(
 ): Promise<LlmTestResult> {
   const startedAt = Date.now();
   const targetUrl = buildChatCompletionsUrl(endpoint.baseUrl);
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-  };
-  if (endpoint.apiKey.trim().length > 0) {
-    headers.Authorization = `Bearer ${endpoint.apiKey.trim()}`;
-  }
-
-  const requestBody = JSON.stringify({
-    model: endpoint.model,
-    temperature: 0,
-    max_tokens: 16,
-    messages: [{ role: 'user', content: 'Reply with OK.' }],
-  });
 
   try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+    const safeApiKey = sanitizeApiKeyHeaderValue(endpoint.apiKey);
+    if (safeApiKey.length > 0) {
+      headers.Authorization = `Bearer ${safeApiKey}`;
+    }
+
+    const requestBody = JSON.stringify({
+      model: endpoint.model,
+      temperature: 0,
+      max_tokens: 16,
+      messages: [{ role: 'user', content: 'Reply with OK.' }],
+    });
+
     const response = await ssrfPinnedFetch(targetUrl, {
       method: 'POST',
       headers,

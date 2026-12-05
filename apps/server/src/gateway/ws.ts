@@ -25,6 +25,7 @@ import { toOwnerAgentDetail } from '../world/perception.js';
 export interface WsGatewayOptions {
   engine: WorldEngine;
   maxObserverClients?: number;
+  maxAgentConnections?: number;
   observerBackpressureBytes?: number;
   agentBackpressureBytes?: number;
   externalActionMinIntervalMs?: number;
@@ -78,6 +79,7 @@ function safeSend(ws: WebSocket, serialized: string): boolean {
 export class WsGateway {
   private readonly engine: WorldEngine;
   private readonly maxObserverClients: number;
+  private readonly maxAgentConnections: number;
   private readonly observerBackpressureBytes: number;
   private readonly agentBackpressureBytes: number;
   private readonly externalActionMinIntervalMs: number;
@@ -97,6 +99,12 @@ export class WsGateway {
     this.maxObserverClients = Math.max(
       1,
       Math.floor(options.maxObserverClients ?? MAX_OBSERVER_CLIENTS),
+    );
+    this.maxAgentConnections = Math.max(
+      1,
+      Math.floor(
+        options.maxAgentConnections ?? Math.max(256, this.engine.state.config.maxAgents * 4),
+      ),
     );
     this.observerBackpressureBytes = Math.max(
       16 * 1024,
@@ -176,6 +184,11 @@ export class WsGateway {
     }
 
     if (pathname === '/ws/agent') {
+      if (this.agentSessions.size >= this.maxAgentConnections) {
+        socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
       this.agentWss.handleUpgrade(req, socket, head, (ws) => {
         this.agentWss.emit('connection', ws, req);
       });

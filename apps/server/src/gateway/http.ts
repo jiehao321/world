@@ -61,10 +61,15 @@ export interface HttpGateway {
 function getClientIp(req: http.IncomingMessage, trustProxy: boolean): string {
   if (trustProxy) {
     const xff = req.headers['x-forwarded-for'];
-    const raw = Array.isArray(xff) ? xff[0] : xff;
+    const raw = Array.isArray(xff) ? xff[xff.length - 1] : xff;
     if (typeof raw === 'string' && raw.trim().length > 0) {
-      const first = raw.split(',')[0]?.trim();
-      if (first) return normalizeClientIp(first);
+      const hops = raw
+        .split(',')
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      // Rightmost hop is appended by the trusted reverse proxy and cannot be spoofed by clients
+      const rightmost = hops[hops.length - 1];
+      if (rightmost) return normalizeClientIp(rightmost);
     }
   }
   return normalizeClientIp(req.socket.remoteAddress);
@@ -95,6 +100,7 @@ function sendJson(
   statusCode: number,
   body: unknown,
   corsOrigin: string,
+  options?: { closeConnection?: boolean; req?: http.IncomingMessage },
 ): void {
   if (res.writableEnded) return;
   const serialized = JSON.stringify(body);
@@ -102,6 +108,15 @@ function sendJson(
   res.statusCode = statusCode;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Content-Length', String(Buffer.byteLength(serialized, 'utf8')));
+  if (options?.closeConnection) {
+    res.setHeader('Connection', 'close');
+    if (options.req) {
+      const incoming = options.req;
+      res.once('finish', () => {
+        incoming.destroy();
+      });
+    }
+  }
   res.end(serialized);
 }
 
@@ -603,7 +618,7 @@ export function createHttpGateway(options: HttpGatewayOptions): HttpGateway {
       }
     }
 
-    // 6. GET /api/v1/chronicles
+    // 6. GET /api/v1/chronicles (strictly obeys OBSERVER_DELAY_SEC to avoid real-time coordinate leaks)
     if (method === 'GET' && pathname === '/api/v1/chronicles') {
       const parsed = ChroniclesQuerySchema.safeParse({
         cursor: parsedUrl.searchParams.get('cursor') ?? undefined,
@@ -622,10 +637,35 @@ export function createHttpGateway(options: HttpGatewayOptions): HttpGateway {
         );
         return;
       }
-      const chronicles = engine.getChronicles({
-        cursor: parsed.data.cursor,
-        limit: parsed.data.limit,
-      });
+
+      const delayTicks = Math.round(engine.state.config.observerDelaySec / engine.state.dt);
+      let chronicles;
+      if (delayTicks <= 0) {
+        chronicles = engine.getChronicles({
+          cursor: parsed.data.cursor,
+          limit: parsed.data.limit,
+        });
+      } else {
+        const cutoffTick = engine.state.tick - delayTicks;
+        const collected = [];
+        let scanCursor = parsed.data.cursor;
+        const batchSize = Math.min(100, Math.max(parsed.data.limit, 50));
+        for (let page = 0; page < 20 && collected.length < parsed.data.limit; page += 1) {
+          const batch = engine.getChronicles({ cursor: scanCursor, limit: batchSize });
+          if (batch.length === 0) break;
+          for (const entry of batch) {
+            if (entry.tick <= cutoffTick) {
+              collected.push(entry);
+              if (collected.length >= parsed.data.limit) break;
+            }
+          }
+          if (batch.length < batchSize) break;
+          scanCursor = batch[batch.length - 1]?.id;
+          if (!scanCursor) break;
+        }
+        chronicles = collected;
+      }
+
       const nextCursor =
         chronicles.length === parsed.data.limit
           ? (chronicles[chronicles.length - 1]?.id ?? null)
@@ -703,11 +743,13 @@ export function createHttpGateway(options: HttpGatewayOptions): HttpGateway {
   const handleRequest = (req: http.IncomingMessage, res: http.ServerResponse): void => {
     void dispatch(req, res).catch((err: unknown) => {
       if (err instanceof HttpBodyError) {
+        const shouldClose = err.statusCode === 413 || !req.complete;
         sendJson(
           res,
           err.statusCode,
           { ok: false, code: err.errorCode, message: err.message },
           config.corsOrigin,
+          shouldClose ? { closeConnection: true, req } : undefined,
         );
         return;
       }
@@ -717,6 +759,7 @@ export function createHttpGateway(options: HttpGatewayOptions): HttpGateway {
         500,
         { ok: false, code: ERROR_CODES.INVALID_PAYLOAD, message: '服务端内部错误。' },
         config.corsOrigin,
+        !req.complete ? { closeConnection: true, req } : undefined,
       );
     });
   };

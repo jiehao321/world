@@ -2,7 +2,10 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import { performance } from 'node:perf_hooks';
 import { LLM_INFERENCE_TIMEOUT_MS, LLM_MAX_RESPONSE_BYTES } from '@world/shared';
+
+const MAX_OUTBOUND_URL_LENGTH = 560;
 
 export interface DnsLookupAddress {
   address: string;
@@ -55,6 +58,7 @@ export interface ResolvedOutboundTarget {
   hostname: string;
   pinnedAddress: string;
   pinnedFamily: 4 | 6;
+  resolvedAddresses: readonly DnsLookupAddress[];
 }
 
 function isRestrictedIpv4Octets(octets: readonly [number, number, number, number]): boolean {
@@ -66,8 +70,12 @@ function isRestrictedIpv4Octets(octets: readonly [number, number, number, number
   if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local & cloud metadata
   if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 RFC1918
   if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24 IETF protocol assignments
+  if (a === 192 && b === 0 && c === 2) return true; // 192.0.2.0/24 TEST-NET-1 (RFC5737)
+  if (a === 192 && b === 88 && c === 99) return true; // 192.88.99.0/24 6to4 relay anycast
   if (a === 192 && b === 168) return true; // 192.168.0.0/16 RFC1918
   if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 benchmarking
+  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24 TEST-NET-2 (RFC5737)
+  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24 TEST-NET-3 (RFC5737)
   if (a >= 224) return true; // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved & broadcast
   return false;
 }
@@ -98,7 +106,7 @@ function parseIpv4Octets(raw: string): [number, number, number, number] | null {
   return [a, b, c, d];
 }
 
-function parseIpv6Groups(raw: string): number[] | null {
+export function parseIpv6Groups(raw: string): number[] | null {
   const clean = raw.toLowerCase();
   const doubleColonParts = clean.split('::');
   if (doubleColonParts.length > 2) {
@@ -178,6 +186,16 @@ function isRestrictedIpv6Groups(groups: readonly number[]): boolean {
     return true;
   }
 
+  // 2001:2::/48 BMWG benchmarking (RFC5180)
+  if (g0 === 0x2001 && g1 === 0x0002 && g2 === 0x0000) {
+    return true;
+  }
+
+  // 2001:db8::/32 documentation prefix (RFC3849)
+  if (g0 === 0x2001 && g1 === 0x0db8) {
+    return true;
+  }
+
   // 2002::/16 6to4 (check embedded IPv4 address)
   if (g0 === 0x2002) {
     const embedded: [number, number, number, number] = [
@@ -202,7 +220,7 @@ function isRestrictedIpv6Groups(groups: readonly number[]): boolean {
 
 /**
  * Returns true if `rawIp` is private, loopback, link-local/metadata, CGNAT, multicast, ULA,
- * NAT64, IPv4-mapped IPv6, IPv4-compatible IPv6, or unparseable (fail-closed).
+ * NAT64, documentation/benchmarking, IPv4-mapped IPv6, IPv4-compatible IPv6, or unparseable (fail-closed).
  */
 export function isRestrictedIpAddress(rawIp: string): boolean {
   const trimmed = rawIp.trim();
@@ -257,7 +275,7 @@ export function parseAndValidateOutboundUrl(
   allowPrivateHosts = false,
 ): { url: URL; hostname: string } {
   const trimmed = rawUrl.trim();
-  if (trimmed.length === 0 || trimmed.length > 512) {
+  if (trimmed.length === 0 || trimmed.length > MAX_OUTBOUND_URL_LENGTH) {
     throw new SsrfFetchError('INVALID_URL', 'Invalid outbound URL length.');
   }
   for (let i = 0; i < trimmed.length; i += 1) {
@@ -318,7 +336,8 @@ async function defaultDnsLookup(hostname: string): Promise<readonly DnsLookupAdd
 
 /**
  * Resolves the target hostname via DNS, rejects if ANY resolved IP falls into a restricted
- * range (when `!allowPrivateHosts`), and returns a single pinned IP for connection establishment.
+ * range (when `!allowPrivateHosts`), and returns ALL validated addresses so Node 22 Happy
+ * Eyeballs can fail over cleanly across dual-stack `AAAA` + `A` records without re-querying DNS.
  */
 export async function validateAndResolveOutboundUrl(
   rawUrl: string,
@@ -332,11 +351,13 @@ export async function validateAndResolveOutboundUrl(
     if (!allowPrivateHosts && isRestrictedIpAddress(hostname)) {
       throw new SsrfFetchError('SSRF_BLOCKED', 'Target IP address is in a restricted range.');
     }
+    const single: DnsLookupAddress = { address: hostname, family: ipVersion };
     return {
       url,
       hostname,
       pinnedAddress: hostname,
       pinnedFamily: ipVersion,
+      resolvedAddresses: [single],
     };
   }
 
@@ -352,6 +373,7 @@ export async function validateAndResolveOutboundUrl(
     throw new SsrfFetchError('DNS_FAILED', 'DNS returned no addresses for target hostname.');
   }
 
+  const validated: DnsLookupAddress[] = [];
   for (const entry of addresses) {
     if (entry.family !== 4 && entry.family !== 6) {
       throw new SsrfFetchError('SSRF_BLOCKED', 'Unsupported address family returned by DNS.');
@@ -362,28 +384,30 @@ export async function validateAndResolveOutboundUrl(
         'Resolved DNS address falls into a restricted network range.',
       );
     }
+    validated.push({ address: entry.address, family: entry.family });
   }
 
-  const chosen = addresses[0]!;
+  const chosen = validated[0]!;
   return {
     url,
     hostname,
     pinnedAddress: chosen.address,
     pinnedFamily: chosen.family,
+    resolvedAddresses: validated,
   };
 }
 
 /**
  * SSRF-hardened HTTP/HTTPS client with DNS validation, IP pinning (anti-DNS-rebinding),
- * explicit Host header + TLS SNI, redirect rejection, hard total deadline timeout,
- * and bounded response size (ARCHITECTURE.md §5.2).
+ * full dual-stack Happy Eyeballs support over validated records, explicit Host header + TLS SNI,
+ * redirect rejection, monotonic total deadline timeout, and bounded response size (ARCHITECTURE.md §5.2).
  */
 export async function ssrfPinnedFetch(
   rawUrl: string,
   options: SsrfPinnedFetchOptions = {},
 ): Promise<SsrfPinnedFetchResponse> {
   const totalTimeoutMs = Math.max(50, Math.floor(options.timeoutMs ?? LLM_INFERENCE_TIMEOUT_MS));
-  const startedAt = Date.now();
+  const startedAt = performance.now();
 
   let dnsTimer: ReturnType<typeof setTimeout> | null = null;
   const resolved = await Promise.race([
@@ -403,8 +427,8 @@ export async function ssrfPinnedFetch(
     if (dnsTimer !== null) clearTimeout(dnsTimer);
   });
 
-  const elapsedMs = Date.now() - startedAt;
-  const timeoutMs = totalTimeoutMs - elapsedMs;
+  const elapsedMs = performance.now() - startedAt;
+  const timeoutMs = Math.floor(totalTimeoutMs - elapsedMs);
   if (timeoutMs <= 0) {
     throw new SsrfFetchError('TIMEOUT', `Outbound request timed out after ${totalTimeoutMs}ms.`);
   }
@@ -431,7 +455,8 @@ export async function ssrfPinnedFetch(
     outgoingHeaders['Content-Length'] = String(Buffer.byteLength(options.body, 'utf8'));
   }
 
-  // Custom DNS lookup pinned to the validated IP; supports both Node 22 `{ all: true }` and scalar callbacks.
+  // Custom DNS lookup pinned strictly to validated IPs; returns full validated list when `{ all: true }`
+  // so Node 22 Happy Eyeballs can fail over cleanly across dual-stack AAAA + A records.
   const pinnedLookup: NonNullable<http.RequestOptions['lookup']> = (
     _hostname,
     lookupOptions,
@@ -445,7 +470,7 @@ export async function ssrfPinnedFetch(
     if (wantsAll) {
       (callback as (err: NodeJS.ErrnoException | null, addresses: DnsLookupAddress[]) => void)(
         null,
-        [{ address: resolved.pinnedAddress, family: resolved.pinnedFamily }],
+        resolved.resolvedAddresses.map((entry) => ({ ...entry })),
       );
       return;
     }
@@ -459,18 +484,19 @@ export async function ssrfPinnedFetch(
   return new Promise<SsrfPinnedFetchResponse>((resolvePromise, rejectPromise) => {
     let settled = false;
     let activeRes: http.IncomingMessage | null = null;
+    let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
 
     const finishReject = (err: SsrfFetchError): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(deadlineTimer);
+      if (deadlineTimer !== null) clearTimeout(deadlineTimer);
       rejectPromise(err);
     };
 
     const finishResolve = (result: SsrfPinnedFetchResponse): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(deadlineTimer);
+      if (deadlineTimer !== null) clearTimeout(deadlineTimer);
       resolvePromise(result);
     };
 
@@ -491,9 +517,25 @@ export async function ssrfPinnedFetch(
         : {}),
     };
 
-    const req = isHttps ? https.request(requestOptions) : http.request(requestOptions);
+    let req: http.ClientRequest;
+    try {
+      req = isHttps ? https.request(requestOptions) : http.request(requestOptions);
+    } catch (err: unknown) {
+      const errCode =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (errCode === 'ERR_INVALID_CHAR' || errCode === 'ERR_HTTP_INVALID_HEADER_VALUE') {
+        finishReject(
+          new SsrfFetchError('INVALID_URL', 'Outbound request headers contain illegal characters.'),
+        );
+      } else {
+        finishReject(new SsrfFetchError('NETWORK_ERROR', 'Failed to initialize outbound request.'));
+      }
+      return;
+    }
 
-    const deadlineTimer = setTimeout(() => {
+    deadlineTimer = setTimeout(() => {
       activeRes?.destroy();
       req.destroy();
       finishReject(

@@ -465,4 +465,144 @@ describe('@world/agent-sdk (WorldAgentClient & McpBridgeServer)', () => {
     const errRes = await waitForId(7);
     expect((errRes.error as { code: number }).code).toBe(-32601);
   });
+
+  it('P1-1 regressions: coalesces concurrent connect(), isolates obsolete socket close, resets ack state on server restart, and awaits McpBridge readyPromise', async () => {
+    let authCalls = 0;
+    let currentServerTick = 100;
+    let currentContinent = 'wilds-alpha';
+    const pingCounts: number[] = [];
+
+    const mock = await startMockAgentWsServer((ws, msg) => {
+      if (msg.type === 'auth') {
+        authCalls += 1;
+        const connIndex = authCalls - 1;
+        pingCounts[connIndex] = 0;
+        ws.send(
+          JSON.stringify({
+            type: 'auth_ok',
+            agentId: 'agt_01TESTAGENT000000000000001',
+            continentId: currentContinent,
+            protocolVersion: WORLD_PROTOCOL_VERSION,
+            tickMs: 100,
+            serverTick: currentServerTick,
+          }),
+        );
+        ws.send(
+          JSON.stringify(
+            makeSamplePerception(currentServerTick, currentServerTick === 100 ? 50 : 2),
+          ),
+        );
+      } else if (msg.type === 'ping') {
+        const idx = Math.max(0, authCalls - 1);
+        pingCounts[idx] = (pingCounts[idx] ?? 0) + 1;
+        ws.send(JSON.stringify({ type: 'pong', ts: msg.ts, serverTick: currentServerTick }));
+      } else if (msg.type === 'action') {
+        ws.send(
+          JSON.stringify({
+            type: 'action_result',
+            requestId: typeof msg.requestId === 'string' ? msg.requestId : undefined,
+            ok: true,
+            code: 'OK',
+            message: 'ok',
+            serverTick: currentServerTick + 1,
+          }),
+        );
+      }
+    });
+    cleanups.push(() => mock.close());
+
+    const client = new WorldAgentClient({
+      wsUrl: mock.wsUrl,
+      token: 'wld_live_valid_token_123456',
+      heartbeatIntervalMs: 500,
+      autoReconnect: true,
+      reconnectBaseMs: 100,
+    });
+    cleanups.push(() => client.close());
+
+    // Concurrent connect() calls MUST coalesce into a single handshake (authCalls === 1)
+    const [infoA, infoB] = await Promise.all([client.connect(), client.connect()]);
+    expect(infoA.agentId).toBe(infoB.agentId);
+    expect(authCalls).toBe(1);
+
+    await client.waitForPerception({ timeoutMs: 2000 });
+    await client.act({ type: 'idle' });
+    const firstAction = mock.receivedMessages.find((m) => m.type === 'action');
+    expect(firstAction?.ackEventSeq).toBe(50);
+
+    // Simulate server restart with lower serverTick (5 < 100) and drop existing socket
+    currentServerTick = 5;
+    currentContinent = 'wilds-beta';
+    for (const s of Array.from(mock.sockets)) {
+      s.close(1012, 'SERVER_RESTART');
+    }
+
+    // Wait for auto-reconnect and fresh perception from restarted server
+    await new Promise((r) => setTimeout(r, 350));
+    expect(authCalls).toBe(2);
+    expect(client.isConnected()).toBe(true);
+    expect(client.getStatus().continentId).toBe('wilds-beta');
+
+    // Because server reset cleared lastAckedEventSeq, new low eventSeq=2 MUST be acked!
+    mock.receivedMessages.length = 0;
+    await client.act({ type: 'idle' });
+    const postRestartAction = mock.receivedMessages.find((m) => m.type === 'action');
+    expect(postRestartAction?.ackEventSeq).toBe(2);
+
+    // Heartbeat MUST stay alive after reconnect (not killed by old socket close)
+    await new Promise((r) => setTimeout(r, 600));
+    expect(pingCounts[1] ?? 0).toBeGreaterThanOrEqual(1);
+
+    // McpBridge readyPromise: tool calls arriving before connect resolves wait cleanly!
+    const delayedClient = new WorldAgentClient({
+      wsUrl: mock.wsUrl,
+      token: 'wld_live_valid_token_123456',
+      autoReconnect: false,
+    });
+    cleanups.push(() => delayedClient.close());
+    const readyPromise = new Promise<void>((resolve) => setTimeout(resolve, 120)).then(() =>
+      delayedClient.connect(),
+    );
+
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const out: Array<Record<string, unknown>> = [];
+    stdout.on('data', (chunk: Buffer | string) => {
+      const lines = (typeof chunk === 'string' ? chunk : chunk.toString('utf8'))
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0);
+      for (const l of lines) out.push(JSON.parse(l) as Record<string, unknown>);
+    });
+    const bridge = new McpBridgeServer({
+      client: delayedClient,
+      input: stdin,
+      output: stdout,
+      readyPromise,
+    });
+    bridge.start();
+    cleanups.push(async () => bridge.stop());
+
+    // Send world_act immediately BEFORE delayedClient finishes connecting
+    stdin.write(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 99,
+        method: 'tools/call',
+        params: { name: 'world_act', arguments: { action: { type: 'idle' } } },
+      })}\n`,
+    );
+
+    const deadline = Date.now() + 2000;
+    while (!out.some((r) => r.id === 99) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const res99 = out.find((r) => r.id === 99);
+    expect(res99).toBeDefined();
+    const res99Body = JSON.parse(
+      (res99!.result as { content: Array<{ text: string }> }).content[0]!.text,
+    ) as { ok: boolean; code: string };
+    expect(res99Body.ok).toBe(true);
+    expect(res99Body.code).toBe('OK');
+  });
 });
