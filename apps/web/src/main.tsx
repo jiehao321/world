@@ -1,12 +1,13 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { WORLD_PROTOCOL_VERSION } from '@world/shared';
+import { App } from './App.js';
+import './styles.css';
 
 const rootEl = document.getElementById('root');
 if (rootEl) {
   createRoot(rootEl).render(
     <StrictMode>
-      <main>World {WORLD_PROTOCOL_VERSION}</main>
+      <App />
     </StrictMode>,
   );
 }
