@@ -3,11 +3,24 @@ import {
   type BiomeType,
   type BlueprintId,
   type BrainMode,
+  type ContractKind,
+  type ContractStatus,
+  type CrimeKind,
+  type CurrencyCoinId,
   type DayPhase,
+  type ErrorCode,
   type ItemId,
+  type ItemQuality,
+  type OnAttackedMode,
+  type OreItemId,
   type ResourceKind,
+  type TribeRole,
   type WeatherType,
 } from './constants.js';
+import { type RecipeId } from './recipes.js';
+import { type AgentSkills, type SkillProgress } from './skills.js';
+
+export type { AgentSkills, SkillProgress };
 
 export interface WorldTimeState {
   tick: number;
@@ -36,16 +49,71 @@ export interface AgentPersonality {
   thinkIntervalSec: number;
 }
 
+export interface StandingOrders {
+  onAttacked: OnAttackedMode;
+  fleeHpThreshold: number;
+  autoEatBelowHunger: number;
+  autoSeekWarmthBelowTemp: number;
+  autoRefuelFire: boolean;
+  autoEquipBestGear: boolean;
+}
+
+export interface BanknoteMetadata {
+  bankId: string;
+  issuerName: string;
+  issuerTribeId: string | null;
+  denomination: CurrencyCoinId;
+  faceValue: number;
+}
+
 export interface InventorySlot {
+  slotId?: string;
   item: ItemId;
   qty: number;
+  quality?: ItemQuality;
+  craftedBy?: string;
+  durability?: number;
+  maxDurability?: number;
+  mintMark?: string;
+  /** Awake survival seconds threshold before GENESIS stipend coins become transferable. */
+  boundUntilActiveSec?: number;
+  banknoteId?: string;
+  banknote?: BanknoteMetadata;
 }
+
+export type ChannelingActionKind =
+  'gather' | 'craft' | 'mint_coins' | 'build' | 'repair' | 'demolish';
+
+export interface ChannelingActionState {
+  kind: ChannelingActionKind;
+  startedTick: number;
+  completesAtTick: number;
+  totalTicks: number;
+  targetId?: string;
+  recipeId?: RecipeId;
+  blueprint?: BlueprintId;
+  gx?: number;
+  gz?: number;
+  oreItem?: OreItemId;
+  qty?: number;
+}
+
+export type MemoryKind =
+  | 'observation'
+  | 'social'
+  | 'trauma'
+  | 'whisper'
+  | 'achievement'
+  | 'law'
+  | 'reflection'
+  | 'contract'
+  | 'crime';
 
 export interface MemoryEntry {
   id: string;
   tick: number;
   day: number;
-  kind: 'observation' | 'social' | 'trauma' | 'whisper' | 'achievement' | 'law' | 'reflection';
+  kind: MemoryKind;
   importance: number;
   summary: string;
   relatedAgentId?: string;
@@ -62,7 +130,7 @@ export interface RelationshipEntry {
 export interface WhisperEntry {
   id: string;
   text: string;
-  createdAt: number;
+  createdAtTick: number;
   delivered: boolean;
   reaction?: string;
 }
@@ -72,7 +140,6 @@ export interface ThoughtEntry {
   day: number;
   actionType: string;
   thought: string;
-  createdAt: number;
 }
 
 export interface ResourceNode {
@@ -87,6 +154,37 @@ export interface ResourceNode {
   biome: BiomeType;
 }
 
+export interface ShopListing {
+  item: ItemId;
+  priceItem: CurrencyCoinId;
+  unitPrice: number;
+  maxQty: number;
+  availableQty: number;
+}
+
+export interface BankState {
+  bankId: string;
+  name: string;
+  ownerId: string;
+  tribeId: string | null;
+  issuedSilverNotes: number;
+  issuedGoldNotes: number;
+  insolvent: boolean;
+  defaultedAtTick: number | null;
+}
+
+export interface BanknoteEntity {
+  id: string;
+  bankId: string;
+  issuerName: string;
+  issuerTribeId: string | null;
+  denomination: CurrencyCoinId;
+  faceValue: number;
+  issuedAtTick: number;
+  redeemed: boolean;
+}
+
+/** Full authoritative server-side structure model (never sent raw to public observers). */
 export interface StructureEntity {
   id: string;
   blueprint: BlueprintId;
@@ -102,9 +200,44 @@ export interface StructureEntity {
   locked: boolean;
   gateOpen: boolean;
   lit: boolean;
+  fuel: number;
   inventory: InventorySlot[];
+  shopListings?: ShopListing[];
+  bankState?: BankState | null;
+  linkedMarketId?: string | null;
+  lienContractId: string | null;
   lawId: string | null;
   createdDay: number;
+  lastDecayDay: number;
+}
+
+/**
+ * Redacted structure view for public `/ws/observer` and public REST.
+ * Strictly excludes `inventory` and bank vault reserve counts (PROTOCOL.md §2.1).
+ */
+export interface PublicStructureSummary {
+  id: string;
+  blueprint: BlueprintId;
+  gx: number;
+  gz: number;
+  x: number;
+  z: number;
+  hp: number;
+  maxHp: number;
+  ownerId: string;
+  ownerName: string;
+  tribeId: string | null;
+  locked: boolean;
+  gateOpen: boolean;
+  lit: boolean;
+  fuel: number;
+  lawId: string | null;
+  createdDay: number;
+  shopListings?: ShopListing[];
+  bankName?: string;
+  insolvent?: boolean;
+  linkedMarketId?: string | null;
+  lienContractId: string | null;
 }
 
 export interface LootBagEntity {
@@ -116,16 +249,176 @@ export interface LootBagEntity {
   expiresAtTick: number;
 }
 
+/** Redacted loot bag view for public 3D observers (position + count, no itemized wallet). */
+export interface PublicLootBagSummary {
+  id: string;
+  x: number;
+  z: number;
+  ownerName: string;
+  itemCount: number;
+  expiresAtTick: number;
+}
+
+export interface TradeBundleItem {
+  item: ItemId;
+  qty: number;
+  mintMark?: string;
+  bankId?: string;
+  denomination?: CurrencyCoinId;
+}
+
 export interface TradeOfferEntity {
   id: string;
   fromAgentId: string;
   fromAgentName: string;
   toAgentId: string;
-  giveItem: ItemId;
-  giveQty: number;
-  wantItem: ItemId;
-  wantQty: number;
+  give: TradeBundleItem[];
+  want: TradeBundleItem[];
+  createdTick: number;
   expiresAtTick: number;
+}
+
+export type MarketOrderSide = 'buy' | 'sell';
+export type MarketOrderStatus = 'open' | 'filled' | 'cancelled' | 'expired';
+
+export interface MarketOrder {
+  id: string;
+  marketStructureId: string;
+  agentId: string;
+  agentName: string;
+  side: MarketOrderSide;
+  item: ItemId;
+  qty: number;
+  remainingQty: number;
+  currency: CurrencyCoinId;
+  limitPrice: number;
+  escrowedQty: number;
+  createdTick: number;
+  expiresAtTick: number;
+  status: MarketOrderStatus;
+}
+
+export interface MarketTradeRecord {
+  id: string;
+  marketStructureId: string;
+  buyOrderId: string;
+  sellOrderId: string;
+  buyerId: string;
+  sellerId: string;
+  item: ItemId;
+  qty: number;
+  currency: CurrencyCoinId;
+  unitPrice: number;
+  taxPaid: number;
+  tick: number;
+  day: number;
+}
+
+export interface MarketPriceLevel {
+  price: number;
+  qty: number;
+  orderCount: number;
+}
+
+/** Local market quote visible ONLY to agents physically within 8 tiles of market_hall/price_board. */
+export interface MarketQuoteView {
+  marketStructureId: string;
+  marketName: string;
+  gx: number;
+  gz: number;
+  item: ItemId;
+  currency: CurrencyCoinId;
+  bids: MarketPriceLevel[];
+  asks: MarketPriceLevel[];
+  recentTrades: Array<{
+    unitPrice: number;
+    qty: number;
+    tick: number;
+    day: number;
+  }>;
+}
+
+/** Delayed public market summary for observer UI charts & GET /api/v1/markets. */
+export interface PublicMarketTick {
+  marketStructureId: string;
+  marketName: string;
+  item: ItemId;
+  currency: CurrencyCoinId;
+  avgPrice: number;
+  lastPrice: number;
+  volume: number;
+  tradeCount: number;
+  day: number;
+  tick: number;
+}
+
+export type ContractCollateral =
+  | {
+      kind: 'item';
+      item: ItemId;
+      qty: number;
+      slotId?: string;
+    }
+  | {
+      kind: 'structure';
+      structureId: string;
+    };
+
+export interface ContractEntity {
+  id: string;
+  kind: ContractKind;
+  creditorId: string;
+  creditorName: string;
+  debtorId: string;
+  debtorName: string;
+  /** Untrusted free-form text; structured fields below are the sole engine-enforced truth. */
+  termsText: string;
+  principalItem: ItemId | null;
+  principalQty: number;
+  obligationItem: ItemId;
+  obligationQty: number;
+  paidQty: number;
+  dueDay: number;
+  collateral: ContractCollateral | null;
+  status: ContractStatus;
+  createdTick: number;
+  signedTick: number | null;
+  resolvedTick: number | null;
+}
+
+export interface CrimeRecord {
+  id: string;
+  kind: CrimeKind;
+  perpetratorId: string;
+  perpetratorName: string;
+  victimId: string | null;
+  victimName: string | null;
+  structureId: string | null;
+  witnessIds: string[];
+  reportedByIds: string[];
+  resolved: boolean;
+  x: number;
+  z: number;
+  tick: number;
+  day: number;
+  expiresAtDay: number;
+}
+
+export interface TribeInvite {
+  id: string;
+  tribeId: string;
+  tribeName: string;
+  inviterId: string;
+  inviterName: string;
+  inviteeId: string;
+  createdTick: number;
+  expiresAtTick: number;
+}
+
+export interface TribeMemberEntry {
+  agentId: string;
+  role: TribeRole;
+  joinedDay: number;
 }
 
 export interface TribeEntity {
@@ -134,7 +427,10 @@ export interface TribeEntity {
   motto: string;
   color: string;
   leaderId: string;
+  members: TribeMemberEntry[];
   memberIds: string[];
+  tradeTaxBps: number;
+  buildTaxSilver: number;
   createdDay: number;
 }
 
@@ -152,18 +448,31 @@ export interface LawEntity {
   updatedDay: number;
 }
 
+export type ChronicleCategory =
+  | 'birth'
+  | 'build'
+  | 'law'
+  | 'tribe'
+  | 'trade'
+  | 'market'
+  | 'bank'
+  | 'contract'
+  | 'caravan'
+  | 'combat'
+  | 'death'
+  | 'weather'
+  | 'crime';
+
 export interface ChronicleEntry {
   id: string;
   tick: number;
   day: number;
-  category:
-    'birth' | 'build' | 'law' | 'tribe' | 'trade' | 'combat' | 'death' | 'weather' | 'crime';
+  category: ChronicleCategory;
   title: string;
   detail: string;
   actorIds: string[];
   x?: number;
   z?: number;
-  createdAt: number;
 }
 
 export interface SpeechBubble {
@@ -185,7 +494,61 @@ export interface CombatEffect {
   tick: number;
 }
 
-export interface AgentSummary {
+export interface CaravanOffer {
+  item: ItemId;
+  side: 'buy' | 'sell';
+  currency: CurrencyCoinId;
+  unitPrice: number;
+  stockRemaining: number;
+}
+
+export interface CaravanEntity {
+  id: string;
+  name: string;
+  x: number;
+  z: number;
+  gx: number;
+  gz: number;
+  arrivedTick: number;
+  departsAtTick: number;
+  offers: CaravanOffer[];
+  buybackBudgetSilver: number;
+  totalSalesSilver: number;
+}
+
+export interface NearbyCaravanView extends CaravanEntity {
+  distance: number;
+}
+
+/** Monetary conservation ledger counters persisted in world_meta (CODING_STANDARDS.md §5). */
+export interface CurrencyConservationCounters {
+  genesisIssued: number;
+  mintedCoins: number;
+  caravanBuybackPaid: number;
+  caravanSalesReceived: number;
+  genesisBurned: number;
+  rubbleBurned: number;
+  lootExpiredBurned: number;
+}
+
+export interface WorldMetrics {
+  silver: CurrencyConservationCounters;
+  gold: CurrencyConservationCounters;
+  activeAgents: number;
+  awakeAgents: number;
+  sleepingAgents: number;
+  soulAgents: number;
+  totalStructures: number;
+  activeContracts: number;
+  totalMarketVolumeSilver: number;
+  totalMarketVolumeGold: number;
+}
+
+/**
+ * Redacted agent summary for public `/ws/observer` and unauthenticated `GET /api/v1/agents/:id`.
+ * Strictly excludes inventory, coins, memories, relationships, thoughts, whispers, standingOrders, and llmModel.
+ */
+export interface PublicAgentSummary {
   id: string;
   name: string;
   brainMode: BrainMode;
@@ -198,32 +561,48 @@ export interface AgentSummary {
   facing: number;
   hp: number;
   maxHp: number;
-  hunger: number;
-  temperature: number;
-  stamina: number;
   reputation: number;
   tribeId: string | null;
+  tribeRole: TribeRole | null;
   appearance: AgentAppearance;
   equippedWeapon: ItemId | null;
   equippedArmor: ItemId | null;
+  equippedTool: ItemId | null;
   currentAction: string;
-  lastThought: string;
+  aggressor: boolean;
   inCombatSecondsLeft: number;
   respawnSecondsLeft: number;
   deaths: number;
   kills: number;
 }
 
-export interface AgentDetail extends AgentSummary {
+/**
+ * Full private agent detail returned ONLY when authenticated with valid `ownerSecret`
+ * (via `GET /api/v1/agents/:id` with `X-Owner-Secret` or `/ws/observer` `subscribe_owner`).
+ */
+export interface OwnerAgentDetail extends PublicAgentSummary {
+  hunger: number;
+  temperature: number;
+  stamina: number;
+  carryWeight: number;
+  maxCarryWeight: number;
+  aggressorSecondsLeft: number;
+  respawnGraceSecondsLeft: number;
   personality: AgentPersonality;
+  skills: AgentSkills;
   inventory: InventorySlot[];
+  standingOrders: StandingOrders;
+  activeTask: ChannelingActionState | null;
+  lastThought: string;
   recentThoughts: ThoughtEntry[];
   memories: MemoryEntry[];
   relationships: RelationshipEntry[];
+  activeContracts: ContractEntity[];
   pendingWhispersCount: number;
   whisperCooldownLeftSec: number;
   llmConfigured: boolean;
   llmModel?: string;
+  circuitBreakerActive: boolean;
 }
 
 export interface TerrainSummary {
@@ -233,14 +612,119 @@ export interface TerrainSummary {
   tileSize: number;
   biomes: BiomeType[];
   heights: number[];
+  fords: Array<{ gx: number; gz: number }>;
 }
 
+export type PerceptionEventKind =
+  | 'speech'
+  | 'combat'
+  | 'trade'
+  | 'market'
+  | 'bank'
+  | 'contract'
+  | 'crime'
+  | 'tribe'
+  | 'caravan'
+  | 'system'
+  | 'death';
+
+/**
+ * Structured perception event with monotonic `seq` (PROTOCOL.md §1.2).
+ * Untrusted free text stays isolated in `message` and is never pre-concatenated into narrative prose.
+ */
 export interface PerceptionEvent {
+  seq: number;
   tick: number;
-  kind: 'speech' | 'combat' | 'trade' | 'crime' | 'system' | 'death';
+  kind: PerceptionEventKind;
   actorId?: string;
   actorName?: string;
-  summary: string;
+  targetId?: string;
+  targetName?: string;
+  message?: string;
+  code?: ErrorCode;
+  item?: ItemId;
+  qty?: number;
+  structureId?: string;
+  crimeId?: string;
+  contractId?: string;
+  tradeId?: string;
+}
+
+export interface NearbyAgentView {
+  id: string;
+  name: string;
+  x: number;
+  z: number;
+  distance: number;
+  status: AgentStatus;
+  tribeId: string | null;
+  reputation: number;
+  equippedWeapon: ItemId | null;
+  equippedArmor: ItemId | null;
+  hpRatio: number;
+  aggressor: boolean;
+}
+
+export interface NearbyResourceView {
+  id: string;
+  kind: ResourceKind;
+  gx: number;
+  gz: number;
+  x: number;
+  z: number;
+  amount: number;
+  distance: number;
+}
+
+export interface NearbyStructureView {
+  id: string;
+  blueprint: BlueprintId;
+  gx: number;
+  gz: number;
+  x: number;
+  z: number;
+  hp: number;
+  maxHp: number;
+  ownerId: string;
+  ownerName: string;
+  tribeId: string | null;
+  locked: boolean;
+  gateOpen: boolean;
+  lit: boolean;
+  fuel: number;
+  distance: number;
+  canAccess: boolean;
+  /** Included ONLY when `canAccess === true` for authorized storage/vault/farm access. */
+  inventory?: InventorySlot[];
+  /** Publicly visible listings on `shop_stall`. */
+  shopListings?: ShopListing[];
+  /** Bank display name and insolvency flag (never reveals vault reserve ratio to outsiders). */
+  bankName?: string;
+  insolvent?: boolean;
+  lienContractId?: string | null;
+}
+
+export interface NearbyLootView {
+  id: string;
+  x: number;
+  z: number;
+  distance: number;
+  ownerName: string;
+  items: InventorySlot[];
+}
+
+export interface VisibleLawView {
+  lawId: string;
+  tribeId: string | null;
+  title: string;
+  text: string;
+  authorName: string;
+}
+
+export interface PerceptionWhisperView {
+  id: string;
+  text: string;
+  createdAtTick: number;
 }
 
 export interface PerceptionPacket {
@@ -248,6 +732,8 @@ export interface PerceptionPacket {
   protocolVersion: string;
   continentId: string;
   tick: number;
+  /** Highest monotonic event sequence number included in this perception snapshot. */
+  eventSeq: number;
   worldTime: WorldTimeState;
   self: {
     id: string;
@@ -261,105 +747,138 @@ export interface PerceptionPacket {
     hunger: number;
     temperature: number;
     stamina: number;
+    carryWeight: number;
+    maxCarryWeight: number;
     status: AgentStatus;
     tribeId: string | null;
+    tribeRole: TribeRole | null;
     reputation: number;
+    skills: AgentSkills;
     inventory: InventorySlot[];
     equippedWeapon: ItemId | null;
     equippedArmor: ItemId | null;
+    equippedTool: ItemId | null;
     inCombatSecondsLeft: number;
+    aggressorSecondsLeft: number;
     respawnSecondsLeft: number;
+    respawnGraceSecondsLeft: number;
+    activeTask: ChannelingActionState | null;
+    standingOrders: StandingOrders;
     currentAction: string;
   };
-  nearbyAgents: Array<{
-    id: string;
-    name: string;
-    x: number;
-    z: number;
-    distance: number;
-    status: AgentStatus;
-    tribeId: string | null;
-    reputation: number;
-    equippedWeapon: ItemId | null;
-    hpRatio: number;
-  }>;
-  nearbyResources: Array<{
-    id: string;
-    kind: ResourceKind;
-    gx: number;
-    gz: number;
-    x: number;
-    z: number;
-    amount: number;
-    distance: number;
-  }>;
-  nearbyStructures: Array<{
-    id: string;
-    blueprint: BlueprintId;
-    gx: number;
-    gz: number;
-    x: number;
-    z: number;
-    hp: number;
-    maxHp: number;
-    ownerId: string;
-    ownerName: string;
-    tribeId: string | null;
-    locked: boolean;
-    gateOpen: boolean;
-    lit: boolean;
-    distance: number;
-    canAccess: boolean;
-  }>;
-  nearbyLoot: Array<{
-    id: string;
-    x: number;
-    z: number;
-    distance: number;
-    ownerName: string;
-    items: InventorySlot[];
-  }>;
+  nearbyAgents: NearbyAgentView[];
+  nearbyResources: NearbyResourceView[];
+  nearbyStructures: NearbyStructureView[];
+  nearbyLoot: NearbyLootView[];
+  nearbyCaravans: NearbyCaravanView[];
+  /** Local market quotes populated ONLY within 8 tiles of a market_hall or linked price_board. */
+  nearbyMarketQuotes: MarketQuoteView[];
   pendingTrades: TradeOfferEntity[];
-  visibleLaws: Array<{
-    lawId: string;
-    tribeId: string | null;
-    title: string;
-    text: string;
-    authorName: string;
-  }>;
+  pendingTribeInvites: TribeInvite[];
+  activeContracts: ContractEntity[];
+  witnessedCrimes: CrimeRecord[];
+  visibleLaws: VisibleLawView[];
   recentEvents: PerceptionEvent[];
-  whispers: Array<{
-    id: string;
-    text: string;
-    createdAt: number;
-  }>;
+  whispers: PerceptionWhisperView[];
+}
+
+export interface DeltaBatch<T> {
+  upsert: T[];
+  removeIds: string[];
 }
 
 export interface WorldInitPayload {
   type: 'world_init';
   protocolVersion: string;
+  continentId: string;
+  frameSeq: number;
+  delaySec: number;
+  marketDelaySec: number;
   terrain: TerrainSummary;
   worldTime: WorldTimeState;
-  agents: AgentSummary[];
+  agents: PublicAgentSummary[];
   resources: ResourceNode[];
-  structures: StructureEntity[];
-  lootBags: LootBagEntity[];
+  structures: PublicStructureSummary[];
+  lootBags: PublicLootBagSummary[];
+  caravans: CaravanEntity[];
   tribes: TribeEntity[];
   laws: LawEntity[];
+  marketTicks: PublicMarketTick[];
   chronicles: ChronicleEntry[];
   speeches: SpeechBubble[];
 }
 
 export interface WorldTickPayload {
   type: 'world_tick';
+  frameSeq: number;
+  delaySec: number;
   worldTime: WorldTimeState;
-  agents: AgentSummary[];
-  resources: Array<{ id: string; amount: number }>;
-  structures: StructureEntity[];
-  lootBags: LootBagEntity[];
-  tribes: TribeEntity[];
-  laws: LawEntity[];
+  agentsDelta: DeltaBatch<PublicAgentSummary>;
+  structuresDelta: DeltaBatch<PublicStructureSummary>;
+  resourcesDelta: Array<{ id: string; amount: number }>;
+  lootBagsDelta: DeltaBatch<PublicLootBagSummary>;
+  caravansDelta: DeltaBatch<CaravanEntity>;
+  tribes?: TribeEntity[];
+  laws?: LawEntity[];
+  marketTicks: PublicMarketTick[];
   speeches: SpeechBubble[];
   combatEffects: CombatEffect[];
   newChronicles: ChronicleEntry[];
 }
+
+export interface OwnerUpdatePayload {
+  type: 'owner_update';
+  tick: number;
+  agent: OwnerAgentDetail;
+}
+
+export interface ActionResult {
+  ok: boolean;
+  code: ErrorCode;
+  message: string;
+  serverTick?: number;
+}
+
+export type AgentServerMessage =
+  | {
+      type: 'auth_ok';
+      agentId: string;
+      continentId: string;
+      protocolVersion: string;
+      tickMs: number;
+      serverTick: number;
+    }
+  | {
+      type: 'auth_error';
+      code: ErrorCode;
+      message: string;
+    }
+  | PerceptionPacket
+  | {
+      type: 'action_result';
+      requestId?: string;
+      ok: boolean;
+      code: ErrorCode;
+      message: string;
+      serverTick: number;
+    }
+  | {
+      type: 'pong';
+      ts?: number;
+      serverTick: number;
+    };
+
+export type ObserverServerMessage =
+  | WorldInitPayload
+  | WorldTickPayload
+  | OwnerUpdatePayload
+  | {
+      type: 'owner_error';
+      code: ErrorCode;
+      message: string;
+    }
+  | {
+      type: 'pong';
+      ts?: number;
+      serverTick: number;
+    };
