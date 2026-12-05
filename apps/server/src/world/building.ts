@@ -43,6 +43,8 @@ import {
   syncEquippedPointers,
   takeMatchingItems,
 } from './inventory.js';
+import { syncShopListingAvailability } from './shops.js';
+import { findNearestTribeTreasuryWithCapacity } from './tax.js';
 import {
   tileKey,
   type ServerAgentRecord,
@@ -73,15 +75,6 @@ function findCoveringBoundaryStones(
     }
   }
   return hits;
-}
-
-function findTribeTreasury(state: WorldRuntimeState, tribeId: string): StructureEntity | null {
-  for (const structure of state.structures.values()) {
-    if (structure.blueprint === 'treasury' && structure.hp > 0 && structure.tribeId === tribeId) {
-      return structure;
-    }
-  }
-  return null;
 }
 
 function isOwnerOrTribeOfficer(agent: ServerAgentRecord, structure: StructureEntity): boolean {
@@ -275,7 +268,14 @@ function validateBuildPreconditions(
   if (ownTribeStone && ownTribeStone.tribeId !== null) {
     const tribe = state.tribes.get(ownTribeStone.tribeId);
     if (tribe && tribe.buildTaxSilver > 0 && tribe.leaderId !== agent.id) {
-      const treasury = findTribeTreasury(state, tribe.id);
+      const treasury = findNearestTribeTreasuryWithCapacity(
+        state,
+        tribe.id,
+        agent.x,
+        agent.z,
+        'silver_coin',
+        tribe.buildTaxSilver,
+      );
       if (treasury) {
         buildTaxSilver = tribe.buildTaxSilver;
         treasuryId = treasury.id;
@@ -501,6 +501,21 @@ export function completeBuildChannel(ctx: WorldExtensionContext, agent: ServerAg
     farmGrowSec: 0,
     lastTowerFireTick: -1000,
   });
+
+  // If a market_hall was just built, auto-link any nearby unlinked price_board within 16 tiles
+  if (task.blueprint === 'market_hall') {
+    for (const s of state.structures.values()) {
+      if (
+        s.blueprint === 'price_board' &&
+        s.hp > 0 &&
+        s.linkedMarketId === null &&
+        distance2D(s.x, s.z, pos.x, pos.z) <= PRICE_BOARD_LINK_RADIUS
+      ) {
+        s.linkedMarketId = structId;
+        state.dirty.markUpsert('structures', s.id);
+      }
+    }
+  }
 
   const xpRes = applySkillXp(agent.skills, 'building', SKILL_XP_BUILD);
   agent.skills = xpRes.skills;
@@ -1190,6 +1205,7 @@ export function executeStoreItem(
   for (const s of taken.taken) {
     addSlotToInventory(structure.inventory, s, state.idGen);
   }
+  syncShopListingAvailability(structure);
   syncEquippedPointers(agent);
   if (
     agent.activeTask?.kind === 'gather' &&
@@ -1284,6 +1300,7 @@ export function executeTakeItem(
   for (const s of taken.taken) {
     addSlotToInventory(agent.inventory, s, state.idGen);
   }
+  syncShopListingAvailability(structure);
 
   // Record vault withdrawal audit log for treasury & bank (GAME_DESIGN.md §6.4 & PROTOCOL.md §1.3)
   if (bp.restrictedVaultAccess) {

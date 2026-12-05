@@ -261,6 +261,12 @@ export function takeMatchingItems(
     const takeQty = Math.min(remaining, slot.qty);
     const piece = cloneSlot(slot);
     piece.qty = takeQty;
+    if (
+      piece.boundUntilActiveSec !== undefined &&
+      !isSlotBoundGenesis(piece, filter.activeSurvivalSec ?? 0)
+    ) {
+      delete piece.boundUntilActiveSec;
+    }
     taken.push(piece);
     slot.qty -= takeQty;
     remaining -= takeQty;

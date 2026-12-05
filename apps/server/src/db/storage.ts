@@ -792,6 +792,7 @@ export class SqliteWorldStorage implements WorldPersister {
     const extra: PersistedWorldMeta['extra'] = {
       lastProcessedDay: state.lastProcessedDay,
       blizzardOccurredOnDay: state.blizzardOccurredOnDay,
+      orderEscrow: Object.fromEntries(state.orderEscrow.entries()),
       marketClaims: Object.fromEntries(state.marketClaims.entries()),
       contractEscrow: Object.fromEntries(state.contractEscrow.entries()),
     };

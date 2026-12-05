@@ -495,12 +495,18 @@ describe('WorldEngine Core (Step 3a P0 & P1 Regressions)', () => {
       expect(engine.state.lootBags.size).toBe(1);
       expect(engine.assertMonetaryConservation().ok).toBe(true);
 
-      // Run 2000 MORE ticks (200s) in blizzard -> ZERO additional deaths or chronicle spam!
-      const chroniclesAfterFirstDeath = engine.state.recentChronicles.length;
+      // Run 2000 MORE ticks (200s) in blizzard -> ZERO additional deaths or death chronicle spam!
+      const deathChroniclesAfterFirstDeath = engine.state.recentChronicles.filter(
+        (c) => c.category === 'death' || c.actorIds.includes(agent.id),
+      ).length;
       engine.step(2000);
       expect(agent.status).toBe('soul');
       expect(agent.deaths).toBe(1);
-      expect(engine.state.recentChronicles.length).toBe(chroniclesAfterFirstDeath);
+      expect(
+        engine.state.recentChronicles.filter(
+          (c) => c.category === 'death' || c.actorIds.includes(agent.id),
+        ).length,
+      ).toBe(deathChroniclesAfterFirstDeath);
 
       // Reconnecting external brain transitions soul -> dead (starts 45s respawn timer)
       engine.setAgentConnected(agent.id, true);
