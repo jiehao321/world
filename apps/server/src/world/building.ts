@@ -1196,16 +1196,20 @@ export function executeStoreItem(
     };
   }
 
-  // Personal shop_stall inventory is strictly owner-only while locked (prevents tribe member theft/wash-trading!)
+  // Personal shop_stall inventory is strictly owner-only while locked; bank/treasury vaults require vault access!
   const canStore =
     structure.blueprint === 'shop_stall'
       ? structure.ownerId === agent.id || !structure.locked
-      : canAccessStructure(structure, agent.id, agent.tribeId);
+      : bp.restrictedVaultAccess
+        ? canAccessVaultStructure(structure, agent.id, agent.tribeId, agent.tribeRole)
+        : canAccessStructure(structure, agent.id, agent.tribeId);
   if (!canStore) {
     return {
       ok: false,
-      code: ERROR_CODES.NO_PERMISSION,
-      message: `没有权限向此${bp.name}存入物品。`,
+      code: bp.restrictedVaultAccess ? ERROR_CODES.ROLE_FORBIDDEN : ERROR_CODES.NO_PERMISSION,
+      message: bp.restrictedVaultAccess
+        ? `仅所有者或部落首领/长老可直接向 ${bp.name} 存入物资（存款换票请使用 bank_deposit）。`
+        : `没有权限向此${bp.name}存入物品。`,
       serverTick: state.tick,
     };
   }

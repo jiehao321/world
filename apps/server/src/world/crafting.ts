@@ -490,7 +490,7 @@ export function startMintCoinsChannel(
 
   const oreCheck = checkItemAvailability(
     agent.inventory,
-    { item: oreItem, allowBoundGenesis: true },
+    { item: oreItem, allowBoundGenesis: false, activeSurvivalSec: agent.activeSurvivalSec },
     qty,
   );
   if (!oreCheck.ok) {
@@ -567,7 +567,7 @@ export function completeMintCoinsChannel(
 
   const taken = takeMatchingItems(
     agent.inventory,
-    { item: task.oreItem, allowBoundGenesis: true },
+    { item: task.oreItem, allowBoundGenesis: false, activeSurvivalSec: agent.activeSurvivalSec },
     task.qty,
   );
   if (!taken.ok) {
