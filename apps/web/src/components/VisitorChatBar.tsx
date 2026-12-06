@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Footprints, MapPin, MessageCircle, Send, Sparkles, X } from 'lucide-react';
+import { Footprints, MapPin, MessageCircle, Send, Sparkles, Users, X } from 'lucide-react';
 import { type VisitorTelemetry } from '../engine/WorldScene.js';
+import { type VisitorContactRecord } from '../store/observerExtras.js';
 
 export interface VisitorChatEntry {
   id: string;
@@ -8,6 +9,7 @@ export interface VisitorChatEntry {
   isSelf: boolean;
   text: string;
   archetype?: string;
+  gossipHint?: string;
 }
 
 export interface VisitorChatBarProps {
@@ -18,16 +20,25 @@ export interface VisitorChatBarProps {
   lockedTargetId: string | null;
   busy: boolean;
   recentLogs: readonly VisitorChatEntry[];
+  contacts: readonly VisitorContactRecord[];
+  onWalkToAgent: (agentId: string) => void;
   onSendChat: (message: string, targetAgentId?: string) => void;
   onExitVisitor: () => void;
 }
 
 const QUICK_PROMPTS = [
   '你好！今天在忙什么？',
+  '最近城里有什么八卦传闻？',
   '星城今天行情怎么样？',
-  '推荐附近好吃的！',
   '城里今天有什么头条新闻？',
 ] as const;
+
+const MOOD_LABELS: Record<VisitorContactRecord['mood'], { label: string; tone: string }> = {
+  warm: { label: '热络', tone: 'warm' },
+  neutral: { label: '平和', tone: 'neutral' },
+  guarded: { label: '谨慎', tone: 'guarded' },
+  hostile: { label: '冷峻', tone: 'hostile' },
+};
 
 export function VisitorChatBar({
   visitor,
@@ -37,11 +48,14 @@ export function VisitorChatBar({
   lockedTargetId,
   busy,
   recentLogs,
+  contacts,
+  onWalkToAgent,
   onSendChat,
   onExitVisitor,
 }: VisitorChatBarProps) {
   const [text, setText] = useState('');
   const [editingName, setEditingName] = useState(false);
+  const [contactsOpen, setContactsOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const activeTargetName = lockedTargetName ?? visitor.nearestAgentName;
@@ -69,6 +83,86 @@ export function VisitorChatBar({
 
   return (
     <section className="visitor-chat-shell ink-panel" aria-label="访客街区对话栏">
+      {/* Floating Contact Book Drawer */}
+      {contactsOpen && (
+        <aside className="visitor-contacts-drawer ink-panel" aria-label="星城熟人名片册">
+          <div className="visitor-contacts-head">
+            <div className="visitor-contacts-title">
+              <Users size={13} color="#facc15" />
+              <span>熟人名片册 · 已结识 {contacts.length} 位星城居民</span>
+            </div>
+            <button
+              type="button"
+              className="btn-brass-icon"
+              onClick={() => setContactsOpen(false)}
+              aria-label="收起名片册"
+            >
+              <X size={12} />
+            </button>
+          </div>
+
+          {contacts.length === 0 ? (
+            <div className="visitor-contacts-empty">
+              走近任意像素居民搭讪聊天，即可解锁 TA 的人设标签、近期心声与星城街头传闻！
+            </div>
+          ) : (
+            <div className="visitor-contacts-list">
+              {contacts.map((c) => {
+                const moodMeta = MOOD_LABELS[c.mood];
+                return (
+                  <div key={c.agentId} className="visitor-contact-card">
+                    <div className="visitor-contact-top">
+                      <div className="visitor-contact-id">
+                        <strong>{c.name}</strong>
+                        <span className="visitor-contact-arch">{c.archetype}</span>
+                        <span className={`visitor-mood-pill ${moodMeta.tone}`}>
+                          {moodMeta.label}
+                        </span>
+                        <span className="visitor-contact-meta mono">
+                          {c.lastDistrict} · 聊过 {c.chatCount} 次
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-imperial"
+                        onClick={() => {
+                          onWalkToAgent(c.agentId);
+                          setContactsOpen(false);
+                        }}
+                      >
+                        <Footprints size={11} />
+                        <span>走去聊</span>
+                      </button>
+                    </div>
+
+                    {c.traits.length > 0 && (
+                      <div className="visitor-contact-traits">
+                        {c.traits.map((trait) => (
+                          <span key={trait} className="visitor-trait-tag">
+                            {trait}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {c.gossipHints.length > 0 && (
+                      <div className="visitor-contact-gossip">
+                        {c.gossipHints.slice(0, 2).map((hint, idx) => (
+                          <div key={idx} className="visitor-gossip-item">
+                            <Sparkles size={10} color="#facc15" />
+                            <span>{hint}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </aside>
+      )}
+
       <div className="visitor-chat-head">
         <div className="visitor-chat-meta">
           <span className="visitor-badge">
@@ -115,15 +209,27 @@ export function VisitorChatBar({
           )}
         </div>
 
-        <button
-          type="button"
-          className="visitor-exit-btn"
-          onClick={onExitVisitor}
-          title="退出访客模式，恢复自由观察视角"
-        >
-          <X size={12} />
-          <span>退出逛街</span>
-        </button>
+        <div className="visitor-head-actions">
+          <button
+            type="button"
+            className={`visitor-contacts-btn ${contactsOpen ? 'active' : ''}`}
+            onClick={() => setContactsOpen((v) => !v)}
+            title="打开已结识的星城居民名片与解锁传闻"
+          >
+            <Users size={11} />
+            <span>熟人名片 ({contacts.length})</span>
+          </button>
+
+          <button
+            type="button"
+            className="visitor-exit-btn"
+            onClick={onExitVisitor}
+            title="退出访客模式，恢复自由观察视角"
+          >
+            <X size={12} />
+            <span>退出逛街</span>
+          </button>
+        </div>
       </div>
 
       {recentLogs.length > 0 && (
@@ -133,11 +239,19 @@ export function VisitorChatBar({
               key={entry.id}
               className={`visitor-log-line ${entry.isSelf ? 'self' : 'resident'}`}
             >
-              <span className="visitor-log-speaker">
-                {entry.speaker}
-                {entry.archetype ? ` (${entry.archetype})` : ''}：
-              </span>
-              <span className="visitor-log-text">{entry.text}</span>
+              <div>
+                <span className="visitor-log-speaker">
+                  {entry.speaker}
+                  {entry.archetype ? ` (${entry.archetype})` : ''}：
+                </span>
+                <span className="visitor-log-text">{entry.text}</span>
+              </div>
+              {entry.gossipHint && (
+                <div className="visitor-log-gossip">
+                  <Sparkles size={10} color="#facc15" />
+                  <span>情报解锁：{entry.gossipHint}</span>
+                </div>
+              )}
             </div>
           ))}
         </div>

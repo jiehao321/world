@@ -525,8 +525,8 @@ export function executeCreateTribe(
 
   ctx.addChronicle({
     category: 'tribe',
-    title: `${founder.name} 创立了部落「${name}」`,
-    detail: `第 ${worldTime.day} 天，${founder.name} 竖起旗帜建立「${name}」，箴言：${motto}。`,
+    title: `${founder.name} 创立了商会「${name}」`,
+    detail: `第 ${worldTime.day} 天，${founder.name} 挂牌成立商会「${name}」，宣言：${motto.replace(/[。.]+$/u, '')}。`,
     actorIds: [founder.id],
     x: founder.x,
     z: founder.z,
@@ -535,7 +535,7 @@ export function executeCreateTribe(
   return {
     ok: true,
     code: ERROR_CODES.OK,
-    message: `成功创立部落「${name}」，你已成为部落首领。`,
+    message: `成功创立商会「${name}」，你已成为会长。`,
     serverTick: state.tick,
   };
 }
@@ -698,8 +698,8 @@ export function executeAcceptInvite(
 
   ctx.addChronicle({
     category: 'tribe',
-    title: `${agent.name} 加入部落「${tribe.name}」`,
-    detail: `第 ${worldTime.day} 天，${agent.name} 接受邀请正式加入部落「${tribe.name}」。`,
+    title: `${agent.name} 加入商会「${tribe.name}」`,
+    detail: `第 ${worldTime.day} 天，${agent.name} 接受邀请正式加入商会「${tribe.name}」。`,
     actorIds: [agent.id, matchedInvite.inviterId],
     x: agent.x,
     z: agent.z,
@@ -708,7 +708,7 @@ export function executeAcceptInvite(
   return {
     ok: true,
     code: ERROR_CODES.OK,
-    message: `成功加入部落「${tribe.name}」。`,
+    message: `成功加入商会「${tribe.name}」。`,
     serverTick: state.tick,
   };
 }
@@ -768,8 +768,8 @@ export function executeKickMember(
 
   ctx.addChronicle({
     category: 'tribe',
-    title: `${target.name} 被逐出部落「${tribe.name}」`,
-    detail: `第 ${worldTime.day} 天，${actor.name} 将 ${target.name} 踢出部落「${tribe.name}」。`,
+    title: `${target.name} 被移出商会「${tribe.name}」`,
+    detail: `第 ${worldTime.day} 天，${actor.name} 将 ${target.name} 移出商会「${tribe.name}」。`,
     actorIds: [actor.id, target.id],
     x: actor.x,
     z: actor.z,
@@ -828,8 +828,8 @@ export function executeLeaveTribe(
 
     ctx.addChronicle({
       category: 'tribe',
-      title: `部落「${tribe.name}」正式解散`,
-      detail: `第 ${worldTime.day} 天，最后一名成员 ${agent.name} 离开，部落「${tribe.name}」宣告解散。`,
+      title: `商会「${tribe.name}」正式解散`,
+      detail: `第 ${worldTime.day} 天，最后一名成员 ${agent.name} 离开，商会「${tribe.name}」宣告解散。`,
       actorIds: [agent.id],
       x: agent.x,
       z: agent.z,
@@ -838,7 +838,7 @@ export function executeLeaveTribe(
     return {
       ok: true,
       code: ERROR_CODES.OK,
-      message: `你已离开并解散部落「${tribe.name}」。`,
+      message: `你已离开并解散商会「${tribe.name}」。`,
       serverTick: state.tick,
     };
   }
@@ -1063,8 +1063,8 @@ export function executeInscribeLaw(
   state.dirty.markUpsert('laws', law.id);
   ctx.addChronicle({
     category: 'law',
-    title: `${actor.name} 颁布法典《${title}》`,
-    detail: `第 ${worldTime.day} 天，${actor.name} 在法典石碑上刻录了《${title}》。`,
+    title: `${actor.name} 颁布市政法案《${title}》`,
+    detail: `第 ${worldTime.day} 天，${actor.name} 在市政法案公示屏发布了《${title}》。`,
     actorIds: [actor.id],
     x: stele.x,
     z: stele.z,
@@ -1073,7 +1073,7 @@ export function executeInscribeLaw(
   return {
     ok: true,
     code: ERROR_CODES.OK,
-    message: `已在法典石碑刻录《${title}》。`,
+    message: `已在市政法案公示屏发布《${title}》。`,
     serverTick: state.tick,
   };
 }
