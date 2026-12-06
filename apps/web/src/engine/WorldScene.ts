@@ -43,6 +43,12 @@ export interface CameraTelemetry {
   readonly yawDeg: number;
   readonly altitude: number;
   readonly lookAt: LookAtTarget | null;
+  readonly viewportBounds?: {
+    readonly minGx: number;
+    readonly maxGx: number;
+    readonly minGz: number;
+    readonly maxGz: number;
+  };
 }
 
 export interface VisitorTelemetry {
@@ -59,6 +65,7 @@ export interface VisitorTelemetry {
 
 export interface WorldSceneCallbacks {
   onSelectEntity?: (entity: SelectedEntity | null) => void;
+  onEnterBuilding?: (buildingId: string, linkedStructureId: string | null) => void;
   onWebglFallback?: (reason: string) => void;
   onCameraTelemetry?: (telemetry: CameraTelemetry) => void;
   onVisitorTelemetry?: (visitor: VisitorTelemetry) => void;
@@ -399,6 +406,9 @@ export class WorldScene {
   private visitorGz = 34.4;
   private visitorDestGx: number | null = null;
   private visitorDestGz: number | null = null;
+  private visitorPath: Array<{ gx: number; gz: number }> = [];
+  private pendingEnterBuilding: { buildingId: string; linkedStructureId: string | null } | null =
+    null;
   private visitorDir: SpriteDirection = 'down';
   private visitorWalkPhase = 0;
   private visitorIsMoving = false;
@@ -600,25 +610,14 @@ export class WorldScene {
       this.followAgentId = null;
       this.visitorDestGx = null;
       this.visitorDestGz = null;
-      // Spawn cleanly near current camera center on open plaza/sidewalk (never tucked behind a building roof!)
+      this.visitorPath = [];
+      this.pendingEnterBuilding = null;
+      // Spawn cleanly near current camera center on a verified open walkable tile (never inside building walls or water!)
       const candGx = Math.max(4, Math.min(60, this.camX / CELL));
       const candGz = Math.max(4, Math.min(60, this.camY / CELL));
-      const nearOpenPlaza =
-        this.isWalkableVisitorTile(candGx, candGz) &&
-        !Array.from(this.structures.values()).some(
-          (s) => Math.abs(s.gx + 0.5 - candGx) < 2.2 && candGz < s.gz + 1.2 && candGz > s.gz - 3.5,
-        );
-      if (nearOpenPlaza) {
-        this.visitorGx = candGx;
-        this.visitorGz = candGz;
-      } else {
-        this.visitorGx = Math.max(4, Math.min(60, candGx));
-        this.visitorGz = Math.max(4, Math.min(60, Math.min(29.3, candGz + 3.2)));
-        if (!this.isWalkableVisitorTile(this.visitorGx, this.visitorGz)) {
-          this.visitorGx = 31.5;
-          this.visitorGz = 34.4;
-        }
-      }
+      const safeStart = this.findNearestWalkableVisitorPoint(candGx, candGz);
+      this.visitorGx = safeStart.gx;
+      this.visitorGz = safeStart.gz;
       this.targetZoom = 1.32;
       this.targetCamX = this.visitorGx * CELL;
       this.targetCamY = this.visitorGz * CELL;
@@ -626,6 +625,8 @@ export class WorldScene {
     } else if (!active) {
       this.visitorDestGx = null;
       this.visitorDestGz = null;
+      this.visitorPath = [];
+      this.pendingEnterBuilding = null;
       this.visitorIsMoving = false;
       this.visitorSpeech = null;
     }
@@ -656,17 +657,192 @@ export class WorldScene {
     if (!this.visitorActive) return;
     const gridSize = this.terrain?.gridSize ?? 64;
     const { gx, gz } = worldToGridFloat(wx, wz, gridSize);
-    this.visitorDestGx = Math.max(3, Math.min(gridSize - 3, gx));
-    this.visitorDestGz = Math.max(3, Math.min(gridSize - 3, gz + 1.2));
+    this.pendingEnterBuilding = null;
+    this.routeVisitorTo(gx, gz + 1.1);
   }
 
-  private isWalkableVisitorTile(gx: number, gz: number): boolean {
+  /** Instantly rides Star City Metro to a destination tile (cleanly placing Visitor & camera at the station plaza!) */
+  teleportToStationTile(gx: number, gz: number): void {
+    const safe = this.findNearestWalkableVisitorPoint(gx + 0.5, gz + 0.5);
+    if (this.visitorActive) {
+      this.visitorGx = safe.gx;
+      this.visitorGz = safe.gz;
+      this.visitorPath = [];
+      this.visitorDestGx = null;
+      this.visitorDestGz = null;
+      this.pendingEnterBuilding = null;
+      this.visitorIsMoving = false;
+      this.emitVisitorTelemetry(true);
+    }
+    this.followAgentId = null;
+    this.targetCamX = safe.gx * CELL;
+    this.targetCamY = safe.gz * CELL;
+    this.targetZoom = Math.max(this.targetZoom, 1.12);
+    this.clampCamera();
+    this.emitTelemetry(true);
+  }
+
+  private isSolidGridTile(ix: number, iz: number): boolean {
     const layout = this.cityLayout;
-    if (!layout) return true;
-    const ix = Math.floor(gx);
-    const iz = Math.floor(gz);
-    if (ix < 2 || iz < 2 || ix >= layout.gridSize - 2 || iz >= layout.gridSize - 2) return false;
-    return layout.surfaces[iz * layout.gridSize + ix] !== 'water';
+    if (!layout) return false;
+    if (ix < 2 || iz < 2 || ix >= layout.gridSize - 2 || iz >= layout.gridSize - 2) return true;
+    return layout.solidGrid[iz * layout.gridSize + ix] === 1;
+  }
+
+  /**
+   * True circular-clearance collision test for Visitor Avatar (`radius = 0.24` tiles)
+   * against all 48 buildings, Mirror Pond, East Canal, Roundabout Fountain, food trucks & blocking structures!
+   */
+  private isWalkableVisitorTile(gx: number, gz: number): boolean {
+    const r = 0.24;
+    return (
+      !this.isSolidGridTile(Math.floor(gx - r), Math.floor(gz - r)) &&
+      !this.isSolidGridTile(Math.floor(gx + r), Math.floor(gz - r)) &&
+      !this.isSolidGridTile(Math.floor(gx - r), Math.floor(gz + r)) &&
+      !this.isSolidGridTile(Math.floor(gx + r), Math.floor(gz + r))
+    );
+  }
+
+  private findNearestWalkableVisitorPoint(gx: number, gz: number): { gx: number; gz: number } {
+    if (this.isWalkableVisitorTile(gx, gz)) return { gx, gz };
+    const baseX = Math.floor(gx);
+    const baseZ = Math.floor(gz);
+    for (let rad = 1; rad <= 8; rad += 1) {
+      for (let dz = -rad; dz <= rad; dz += 1) {
+        for (let dx = -rad; dx <= rad; dx += 1) {
+          if (Math.abs(dx) !== rad && Math.abs(dz) !== rad) continue;
+          const tx = baseX + dx + 0.5;
+          const tz = baseZ + dz + 0.5;
+          if (this.isWalkableVisitorTile(tx, tz)) return { gx: tx, gz: tz };
+        }
+      }
+    }
+    return { gx: 31.5, gz: 34.5 };
+  }
+
+  /** Fast 64x64 8-directional A* with anti-corner-cutting so Visitor walks smoothly AROUND buildings & ponds! */
+  private routeVisitorTo(targetGx: number, targetGz: number): void {
+    const layout = this.cityLayout;
+    if (!layout) return;
+    const g = layout.gridSize;
+    const goalPt = this.findNearestWalkableVisitorPoint(
+      Math.max(3, Math.min(g - 3, targetGx)),
+      Math.max(3, Math.min(g - 3, targetGz)),
+    );
+    const startIx = Math.max(2, Math.min(g - 3, Math.floor(this.visitorGx)));
+    const startIz = Math.max(2, Math.min(g - 3, Math.floor(this.visitorGz)));
+    const goalIx = Math.max(2, Math.min(g - 3, Math.floor(goalPt.gx)));
+    const goalIz = Math.max(2, Math.min(g - 3, Math.floor(goalPt.gz)));
+
+    if (startIx === goalIx && startIz === goalIz) {
+      this.visitorPath = [{ gx: goalPt.gx, gz: goalPt.gz }];
+      this.visitorDestGx = goalPt.gx;
+      this.visitorDestGz = goalPt.gz;
+      return;
+    }
+
+    const total = g * g;
+    const startIdx = startIz * g + startIx;
+    const goalIdx = goalIz * g + goalIx;
+    const gScore = new Float32Array(total);
+    gScore.fill(Infinity);
+    const fScore = new Float32Array(total);
+    fScore.fill(Infinity);
+    const cameFrom = new Int32Array(total);
+    cameFrom.fill(-1);
+    const closed = new Uint8Array(total);
+    const inOpen = new Uint8Array(total);
+    const open: number[] = [startIdx];
+
+    const heur = (ax: number, az: number, bx: number, bz: number): number => {
+      const dx = Math.abs(ax - bx);
+      const dz = Math.abs(az - bz);
+      return Math.max(dx, dz) + (Math.SQRT2 - 1) * Math.min(dx, dz);
+    };
+
+    gScore[startIdx] = 0;
+    fScore[startIdx] = heur(startIx, startIz, goalIx, goalIz);
+    inOpen[startIdx] = 1;
+
+    const dirs: ReadonlyArray<readonly [number, number, number]> = [
+      [1, 0, 1],
+      [-1, 0, 1],
+      [0, 1, 1],
+      [0, -1, 1],
+      [1, 1, Math.SQRT2],
+      [1, -1, Math.SQRT2],
+      [-1, 1, Math.SQRT2],
+      [-1, -1, Math.SQRT2],
+    ];
+
+    let found = false;
+    while (open.length > 0) {
+      let bestPos = 0;
+      let bestF = fScore[open[0]!] ?? Infinity;
+      for (let i = 1; i < open.length; i += 1) {
+        const fi = fScore[open[i]!] ?? Infinity;
+        if (fi < bestF) {
+          bestF = fi;
+          bestPos = i;
+        }
+      }
+      const cur = open[bestPos]!;
+      open[bestPos] = open[open.length - 1]!;
+      open.pop();
+      inOpen[cur] = 0;
+
+      if (cur === goalIdx) {
+        found = true;
+        break;
+      }
+      closed[cur] = 1;
+
+      const cx = cur % g;
+      const cz = Math.floor(cur / g);
+      const curG = gScore[cur] ?? Infinity;
+
+      for (const [dx, dz, cost] of dirs) {
+        const nx = cx + dx;
+        const nz = cz + dz;
+        if (nx < 2 || nz < 2 || nx >= g - 2 || nz >= g - 2) continue;
+        const nIdx = nz * g + nx;
+        if (closed[nIdx] === 1 || layout.solidGrid[nIdx] === 1) continue;
+        if (dx !== 0 && dz !== 0) {
+          if (
+            layout.solidGrid[cz * g + (cx + dx)] === 1 ||
+            layout.solidGrid[(cz + dz) * g + cx] === 1
+          ) {
+            continue;
+          }
+        }
+        const tentG = curG + cost;
+        if (tentG < (gScore[nIdx] ?? Infinity)) {
+          cameFrom[nIdx] = cur;
+          gScore[nIdx] = tentG;
+          fScore[nIdx] = tentG + heur(nx, nz, goalIx, goalIz);
+          if (inOpen[nIdx] === 0) {
+            open.push(nIdx);
+            inOpen[nIdx] = 1;
+          }
+        }
+      }
+    }
+
+    if (!found) return;
+
+    const rev: Array<{ gx: number; gz: number }> = [];
+    let cursor = goalIdx;
+    while (cursor !== startIdx && cursor >= 0) {
+      rev.push({ gx: (cursor % g) + 0.5, gz: Math.floor(cursor / g) + 0.5 });
+      cursor = cameFrom[cursor] ?? -1;
+    }
+    rev.reverse();
+    if (rev.length > 0) {
+      rev[rev.length - 1] = { gx: goalPt.gx, gz: goalPt.gz };
+    }
+    this.visitorPath = rev;
+    this.visitorDestGx = goalPt.gx;
+    this.visitorDestGz = goalPt.gz;
   }
 
   dispose(): void {
@@ -1222,27 +1398,48 @@ export class WorldScene {
       const cssY = e.clientY - rect.top;
       const hit = this.pickAtClient(cssX, cssY);
       if (hit) {
+        if (hit.kind === 'building') {
+          const b = this.cityLayout?.buildings.find((item) => item.id === hit.id);
+          const linkedId = hit.linkedStructureId ?? null;
+          if (this.visitorActive && b?.doorTile) {
+            const doorX = b.doorTile.gx + 0.5;
+            const doorZ = b.doorTile.gz + 0.5;
+            const distToDoor = Math.hypot(doorX - this.visitorGx, doorZ - this.visitorGz);
+            if (distToDoor <= 1.8) {
+              this.pendingEnterBuilding = null;
+              this.visitorPath = [];
+              this.visitorDestGx = null;
+              this.visitorDestGz = null;
+              this.callbacks.onEnterBuilding?.(hit.id, linkedId);
+            } else {
+              this.pendingEnterBuilding = { buildingId: hit.id, linkedStructureId: linkedId };
+              this.routeVisitorTo(doorX, doorZ);
+            }
+          } else {
+            this.selectedEntity = hit;
+            this.callbacks.onEnterBuilding?.(hit.id, linkedId);
+          }
+          return;
+        }
         this.selectedEntity = hit;
         this.callbacks.onSelectEntity?.(hit);
         if (this.visitorActive && hit.kind === 'agent') {
           const rec = this.agents.get(hit.id);
-          if (rec && Math.hypot(rec.curGx - this.visitorGx, rec.curGz - this.visitorGz) > 3.2) {
-            this.visitorDestGx = rec.curGx;
-            this.visitorDestGz = rec.curGz + 1.1;
+          if (rec && Math.hypot(rec.curGx - this.visitorGx, rec.curGz - this.visitorGz) > 3.0) {
+            this.pendingEnterBuilding = null;
+            this.routeVisitorTo(rec.curGx, rec.curGz + 1.0);
           }
         }
       } else if (this.visitorActive) {
-        // Click-to-walk right to any dry spot on the street/plaza/park!
+        // Click-to-walk via solid-obstacle A* around all buildings, ponds & fountains!
         const viewW = Math.max(1, this.container.clientWidth);
         const viewH = Math.max(1, this.container.clientHeight);
         const worldPxX = (cssX - viewW * 0.5) / this.zoom + this.camX;
         const worldPxY = (cssY - viewH * 0.5) / this.zoom + this.camY;
         const destGx = Math.max(3, Math.min(61, worldPxX / CELL));
         const destGz = Math.max(3, Math.min(61, worldPxY / CELL));
-        if (this.isWalkableVisitorTile(destGx, destGz)) {
-          this.visitorDestGx = destGx;
-          this.visitorDestGz = destGz;
-        }
+        this.pendingEnterBuilding = null;
+        this.routeVisitorTo(destGx, destGz);
       } else {
         this.selectedEntity = null;
         this.callbacks.onSelectEntity?.(null);
@@ -1330,28 +1527,50 @@ export class WorldScene {
     if (this.pressedKeys.has('d') || this.pressedKeys.has('arrowright')) moveX += 1;
 
     if (this.visitorActive) {
-      const walkSpeedTiles = 4.8;
+      const walkSpeedTiles = 4.9;
       if (moveX !== 0 || moveY !== 0) {
         this.visitorDestGx = null;
         this.visitorDestGz = null;
+        this.visitorPath = [];
+        this.pendingEnterBuilding = null;
         const len = Math.hypot(moveX, moveY);
         const vx = (moveX / len) * walkSpeedTiles * dt;
         const vz = (moveY / len) * walkSpeedTiles * dt;
         const nextGx = Math.max(3, Math.min(61, this.visitorGx + vx));
         const nextGz = Math.max(3, Math.min(61, this.visitorGz + vz));
-        if (this.isWalkableVisitorTile(nextGx, this.visitorGz)) this.visitorGx = nextGx;
-        if (this.isWalkableVisitorTile(this.visitorGx, nextGz)) this.visitorGz = nextGz;
+        let movedAny = false;
+        if (this.isWalkableVisitorTile(nextGx, this.visitorGz)) {
+          this.visitorGx = nextGx;
+          movedAny = true;
+        }
+        if (this.isWalkableVisitorTile(this.visitorGx, nextGz)) {
+          this.visitorGz = nextGz;
+          movedAny = true;
+        }
         this.visitorDir = deltaToDir(vx, vz, this.visitorDir);
-        this.visitorWalkPhase += dt * 9.0;
-        this.visitorIsMoving = true;
-      } else if (this.visitorDestGx !== null && this.visitorDestGz !== null) {
-        const dx = this.visitorDestGx - this.visitorGx;
-        const dz = this.visitorDestGz - this.visitorGz;
+        if (movedAny) {
+          this.visitorWalkPhase += dt * 9.0;
+        }
+        this.visitorIsMoving = movedAny;
+      } else if (this.visitorPath.length > 0) {
+        const wp = this.visitorPath[0]!;
+        const dx = wp.gx - this.visitorGx;
+        const dz = wp.gz - this.visitorGz;
         const dist = Math.hypot(dx, dz);
         if (dist <= 0.14) {
-          this.visitorDestGx = null;
-          this.visitorDestGz = null;
-          this.visitorIsMoving = false;
+          this.visitorGx = wp.gx;
+          this.visitorGz = wp.gz;
+          this.visitorPath.shift();
+          if (this.visitorPath.length === 0) {
+            this.visitorDestGx = null;
+            this.visitorDestGz = null;
+            this.visitorIsMoving = false;
+            if (this.pendingEnterBuilding) {
+              const target = this.pendingEnterBuilding;
+              this.pendingEnterBuilding = null;
+              this.callbacks.onEnterBuilding?.(target.buildingId, target.linkedStructureId);
+            }
+          }
         } else {
           const step = Math.min(dist, walkSpeedTiles * dt);
           const vx = (dx / dist) * step;
@@ -1365,8 +1584,10 @@ export class WorldScene {
             this.visitorWalkPhase += dt * 9.0;
             this.visitorIsMoving = true;
           } else {
+            this.visitorPath = [];
             this.visitorDestGx = null;
             this.visitorDestGz = null;
+            this.pendingEnterBuilding = null;
             this.visitorIsMoving = false;
           }
         }
@@ -1408,9 +1629,51 @@ export class WorldScene {
       }
     }
 
-    // 3. Smooth looping City Buses & Colored Sedans along avenues & ring road!
+    // 3. Pedestrian-Yielding City Buses & Colored Sedans (smoothly brake for crossing citizens, visitor & cars ahead!)
     if (this.cityLayout) {
       for (const car of this.cityLayout.vehicles) {
+        const fwdX = car.dir === 'r' ? 1 : car.dir === 'l' ? -1 : 0;
+        const fwdZ = car.dir === 'd' ? 1 : car.dir === 'u' ? -1 : 0;
+        const isInBrakingCone = (
+          tx: number,
+          tz: number,
+          maxAhead: number,
+          lateral: number,
+        ): boolean => {
+          const rx = tx - car.gx;
+          const rz = tz - car.gz;
+          const ahead = rx * fwdX + rz * fwdZ;
+          const side = Math.abs(rx * fwdZ - rz * fwdX);
+          return ahead > 0.25 && ahead <= maxAhead && side <= lateral;
+        };
+
+        let shouldBrake = false;
+        const pedAhead = car.kind === 'bus' ? 2.1 : 1.7;
+        for (const rec of this.agents.values()) {
+          if (rec.data.status !== 'awake') continue;
+          if (isInBrakingCone(rec.curGx, rec.curGz, pedAhead, 0.95)) {
+            shouldBrake = true;
+            break;
+          }
+        }
+        if (!shouldBrake && this.visitorActive) {
+          if (isInBrakingCone(this.visitorGx, this.visitorGz, pedAhead, 0.95)) {
+            shouldBrake = true;
+          }
+        }
+        if (!shouldBrake) {
+          for (const other of this.cityLayout.vehicles) {
+            if (other.id === car.id) continue;
+            if (isInBrakingCone(other.gx, other.gz, 2.2, 0.7)) {
+              shouldBrake = true;
+              break;
+            }
+          }
+        }
+
+        car.braking = shouldBrake;
+        if (shouldBrake) continue;
+
         const a = car.loop[car.segIndex]!;
         const b = car.loop[(car.segIndex + 1) % car.loop.length]!;
         const segLen = Math.max(0.001, Math.hypot(b.gx - a.gx, b.gz - a.gz));
@@ -1589,7 +1852,25 @@ export class WorldScene {
     const gridSize = this.terrain?.gridSize ?? 64;
 
     if (layout) {
-      // 4a. Hand-Crafted 6-District Masterplan Buildings
+      // Pre-map live server structures fused onto permanent hero buildings so EVERY building is click-to-enter!
+      const fusedStructureByBuildingId = new Map<string, string>();
+      for (const s of this.structures.values()) {
+        let bestId: string | null = null;
+        let bestDist = 1.5;
+        for (const b of layout.buildings) {
+          if (!b.permanent) continue;
+          const d = Math.hypot(s.gx + 0.5 - b.gx, s.gz + 0.85 - b.gz);
+          if (d <= bestDist) {
+            bestDist = d;
+            bestId = b.id;
+          }
+        }
+        if (bestId && !fusedStructureByBuildingId.has(bestId)) {
+          fusedStructureByBuildingId.set(bestId, s.id);
+        }
+      }
+
+      // 4a. Hand-Crafted 6-District Masterplan Buildings (ALL 48 buildings clickable to enter 2.5D interiors!)
       for (const b of layout.buildings) {
         const wx = b.gx * CELL;
         const wy = b.gz * CELL;
@@ -1600,6 +1881,20 @@ export class WorldScene {
         const dh = Math.round((img.height / Math.max(1, img.width)) * dw);
         const drawX = Math.round(wx - dw * 0.5);
         const drawY = Math.round(wy - dh);
+        const linkedStructureId = fusedStructureByBuildingId.get(b.id) ?? null;
+        const isHoveredB =
+          this.hoveredEntity?.kind === 'building' && this.hoveredEntity.id === b.id;
+        const isSelectedB =
+          this.selectedEntity?.kind === 'building' && this.selectedEntity.id === b.id;
+
+        hitBoxes.push({
+          entity: { kind: 'building', id: b.id, linkedStructureId },
+          x: worldToScreenX(drawX + dw * 0.08),
+          y: worldToScreenY(drawY + dh * 0.12),
+          w: dw * 0.84 * this.zoom,
+          h: dh * 0.84 * this.zoom,
+          depth: wy,
+        });
 
         if (b.warmGlow) {
           nightLights.push({
@@ -1609,7 +1904,15 @@ export class WorldScene {
             color: 'rgba(255, 204, 112, 0.24)',
           });
         }
-        if (b.label && this.zoom >= 0.65) {
+        if (isHoveredB || isSelectedB) {
+          rooftopSigns.push({
+            wx,
+            wy: drawY - 4,
+            text: `▶ 进入 · ${b.name ?? b.label ?? '星城建筑'}`,
+            color: '#fde047',
+            priority: 0,
+          });
+        } else if (b.label && this.zoom >= 0.65) {
           rooftopSigns.push({
             wx,
             wy: drawY - 4,
@@ -1622,6 +1925,13 @@ export class WorldScene {
         drawables.push({
           depth: wy,
           draw: (c) => {
+            if (isHoveredB || isSelectedB) {
+              c.strokeStyle = isSelectedB ? '#38bdf8' : '#fde047';
+              c.fillStyle = isSelectedB ? 'rgba(56, 189, 248, 0.18)' : 'rgba(253, 224, 71, 0.16)';
+              c.lineWidth = 2.2;
+              c.fillRect(drawX - 3, wy - 20, dw + 6, 24);
+              c.strokeRect(drawX - 3, wy - 20, dw + 6, 24);
+            }
             // HD-2D directional ground cast shadow + crisp contact ambient occlusion
             c.fillStyle = `rgba(9, 16, 30, ${castShadowAlpha})`;
             c.beginPath();
@@ -1767,12 +2077,25 @@ export class WorldScene {
               c.restore();
             }
             c.drawImage(img, Math.round(wx - dw * 0.5), Math.round(wy - dh * 0.5), dw, dh);
+            // Glowing red brake taillights when politely yielding for a crossing pedestrian or vehicle!
+            if (car.braking) {
+              const bx = car.dir === 'r' ? wx - dw * 0.45 : car.dir === 'l' ? wx + dw * 0.45 : wx;
+              const by = car.dir === 'd' ? wy - dh * 0.44 : car.dir === 'u' ? wy + dh * 0.44 : wy;
+              c.fillStyle = '#ef4444';
+              if (car.dir === 'r' || car.dir === 'l') {
+                c.fillRect(Math.round(bx - 1.5), Math.round(by - 5), 3, 3);
+                c.fillRect(Math.round(bx - 1.5), Math.round(by + 2), 3, 3);
+              } else {
+                c.fillRect(Math.round(bx - 5), Math.round(by - 1.5), 3, 3);
+                c.fillRect(Math.round(bx + 2), Math.round(by - 1.5), 3, 3);
+              }
+            }
           },
         });
       }
     }
 
-    // 4d. Live Interactive Server Structures (seamlessly fused with permanent HD-2D hero landmarks!)
+    // 4d. Live Interactive Server Structures (fused hero structures already wired cleanly into 4a clickable buildings!)
     const permanentHeroes = layout ? layout.buildings.filter((b) => b.permanent) : [];
     for (const s of this.structures.values()) {
       const wx = (s.gx + 0.5) * CELL;
@@ -1783,47 +2106,15 @@ export class WorldScene {
         this.selectedEntity?.kind === 'structure' && this.selectedEntity.id === s.id;
       const isHovered = this.hoveredEntity?.kind === 'structure' && this.hoveredEntity.id === s.id;
 
-      // Check if this core live structure fuses 1:1 with a permanent HD-2D Masterplan Hero Landmark!
-      let fusedHero: (typeof permanentHeroes)[number] | null = null;
-      let bestHeroDist = 1.5;
+      // Skip drawing duplicate visual when fused 1:1 with a permanent Masterplan Hero Landmark in 4a
+      let isFusedHero = false;
       for (const hero of permanentHeroes) {
-        const d = Math.hypot(s.gx + 0.5 - hero.gx, s.gz + 0.85 - hero.gz);
-        if (d <= bestHeroDist) {
-          bestHeroDist = d;
-          fusedHero = hero;
+        if (Math.hypot(s.gx + 0.5 - hero.gx, s.gz + 0.85 - hero.gz) <= 1.5) {
+          isFusedHero = true;
+          break;
         }
       }
-
-      if (fusedHero) {
-        const heroImg = this.assets.get(fusedHero.asset);
-        const hdw = Math.round(fusedHero.drawW);
-        const hdh = heroImg ? Math.round((heroImg.height / Math.max(1, heroImg.width)) * hdw) : 96;
-        const hwx = fusedHero.gx * CELL;
-        const hwy = fusedHero.gz * CELL;
-        const hdx = Math.round(hwx - hdw * 0.5);
-        const hdy = Math.round(hwy - hdh);
-
-        hitBoxes.push({
-          entity: { kind: 'structure', id: s.id },
-          x: worldToScreenX(hdx + hdw * 0.08),
-          y: worldToScreenY(hdy + hdh * 0.1),
-          w: hdw * 0.84 * this.zoom,
-          h: hdh * 0.86 * this.zoom,
-          depth: hwy + 0.5,
-        });
-
-        if (isSelected || isHovered) {
-          drawables.push({
-            depth: hwy - 0.5,
-            draw: (c) => {
-              c.strokeStyle = isSelected ? '#38bdf8' : '#fde047';
-              c.fillStyle = isSelected ? 'rgba(56, 189, 248, 0.18)' : 'rgba(253, 224, 71, 0.14)';
-              c.lineWidth = 2.2;
-              c.fillRect(hdx - 4, hwy - 22, hdw + 8, 26);
-              c.strokeRect(hdx - 4, hwy - 22, hdw + 8, 26);
-            },
-          });
-        }
+      if (isFusedHero) {
         continue;
       }
 
@@ -2162,14 +2453,31 @@ export class WorldScene {
       const drawX = Math.round(vwx - spriteSize * 0.5);
       const drawY = Math.round(vwy - spriteSize + 4);
 
-      if (this.visitorDestGx !== null && this.visitorDestGz !== null) {
+      if (
+        this.visitorPath.length > 0 &&
+        this.visitorDestGx !== null &&
+        this.visitorDestGz !== null
+      ) {
+        const pathCopy = this.visitorPath.map((pt) => ({ x: pt.gx * CELL, y: pt.gz * CELL }));
         const dpx = this.visitorDestGx * CELL;
         const dpy = this.visitorDestGz * CELL;
         drawables.push({
           depth: dpy - 12,
           draw: (c) => {
+            // Subtle golden A* dotted footpath waypoints around buildings!
+            if (pathCopy.length > 1) {
+              c.save();
+              c.strokeStyle = 'rgba(250, 204, 21, 0.55)';
+              c.lineWidth = 2;
+              c.setLineDash([5, 5]);
+              c.beginPath();
+              c.moveTo(vwx, vwy);
+              for (const pt of pathCopy) c.lineTo(pt.x, pt.y);
+              c.stroke();
+              c.restore();
+            }
             const pulse = 7 + Math.sin(this.elapsedSec * 7) * 2.5;
-            c.strokeStyle = 'rgba(250, 204, 21, 0.85)';
+            c.strokeStyle = 'rgba(250, 204, 21, 0.9)';
             c.lineWidth = 2;
             c.beginPath();
             c.ellipse(dpx, dpy, pulse, pulse * 0.5, 0, 0, Math.PI * 2);
@@ -2510,11 +2818,22 @@ export class WorldScene {
     this.telemetryCooldown = 0.12;
 
     const zoomPct = Math.round(this.zoom * 100);
+    const viewW = Math.max(1, this.container.clientWidth);
+    const viewH = Math.max(1, this.container.clientHeight);
+    const halfW = (viewW * 0.5) / Math.max(0.5, this.zoom);
+    const halfH = (viewH * 0.5) / Math.max(0.5, this.zoom);
+    const viewportBounds = {
+      minGx: Math.max(0, Number(((this.camX - halfW) / CELL).toFixed(1))),
+      maxGx: Math.min(64, Number(((this.camX + halfW) / CELL).toFixed(1))),
+      minGz: Math.max(0, Number(((this.camY - halfH) / CELL).toFixed(1))),
+      maxGz: Math.min(64, Number(((this.camY + halfH) / CELL).toFixed(1))),
+    };
     const lookAt: LookAtTarget | null = this.hoveredEntity
       ? { entity: this.hoveredEntity, distance: 0 }
       : null;
     const lookSig = lookAt ? `${lookAt.entity.kind}:${lookAt.entity.id}` : 'none';
-    const sig = `${this.cameraMode}|${zoomPct}|${lookSig}`;
+    const camSig = `${Math.round(viewportBounds.minGx)}:${Math.round(viewportBounds.minGz)}:${Math.round(viewportBounds.maxGx)}`;
+    const sig = `${this.cameraMode}|${zoomPct}|${lookSig}|${camSig}`;
     if (!force && sig === this.lastTelemetrySig) return;
     this.lastTelemetrySig = sig;
 
@@ -2525,6 +2844,7 @@ export class WorldScene {
       yawDeg: 0,
       altitude: zoomPct,
       lookAt,
+      viewportBounds,
     });
     this.emitVisitorTelemetry(force);
   }

@@ -7,12 +7,15 @@ import {
   WORLD_SIZE,
   type BiomeType,
 } from '@world/shared';
+import { type CameraTelemetry, type VisitorTelemetry } from '../engine/WorldScene.js';
 import { type SelectedEntity, type WorldState } from '../store/worldStore.js';
 
 export interface MinimapProps {
   worldState: WorldState;
   selectedEntity: SelectedEntity | null;
   ownedAgentIds: ReadonlySet<string>;
+  visitor?: VisitorTelemetry;
+  viewportBounds?: CameraTelemetry['viewportBounds'];
   onFlyTo: (x: number, z: number) => void;
 }
 
@@ -42,7 +45,14 @@ function canvasToWorld(clientX: number, clientY: number, rect: DOMRect): { x: nu
   };
 }
 
-export function Minimap({ worldState, selectedEntity, ownedAgentIds, onFlyTo }: MinimapProps) {
+export function Minimap({
+  worldState,
+  selectedEntity,
+  ownedAgentIds,
+  visitor,
+  viewportBounds,
+  onFlyTo,
+}: MinimapProps) {
   const [collapsed, setCollapsed] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const terrainCacheRef = useRef<{ seed: number; canvas: HTMLCanvasElement } | null>(null);
@@ -205,12 +215,36 @@ export function Minimap({ worldState, selectedEntity, ownedAgentIds, onFlyTo }: 
       ctx.restore();
     }
 
+    // 5. Playable Pixel Visitor Avatar golden star marker!
+    if (visitor?.active) {
+      const { cx, cy } = worldToCanvas(visitor.x, visitor.z);
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4.2, 0, Math.PI * 2);
+      ctx.fillStyle = '#facc15';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+
+    // 6. Live Camera Viewport Frame
+    if (viewportBounds) {
+      const cellPx = CANVAS_PX / (worldState.terrain?.gridSize ?? 64);
+      const vx = viewportBounds.minGx * cellPx;
+      const vy = viewportBounds.minGz * cellPx;
+      const vw = Math.max(8, (viewportBounds.maxGx - viewportBounds.minGx) * cellPx);
+      const vh = Math.max(8, (viewportBounds.maxGz - viewportBounds.minGz) * cellPx);
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.72)';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(vx + 0.5, vy + 0.5, vw - 1, vh - 1);
+    }
+
     ctx.font = '600 9px system-ui, sans-serif';
     ctx.fillStyle = 'rgba(226, 232, 240, 0.68)';
     ctx.textAlign = 'center';
     ctx.fillText('北', CANVAS_PX * 0.5, 10);
     ctx.fillText('南', CANVAS_PX * 0.5, CANVAS_PX - 3);
-  }, [collapsed, worldState, selectedEntity, ownedAgentIds]);
+  }, [collapsed, worldState, selectedEntity, ownedAgentIds, visitor, viewportBounds]);
 
   const handleMapPointer = (clientX: number, clientY: number): void => {
     const canvas = canvasRef.current;

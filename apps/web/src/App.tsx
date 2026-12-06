@@ -5,6 +5,7 @@ import {
   type OwnerAgentDetail,
   type PublicAgentSummary,
 } from '@world/shared';
+import { BuildingInteriorModal } from './components/BuildingInteriorModal.js';
 import { ChroniclePanel } from './components/ChroniclePanel.js';
 import { CitizenDock } from './components/CitizenDock.js';
 import { CityPulsePanel } from './components/CityPulsePanel.js';
@@ -86,6 +87,10 @@ export function App() {
   const [cityPulse, setCityPulse] = useState<CityPulseSnapshot | null>(null);
 
   const [selectedEntity, setSelectedEntity] = useState<SelectedEntity | null>(null);
+  const [activeInterior, setActiveInterior] = useState<{
+    buildingId: string;
+    linkedStructureId: string | null;
+  } | null>(null);
   const [followAgentId, setFollowAgentId] = useState<string | null>(null);
   const [activeModal, setActiveModal] = useState<ActiveModal>('none');
   const [prefillExternalToken, setPrefillExternalToken] = useState('');
@@ -153,6 +158,10 @@ export function App() {
         setFollowAgentId((prev) =>
           entity && entity.kind === 'agent' && prev === entity.id ? prev : null,
         );
+      },
+      onEnterBuilding: (buildingId, linkedStructureId) => {
+        setSelectedEntity(null);
+        setActiveInterior({ buildingId, linkedStructureId });
       },
       onFollowStopped: () => {
         setFollowAgentId(null);
@@ -532,6 +541,8 @@ export function App() {
         worldState={worldState}
         selectedEntity={selectedEntity}
         ownedAgentIds={ownedAgentIds}
+        visitor={visitorTelemetry}
+        viewportBounds={telemetry.viewportBounds}
         onFlyTo={handleFlyTo}
       />
 
@@ -617,6 +628,42 @@ export function App() {
           worldState={worldState}
           onClose={() => setActiveModal('none')}
           onFlyTo={handleFlyTo}
+        />
+      )}
+
+      {activeInterior && (
+        <BuildingInteriorModal
+          buildingId={activeInterior.buildingId}
+          linkedStructureId={activeInterior.linkedStructureId}
+          worldState={worldState}
+          cityPulse={cityPulse}
+          visitorMode={visitorMode}
+          visitorName={visitorName}
+          onClose={() => setActiveInterior(null)}
+          onSelectAgent={handleSpectateAgent}
+          onOpenMarkets={() => {
+            setActiveInterior(null);
+            setActiveModal('markets');
+          }}
+          onOpenPulse={() => {
+            setActiveInterior(null);
+            setActiveModal('pulse');
+          }}
+          onOpenChronicles={() => {
+            setActiveInterior(null);
+            setActiveModal('chronicles');
+          }}
+          onMetroTravel={(gx, gz, stationName) => {
+            setActiveInterior(null);
+            sceneRef.current?.teleportToStationTile(gx, gz);
+            showToast(`🚇 已搭乘星城环线地铁抵达「${stationName}」！`);
+          }}
+          onTalkToAgent={(agent) => {
+            setActiveInterior(null);
+            setSelectedEntity({ kind: 'agent', id: agent.id });
+            void handleSendVisitorChat('你好！刚走进店里就遇到你了，今天在忙什么？', agent.id);
+          }}
+          onToast={showToast}
         />
       )}
 

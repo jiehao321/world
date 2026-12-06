@@ -1,5 +1,5 @@
 import { Building2, Coffee, Eye, Map as MapIcon, Trees, ZoomIn, ZoomOut } from 'lucide-react';
-import { BLUEPRINTS } from '@world/shared';
+import { BLUEPRINTS, getCityBuildingById } from '@world/shared';
 import { type CameraMode, type CameraTelemetry } from '../engine/WorldScene.js';
 import { type WorldState } from '../store/worldStore.js';
 
@@ -47,6 +47,9 @@ export function TacticalHudOverlay({
     if (entity.kind === 'agent') {
       const a = worldState.agents.get(entity.id);
       if (a) hoverLabel = `${a.name} · ${a.currentAction || '漫步星城'}`;
+    } else if (entity.kind === 'building') {
+      const b = getCityBuildingById(entity.id);
+      hoverLabel = b ? `▶ 点击进入 · ${b.name}` : '▶ 点击进入建筑';
     } else if (entity.kind === 'structure') {
       const s = worldState.structures.get(entity.id);
       if (s) {

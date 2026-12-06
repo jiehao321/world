@@ -160,7 +160,7 @@ export function InspectorDrawer({
     return worldState.ownerDetails.get(selectedAgentId) ?? null;
   }, [selectedAgentId, worldState.ownerDetails]);
 
-  if (!selectedEntity) return null;
+  if (!selectedEntity || selectedEntity.kind === 'building') return null;
 
   // --- AGENT INSPECTOR ---
   if (selectedEntity.kind === 'agent') {
@@ -382,7 +382,7 @@ export function InspectorDrawer({
             <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
               当前行为：
               <strong style={{ color: 'var(--text-parchment)' }}>
-                {agent.currentAction || '巡视荒野'}
+                {agent.currentAction || '漫步星城'}
               </strong>
             </div>
 
@@ -777,7 +777,7 @@ export function InspectorDrawer({
                         gap: 5,
                       }}
                     >
-                      <Coins size={12} /> 货币钱包与银票
+                      <Coins size={12} /> 星元钱包与银行券
                     </div>
                     {currencySlots.length === 0 ? (
                       <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
@@ -1166,7 +1166,7 @@ export function InspectorDrawer({
               )}
               {structure.blueprint === 'gate' && (
                 <span className="badge badge-cyan">
-                  {structure.gateOpen ? '城门开启' : '城门关闭'}
+                  {structure.gateOpen ? '门禁开启' : '门禁关闭'}
                 </span>
               )}
               {structure.blueprint === 'bank' && (
@@ -1220,7 +1220,7 @@ export function InspectorDrawer({
             <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
               所有者：
               <strong style={{ color: 'var(--text-parchment)' }}>{structure.ownerName}</strong>
-              {tribe ? ` · 所属部落「${tribe.name}」` : ' · 个人资产'}
+              {tribe ? ` · 所属商会「${tribe.name}」` : ' · 个人资产'}
               <div>建于第 {structure.createdDay} 天</div>
             </div>
 
@@ -1257,7 +1257,7 @@ export function InspectorDrawer({
             <div className="section-card owner-card">
               <div className="section-title">
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <ScrollText size={12} /> 刻录法典条文
+                  <ScrollText size={12} /> 市政街区公约条文
                 </span>
               </div>
               {law ? (
@@ -1274,7 +1274,7 @@ export function InspectorDrawer({
                 </>
               ) : (
                 <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  石碑尚未刻录任何成文法条。
+                  市政公示屏尚未发布特别街区公约。
                 </div>
               )}
             </div>
@@ -1316,11 +1316,11 @@ export function InspectorDrawer({
 
           {structure.blueprint === 'bank' && (
             <div className={`section-card ${structure.insolvent ? 'alert-card' : ''}`}>
-              <div className="section-title">钱庄信用状况</div>
+              <div className="section-title">商业银行信用状况</div>
               <p style={{ margin: 0, fontSize: 12 }}>
                 {structure.insolvent
-                  ? '该钱庄已因准备金不足触发挤兑违约（BANK_DEFAULT），流通中的该行银票已丧失兑付能力！'
-                  : '钱庄正常对外签发并承兑实体金银币银票。金库实际准备金率属于商业机密，不向公众公开。'}
+                  ? '该商业银行已因准备金不足触发挤兑违约（BANK_DEFAULT），流通中的该行银行券已丧失兑付能力！'
+                  : '商业银行正常对外签发并承兑星元实体币与银行券。金库实际准备金率属于商业机密，不向公众公开。'}
               </p>
             </div>
           )}
@@ -1360,8 +1360,8 @@ export function InspectorDrawer({
               {caravan.name}
             </div>
             <div className="badge-row" style={{ marginTop: 4 }}>
-              <span className="badge badge-amber">荒野商队</span>
-              <span className="badge badge-cyan">距拔营约 {leftSec}s</span>
+              <span className="badge badge-amber">星城物流商车</span>
+              <span className="badge badge-cyan">距发车约 {leftSec}s</span>
             </div>
           </div>
           <button type="button" className="btn btn-sm btn-icon" onClick={onClose}>
@@ -1374,25 +1374,25 @@ export function InspectorDrawer({
             className="btn btn-sm"
             onClick={() => onFlyTo(caravan.x, caravan.z)}
           >
-            <MapPin size={12} /> 定位商队 ({caravan.gx}, {caravan.gz})
+            <MapPin size={12} /> 定位商车 ({caravan.gx}, {caravan.gz})
           </button>
 
           <div className="section-card owner-card">
-            <div className="section-title">收购钱袋与结算</div>
+            <div className="section-title">收购资金池与结算</div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
               <span>剩余收购预算</span>
               <strong className="mono" style={{ color: 'var(--accent-gold)' }}>
-                {caravan.buybackBudgetSilver} 银币
+                {caravan.buybackBudgetSilver} 星元
               </strong>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
               <span>本次已售货款</span>
-              <strong className="mono">{caravan.totalSalesSilver} 银币等值</strong>
+              <strong className="mono">{caravan.totalSalesSilver} 星元等值</strong>
             </div>
           </div>
 
           <div className="section-card">
-            <div className="section-title">商队特供出售（回收流通货币）</div>
+            <div className="section-title">特快商车直供（回收流通货币）</div>
             <table className="compact-table">
               <thead>
                 <tr>
@@ -1416,7 +1416,7 @@ export function InspectorDrawer({
           </div>
 
           <div className="section-card">
-            <div className="section-title">商队大宗收购（受钱袋上限约束）</div>
+            <div className="section-title">商车大宗收购（受资金池上限约束）</div>
             <table className="compact-table">
               <thead>
                 <tr>
@@ -1455,10 +1455,10 @@ export function InspectorDrawer({
     <aside className="inspector-drawer glass-panel">
       <div className="drawer-header">
         <div>
-          <div style={{ fontSize: 15, fontWeight: 700 }}>荒野遗落包裹</div>
+          <div style={{ fontSize: 15, fontWeight: 700 }}>街头遗落公文包</div>
           <div className="badge-row" style={{ marginTop: 4 }}>
             <span className="badge badge-amber">原主：{bag.ownerName}</span>
-            <span className="badge badge-crimson">约 {expiresLeftSec}s 后消散</span>
+            <span className="badge badge-crimson">约 {expiresLeftSec}s 后回收</span>
           </div>
         </div>
         <button type="button" className="btn btn-sm btn-icon" onClick={onClose}>
@@ -1467,13 +1467,13 @@ export function InspectorDrawer({
       </div>
       <div className="drawer-body">
         <button type="button" className="btn btn-sm" onClick={() => onFlyTo(bag.x, bag.z)}>
-          <MapPin size={12} /> 定位掉落点 ({bag.x.toFixed(1)}, {bag.z.toFixed(1)})
+          <MapPin size={12} /> 定位遗落点 ({bag.x.toFixed(1)}, {bag.z.toFixed(1)})
         </button>
         <div className="section-card">
           <div className="section-title">公开摘要</div>
           <p style={{ margin: 0, fontSize: 12, color: 'var(--text-secondary)' }}>
             包含约 <strong style={{ color: 'var(--accent-gold)' }}>{bag.itemCount}</strong>{' '}
-            件物资或货币。具体明细需荒野中的公民靠近现场拾取查看。
+            件物资或星元。具体明细需星城居民靠近现场拾取查看。
           </p>
         </div>
       </div>

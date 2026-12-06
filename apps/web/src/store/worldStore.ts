@@ -26,6 +26,7 @@ import {
 export type SelectedEntity =
   | { kind: 'agent'; id: string }
   | { kind: 'structure'; id: string }
+  | { kind: 'building'; id: string; linkedStructureId?: string | null }
   | { kind: 'caravan'; id: string }
   | { kind: 'loot'; id: string };
 
