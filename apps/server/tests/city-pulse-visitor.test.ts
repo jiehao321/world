@@ -1,6 +1,13 @@
 import http from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DAY_DURATION_SECONDS, getCityPoiWorldPos } from '@world/shared';
+import {
+  DAY_DURATION_SECONDS,
+  classifyCityDistrict,
+  getCityPoiWorldPos,
+  isUrbanRoadTile,
+  isUrbanSolidObstacleTile,
+  worldToGrid,
+} from '@world/shared';
 import { BrainRunner } from '../src/brain/runner.js';
 import { loadServerConfig } from '../src/config.js';
 import { createHttpGateway } from '../src/gateway/http.js';
@@ -224,15 +231,39 @@ describe('Star City Urban Metropolis — P0 Economy/Clinic, P1 Civic Pulse & Vis
       random: () => 0.42,
     });
 
-    // Simulate 3 full game days (3 * 240s = 720s = 7200 ticks at 10 Hz)
+    // Verify ZERO raw wilderness resource nodes spawn on downtown roads, solid buildings, or concrete plazas
+    let badResources = 0;
+    for (const r of engine.state.resources.values()) {
+      const dist = classifyCityDistrict(r.gx, r.gz);
+      if (
+        isUrbanRoadTile(r.gx, r.gz) ||
+        isUrbanSolidObstacleTile(r.gx, r.gz) ||
+        dist === 'financial' ||
+        dist === 'municipal' ||
+        dist === 'commercial'
+      ) {
+        badResources += 1;
+      }
+    }
+    expect(badResources).toBe(0);
+
+    // Simulate 3 full game days (3 * 240s = 720s = 7200 ticks at 10 Hz) and verify ZERO wall-clipping!
+    let wallClipSamples = 0;
     const totalTicks = DAY_DURATION_SECONDS * 3 * 10;
     const stepSize = 20; // 2s engine step per brain cycle
     for (let t = 0; t < totalTicks; t += stepSize) {
       fakeNowMs += 2600;
       runner.tick();
       engine.step(stepSize);
+      for (const a of engine.state.agents.values()) {
+        const g = worldToGrid(a.x, a.z);
+        if (isUrbanSolidObstacleTile(g.gx, g.gz)) {
+          wallClipSamples += 1;
+        }
+      }
     }
     runner.stop();
+    expect(wallClipSamples).toBe(0);
 
     const pulse = engine.getCityPulse();
     const conservation = engine.assertMonetaryConservation();

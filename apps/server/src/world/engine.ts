@@ -28,6 +28,7 @@ import {
   distance2D,
   getBlueprint,
   gridToWorld,
+  isUrbanSolidObstacleTile,
   normalizeNameForUniqueness,
   sanitizeWorldText,
   type ActionResult,
@@ -450,7 +451,9 @@ export class WorldEngine {
   }
 
   private initializeFreshWorld(): void {
-    const nodes = generateInitialResources(this.state.terrain, this.state.config.seed);
+    const nodes = generateInitialResources(this.state.terrain, this.state.config.seed, {
+      urbanMode: this.state.config.seedInitialCitizens,
+    });
     for (const node of nodes) {
       this.state.resources.set(node.id, node);
       this.state.resourceByTile.set(tileKey(node.gx, node.gz), node.id);
@@ -505,7 +508,7 @@ export class WorldEngine {
 
     const isBuildableLand = (gx: number, gz: number): boolean => {
       if (gx < 6 || gx > GRID_SIZE - 7 || gz < 6 || gz > GRID_SIZE - 7) return false;
-      if (isRoadOrPond(gx, gz)) return false;
+      if (isRoadOrPond(gx, gz) || isUrbanSolidObstacleTile(gx, gz)) return false;
       if (!terrain.isWalkableTerrain(gx, gz) || terrain.isFord(gx, gz)) return false;
       if (this.state.structureByTile.has(tileKey(gx, gz))) return false;
       const wp = gridToWorld(gx, gz);
@@ -567,7 +570,7 @@ export class WorldEngine {
       // SE Central Park Edge & Outer Residential Blocks
       { blueprint: 'farm_plot', gx: 41, gz: 41, owner: chef },
       { blueprint: 'farm_plot', gx: 44, gz: 41, owner: chef },
-      { blueprint: 'shelter', gx: 20, gz: 52, owner: chef },
+      { blueprint: 'shelter', gx: 18, gz: 52, owner: chef },
       { blueprint: 'shelter', gx: 51, gz: 24, owner: hunter },
     ];
 
@@ -953,6 +956,7 @@ export class WorldEngine {
           this.state.resourceByTile,
           occupied,
           this.state.rng,
+          { urbanMode: this.state.config.seedInitialCitizens },
         );
 
     const inventory: InventorySlot[] = [];

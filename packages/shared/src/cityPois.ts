@@ -1,3 +1,4 @@
+import { isUrbanSolidObstacleTile } from './cityBuildings.js';
 import { type CityDistrictId } from './types.js';
 import { gridToWorld, worldToGrid } from './protocol.js';
 
@@ -231,6 +232,11 @@ export function isUrbanParkWaterOrCourtTile(gx: number, gz: number): boolean {
   if (gx >= 41 && gx <= 46 && gz >= 25 && gz <= 29) return true;
   // Downtown Express Caravan Bay & Metro Plaza (23..29, 34..36)
   if (gx >= 23 && gx <= 29 && gz >= 34 && gz <= 36) return true;
+  // Mirror Pond south cobblestone bench promenade (34..39, 39..40)
+  if (gx >= 34 && gx <= 39 && gz >= 39 && gz <= 40) return true;
+  // Busy boulevard sidewalk rims facing the Central Roundabout & intersections
+  if ((gx === 29 || gx === 33 || gx === 34) && gz >= 17 && gz <= 46) return true;
+  if ((gz === 29 || gz === 33 || gz === 34) && gx >= 17 && gx <= 46) return true;
   return false;
 }
 
@@ -266,6 +272,7 @@ const PROTECTED_LANDMARK_RECTS: ReadonlyArray<{
 ];
 
 export function isUrbanNoBuildZone(gx: number, gz: number, blueprint?: string): boolean {
+  if (isUrbanSolidObstacleTile(gx, gz)) return true;
   if (isUrbanRoadTile(gx, gz)) return true;
   if (isUrbanParkWaterOrCourtTile(gx, gz)) return true;
   for (const r of PROTECTED_LANDMARK_RECTS) {

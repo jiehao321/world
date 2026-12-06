@@ -6,3 +6,4 @@ export * from './skills.js';
 export * from './types.js';
 export * from './protocol.js';
 export * from './cityPois.js';
+export * from './cityBuildings.js';

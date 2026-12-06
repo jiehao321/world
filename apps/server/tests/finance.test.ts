@@ -62,8 +62,9 @@ function findOpenMeadowPatch(
           const tx = gx + dx;
           const tz = gz + dz;
           const key = `${tx},${tz}`;
+          const b = terrain.getBiome(tx, tz);
           if (
-            terrain.getBiome(tx, tz) !== 'meadow' ||
+            (b !== 'meadow' && b !== 'forest') ||
             terrain.isFord(tx, tz) ||
             resourceByTile.has(key) ||
             structureByTile.has(key) ||
@@ -1214,7 +1215,7 @@ describe('Step 3c Finance — Banking, Banknotes, Bank Runs & Written Contracts'
 
       const citizens = Array.from(engine.state.agents.values());
       expect(citizens).toHaveLength(8);
-      const patch = findOpenMeadowPatch(engine);
+      const patch = findOpenMeadowPatch(engine, 2);
 
       // Pick 3 seeded citizens to anchor a town with tribe + treasury + shop + market_hall + bank
       const founder = citizens[0]!;
