@@ -26,6 +26,7 @@ import {
   type DailyNewspaperStory,
 } from '@world/shared';
 import { getCityPulse } from '../lib/api.js';
+import { getAgentPortraitUrl } from '../engine/PixelAssetStore.js';
 import { PHASE_LABELS, WEATHER_LABELS } from '../lib/labels.js';
 import {
   getObserverBadge,
@@ -306,36 +307,43 @@ export function CityPulsePanel({
                     <span>现任星城市长（第 {pulse.election.termNumber} 届）</span>
                   </div>
                   {pulse.mayor ? (
-                    <>
-                      <div className="pulse-mayor-name">{pulse.mayor.name}</div>
-                      <div className="pulse-mayor-sub">
-                        <span>{pulse.mayor.archetype}</span>
-                        {pulse.mayor.tribeName && <span> · {pulse.mayor.tribeName}</span>}
+                    <div className="pulse-mayor-row">
+                      <img
+                        src={getAgentPortraitUrl(pulse.mayor.name, pulse.mayor.agentId)}
+                        alt={pulse.mayor.name}
+                        className="pulse-mayor-portrait"
+                      />
+                      <div className="pulse-mayor-info">
+                        <div className="pulse-mayor-name">{pulse.mayor.name}</div>
+                        <div className="pulse-mayor-sub">
+                          <span>{pulse.mayor.archetype}</span>
+                          {pulse.mayor.tribeName && <span> · {pulse.mayor.tribeName}</span>}
+                        </div>
+                        <div className="pulse-mayor-score mono">
+                          影响力 {pulse.mayor.influenceScore} · 下次换届第{' '}
+                          {pulse.election.nextElectionDay} 日
+                        </div>
+                        <div style={{ display: 'flex', gap: 6, marginTop: 7 }}>
+                          <button
+                            type="button"
+                            className="btn-imperial-gold"
+                            onClick={() => {
+                              onSelectAgentById(pulse.mayor!.agentId);
+                              onClose();
+                            }}
+                          >
+                            <span>前往拜访</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-imperial"
+                            onClick={() => setActiveTab('election')}
+                          >
+                            <span>竞选详情</span>
+                          </button>
+                        </div>
                       </div>
-                      <div className="pulse-mayor-score mono">
-                        影响力 {pulse.mayor.influenceScore} · 下次换届第{' '}
-                        {pulse.election.nextElectionDay} 日
-                      </div>
-                      <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
-                        <button
-                          type="button"
-                          className="btn-imperial-gold"
-                          onClick={() => {
-                            onSelectAgentById(pulse.mayor!.agentId);
-                            onClose();
-                          }}
-                        >
-                          <span>前往拜访</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-imperial"
-                          onClick={() => setActiveTab('election')}
-                        >
-                          <span>竞选详情</span>
-                        </button>
-                      </div>
-                    </>
+                    </div>
                   ) : (
                     <div className="pulse-mayor-sub">市长席位虚位以待</div>
                   )}
@@ -438,6 +446,12 @@ export function CityPulsePanel({
                     }}
                   >
                     <span className="pulse-rank-num mono">#{row.rank}</span>
+                    <img
+                      src={getAgentPortraitUrl(row.name, row.agentId)}
+                      alt={row.name}
+                      className={`pulse-rank-avatar ${row.rank === 1 ? 'top1' : ''} ${row.wanted ? 'wanted' : ''}`}
+                      loading="lazy"
+                    />
                     <div className="pulse-rank-main">
                       <div className="pulse-rank-name">
                         {row.rank === 1 && !row.wanted && <Crown size={12} color="#facc15" />}
@@ -546,6 +560,9 @@ export function CityPulsePanel({
                       <stop offset="0%" stopColor="rgba(56, 189, 248, 0.14)" />
                       <stop offset="100%" stopColor="rgba(6, 14, 22, 0)" />
                     </radialGradient>
+                    <clipPath id="relationAvatarClip">
+                      <circle cx="0" cy="0" r="20" />
+                    </clipPath>
                   </defs>
                   <rect width="760" height="390" fill="url(#relationBgGlow)" rx="10" />
                   <ellipse
@@ -652,7 +669,7 @@ export function CityPulsePanel({
                       >
                         {isFocused && (
                           <circle
-                            r={26}
+                            r={28}
                             fill="none"
                             stroke="#fde047"
                             strokeWidth={2}
@@ -660,40 +677,58 @@ export function CityPulsePanel({
                           />
                         )}
                         <circle
-                          r={19}
-                          fill="rgba(11, 22, 32, 0.95)"
+                          r={22}
+                          fill="rgba(11, 22, 32, 0.96)"
                           stroke={ringColor}
-                          strokeWidth={entry.rank === 1 ? 2.6 : 1.8}
+                          strokeWidth={entry.rank === 1 ? 2.8 : 2}
+                        />
+                        <image
+                          href={getAgentPortraitUrl(entry.name, entry.agentId)}
+                          x={-20}
+                          y={-20}
+                          width={40}
+                          height={40}
+                          clipPath="url(#relationAvatarClip)"
+                          preserveAspectRatio="xMidYMid slice"
+                        />
+                        <circle
+                          cx={15}
+                          cy={-15}
+                          r={9}
+                          fill="rgba(8, 16, 26, 0.95)"
+                          stroke={ringColor}
+                          strokeWidth={1.2}
                         />
                         <text
+                          x={15}
+                          y={-12}
                           textAnchor="middle"
-                          y={4}
-                          fill="#f8fafc"
-                          fontSize="11"
-                          fontWeight="700"
+                          fill="#fef08a"
+                          fontSize="8.5"
+                          fontWeight="800"
                         >
-                          #{entry.rank}
+                          {entry.rank}
                         </text>
                         <rect
-                          x={-40}
-                          y={22}
-                          width={80}
+                          x={-42}
+                          y={24}
+                          width={84}
                           height={28}
                           rx={6}
-                          fill="rgba(8, 17, 25, 0.88)"
-                          stroke="rgba(148, 163, 184, 0.2)"
+                          fill="rgba(8, 17, 25, 0.9)"
+                          stroke="rgba(148, 163, 184, 0.24)"
                           strokeWidth={0.8}
                         />
                         <text
                           textAnchor="middle"
-                          y={34}
+                          y={36}
                           fill="#f8fafc"
                           fontSize="10.5"
                           fontWeight="700"
                         >
                           {entry.name}
                         </text>
-                        <text textAnchor="middle" y={46} fill="#94a3b8" fontSize="8.5">
+                        <text textAnchor="middle" y={48} fill="#94a3b8" fontSize="8.5">
                           {entry.districtName}
                         </text>
                       </g>
@@ -803,6 +838,12 @@ export function CityPulsePanel({
                         <div className="election-cand-top">
                           <div className="election-cand-id">
                             <span className="pulse-rank-num mono">#{idx + 1}</span>
+                            <img
+                              src={getAgentPortraitUrl(cand.name, cand.agentId)}
+                              alt={cand.name}
+                              className={`election-cand-avatar ${idx === 0 ? 'leader' : ''}`}
+                              loading="lazy"
+                            />
                             <span className="election-cand-name">{cand.name}</span>
                             <span className="pulse-civic-badge">{cand.archetype}</span>
                             {cand.tribeName && (

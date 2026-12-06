@@ -15,6 +15,17 @@ export type PixelAssetKey =
   | 'b_corp_wide'
   | 'b_hotel'
   | 'b_dept_store'
+  // Expanded Full-Town HD-2D Urban Landmarks (v0.9.0)
+  | 'b_metro_station'
+  | 'b_cinema'
+  | 'b_library'
+  | 'b_press_hq'
+  | 'b_night_bar'
+  | 'b_gym'
+  | 'b_pharmacy'
+  | 'b_flower_shop'
+  | 'b_bookstore'
+  | 'b_waterfront_pier'
   // Residential Houses, Townhouses & Apartments
   | 'b_house_brown'
   | 'b_house_wood'
@@ -53,6 +64,18 @@ export type PixelAssetKey =
   | 'p_bench'
   | 'p_flower_box'
   | 'p_bus_stop'
+  // Expanded Full-Town Micro-Urban Street Props (v0.9.0)
+  | 'p_newsstand'
+  | 'p_vending'
+  | 'p_traffic_light'
+  | 'p_bike_rack'
+  | 'p_billboard'
+  | 'p_coffee_patio'
+  | 'p_mail_booth'
+  | 'p_gazebo'
+  | 'p_construction'
+  | 'p_info_kiosk'
+  | 'p_planter_hedge'
   // Four-Season Trees
   | 't_oak'
   | 't_oak_planter'
@@ -61,6 +84,7 @@ export type PixelAssetKey =
   | 't_maple_red'
   | 't_maple_gold'
   | 't_palm'
+  | 't_cherry'
   // Seamless 32x32 Ground Tiles
   | 'g_grass'
   | 'g_cobble'
@@ -89,8 +113,87 @@ export type PixelAssetKey =
   | 'car_orange_u'
   | 'car_orange_r'
   | 'car_orange_d'
+  // Special Urban Service & Transit Vehicles (v0.9.0)
+  | 'veh_police'
+  | 'veh_ambulance'
+  | 'veh_taxi'
+  | 'veh_scooter'
   // Animated 4-Direction 32x32 AI-Town Residents
   | 'char_folk';
+
+const EMISSIVE_KEYS: readonly PixelAssetKey[] = [
+  'b_grand_bank',
+  'b_city_hall',
+  'b_clock_tower',
+  'b_police',
+  'b_hospital',
+  'b_helipad',
+  'b_corp_hq',
+  'b_corp_wide',
+  'b_hotel',
+  'b_dept_store',
+  'b_metro_station',
+  'b_cinema',
+  'b_library',
+  'b_press_hq',
+  'b_night_bar',
+  'b_gym',
+  'b_pharmacy',
+  'b_flower_shop',
+  'b_bookstore',
+  'b_waterfront_pier',
+  'b_house_brown',
+  'b_house_wood',
+  'b_house_plum',
+  'b_house_red',
+  'b_house_blue',
+  'b_townhouse_1',
+  'b_townhouse_2',
+  'b_townhouse_3',
+  'b_townhouse_4',
+  'b_apt_green',
+  'b_apt_tan',
+  'b_apt_cream',
+  'b_apt_tall_1',
+  'b_apt_tall_2',
+  's_bakery',
+  's_grocery',
+  's_ramen',
+  's_cafe',
+  's_studio',
+];
+
+export const VISITOR_PORTRAIT_URL = '/assets/modern/portraits/visitor.png';
+
+const PORTRAIT_BY_NAME: Readonly<Record<string, string>> = {
+  林致远: '/assets/modern/portraits/lin_zhiyuan.png',
+  苏青禾: '/assets/modern/portraits/su_qinghe.png',
+  陆沉舟: '/assets/modern/portraits/lu_chenzhou.png',
+  周明轩: '/assets/modern/portraits/zhou_mingxuan.png',
+  雷震岳: '/assets/modern/portraits/lei_zhenyue.png',
+  '赤鸦·K': '/assets/modern/portraits/chiya_k.png',
+  石岩川: '/assets/modern/portraits/shi_yanchuan.png',
+  顾萤火: '/assets/modern/portraits/gu_yinghuo.png',
+};
+
+const PORTRAIT_FALLBACK_POOL: readonly string[] = [
+  '/assets/modern/portraits/lin_zhiyuan.png',
+  '/assets/modern/portraits/su_qinghe.png',
+  '/assets/modern/portraits/lu_chenzhou.png',
+  '/assets/modern/portraits/zhou_mingxuan.png',
+  '/assets/modern/portraits/lei_zhenyue.png',
+  '/assets/modern/portraits/chiya_k.png',
+  '/assets/modern/portraits/shi_yanchuan.png',
+  '/assets/modern/portraits/gu_yinghuo.png',
+];
+
+/** Returns the bespoke HD-2D pixel portrait URL for any Star City citizen (zero React deps). */
+export function getAgentPortraitUrl(name: string, agentId?: string): string {
+  const exact = PORTRAIT_BY_NAME[name.trim()];
+  if (exact) return exact;
+  const idx = hashAgentToFolkIndex(agentId ?? name);
+  return PORTRAIT_FALLBACK_POOL[idx % PORTRAIT_FALLBACK_POOL.length] ?? VISITOR_PORTRAIT_URL;
+}
 
 const ASSET_URLS: Record<PixelAssetKey, string> = {
   b_grand_bank: '/assets/modern/buildings/grand_bank.png',
@@ -103,6 +206,17 @@ const ASSET_URLS: Record<PixelAssetKey, string> = {
   b_corp_wide: '/assets/modern/buildings/corp_wide.png',
   b_hotel: '/assets/modern/buildings/hotel.png',
   b_dept_store: '/assets/modern/buildings/dept_store.png',
+
+  b_metro_station: '/assets/modern/buildings/metro_station.png',
+  b_cinema: '/assets/modern/buildings/cinema_theater.png',
+  b_library: '/assets/modern/buildings/library_museum.png',
+  b_press_hq: '/assets/modern/buildings/press_tower.png',
+  b_night_bar: '/assets/modern/buildings/night_bar_lounge.png',
+  b_gym: '/assets/modern/buildings/gym_fitness.png',
+  b_pharmacy: '/assets/modern/buildings/pharmacy_clinic.png',
+  b_flower_shop: '/assets/modern/buildings/flower_shop.png',
+  b_bookstore: '/assets/modern/buildings/bookstore_cafe.png',
+  b_waterfront_pier: '/assets/modern/buildings/waterfront_pier.png',
 
   b_house_brown: '/assets/modern/buildings/house_brown.png',
   b_house_wood: '/assets/modern/buildings/house_wood.png',
@@ -142,6 +256,18 @@ const ASSET_URLS: Record<PixelAssetKey, string> = {
   p_flower_box: '/assets/modern/props/flower_box.png',
   p_bus_stop: '/assets/modern/props/bus_stop.png',
 
+  p_newsstand: '/assets/modern/props/prop_newsstand.png',
+  p_vending: '/assets/modern/props/prop_vending_machine.png',
+  p_traffic_light: '/assets/modern/props/prop_traffic_light.png',
+  p_bike_rack: '/assets/modern/props/prop_bike_rack.png',
+  p_billboard: '/assets/modern/props/prop_neon_billboard.png',
+  p_coffee_patio: '/assets/modern/props/prop_coffee_patio.png',
+  p_mail_booth: '/assets/modern/props/prop_mail_booth.png',
+  p_gazebo: '/assets/modern/props/prop_gazebo.png',
+  p_construction: '/assets/modern/props/prop_construction_site.png',
+  p_info_kiosk: '/assets/modern/props/prop_info_kiosk.png',
+  p_planter_hedge: '/assets/modern/props/prop_planter_hedge.png',
+
   t_oak: '/assets/modern/props/tree_oak.png',
   t_oak_planter: '/assets/modern/props/tree_oak_planter.png',
   t_cypress: '/assets/modern/props/tree_cypress.png',
@@ -149,6 +275,7 @@ const ASSET_URLS: Record<PixelAssetKey, string> = {
   t_maple_red: '/assets/modern/props/tree_maple_red.png',
   t_maple_gold: '/assets/modern/props/tree_maple_gold.png',
   t_palm: '/assets/modern/props/tree_palm.png',
+  t_cherry: '/assets/modern/props/tree_cherry.png',
 
   g_grass: '/assets/modern/tiles/grass.png',
   g_cobble: '/assets/modern/tiles/cobble.png',
@@ -177,6 +304,11 @@ const ASSET_URLS: Record<PixelAssetKey, string> = {
   car_orange_u: '/assets/modern/cars/car_orange_u.png',
   car_orange_r: '/assets/modern/cars/car_orange_r.png',
   car_orange_d: '/assets/modern/cars/car_orange_d.png',
+
+  veh_police: '/assets/modern/cars/veh_police_car.png',
+  veh_ambulance: '/assets/modern/cars/veh_ambulance.png',
+  veh_taxi: '/assets/modern/cars/veh_taxi.png',
+  veh_scooter: '/assets/modern/cars/veh_delivery_scooter.png',
 
   char_folk: '/assets/modern/chars/folk_32x32.png',
 };
@@ -224,6 +356,7 @@ export function hashAgentToFolkIndex(id: string): number {
 
 export class PixelAssetStore {
   private readonly images = new Map<PixelAssetKey, HTMLImageElement>();
+  private readonly emissives = new Map<PixelAssetKey, HTMLImageElement>();
   private readonly listeners = new Set<() => void>();
   private loadedCount = 0;
   private totalCount = 0;
@@ -252,10 +385,28 @@ export class PixelAssetStore {
       };
       img.src = url;
     }
+
+    // Preload matching HD-2D night window emissive masks for all 29 buildings & storefronts
+    for (const key of EMISSIVE_KEYS) {
+      const baseUrl = ASSET_URLS[key];
+      const emUrl = baseUrl.replace('/buildings/', '/emissive/');
+      const emImg = new Image();
+      emImg.decoding = 'async';
+      emImg.onload = () => {
+        if (this.disposed) return;
+        this.emissives.set(key, emImg);
+        this.notify();
+      };
+      emImg.src = emUrl;
+    }
   }
 
   get(key: PixelAssetKey): HTMLImageElement | null {
     return this.images.get(key) ?? null;
+  }
+
+  getEmissive(key: PixelAssetKey): HTMLImageElement | null {
+    return this.emissives.get(key) ?? null;
   }
 
   onUpdate(cb: () => void): () => void {
@@ -269,6 +420,7 @@ export class PixelAssetStore {
     this.disposed = true;
     this.listeners.clear();
     this.images.clear();
+    this.emissives.clear();
   }
 
   private notify(): void {

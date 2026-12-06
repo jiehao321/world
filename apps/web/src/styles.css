@@ -557,25 +557,25 @@ input[type='range']::-webkit-slider-thumb {
 .tactical-mode-bar {
   position: fixed;
   bottom: 14px;
-  right: 14px;
+  right: 12px;
   z-index: 22;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   pointer-events: auto;
 }
 
 .tactical-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 5px 8px;
+  gap: 3px;
+  padding: 5px 7px;
   border-radius: 7px;
-  background: rgba(9, 17, 23, 0.7);
+  background: rgba(9, 17, 23, 0.72);
   border: 1px solid rgba(123, 227, 207, 0.22);
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: 11px;
+  font-size: 10.5px;
   white-space: nowrap;
   cursor: pointer;
   backdrop-filter: blur(4px);
@@ -760,39 +760,39 @@ input[type='range']::-webkit-slider-thumb {
 .citizen-dock {
   position: fixed;
   bottom: 14px;
-  left: 178px;
-  right: 472px;
+  left: 184px;
+  right: 414px;
   z-index: 21;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   width: fit-content;
-  max-width: calc(100vw - 650px);
+  max-width: calc(100vw - 598px);
   margin: 0 auto;
   overflow-x: auto;
   scrollbar-width: none;
-  padding: 4px 6px;
+  padding: 4px 5px;
   border-radius: 10px;
-  background: rgba(9, 17, 23, 0.62);
-  border: 1px solid rgba(123, 227, 207, 0.18);
-  backdrop-filter: blur(5px);
+  background: rgba(9, 17, 23, 0.68);
+  border: 1px solid rgba(123, 227, 207, 0.2);
+  backdrop-filter: blur(6px);
 }
 .citizen-dock::-webkit-scrollbar {
   display: none;
 }
 
 .citizen-dock.with-inspector {
-  right: 472px;
+  right: 414px;
 }
 
 .citizen-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 8px 4px 5px;
+  gap: 4px;
+  padding: 3px 5px 3px 4px;
   border-radius: 7px;
-  background: rgba(15, 29, 36, 0.62);
-  border: 1px solid rgba(123, 227, 207, 0.14);
+  background: rgba(15, 29, 36, 0.68);
+  border: 1px solid rgba(123, 227, 207, 0.16);
   color: var(--text-primary);
   font-family: inherit;
   cursor: pointer;
@@ -844,17 +844,17 @@ input[type='range']::-webkit-slider-thumb {
 .citizen-chip-name {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  font-size: 11px;
+  gap: 2px;
+  font-size: 10.5px;
   font-weight: 600;
 }
 .citizen-chip-action {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  font-size: 9.5px;
+  gap: 2px;
+  font-size: 9px;
   color: var(--text-muted);
-  max-width: 72px;
+  max-width: 44px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -2598,4 +2598,145 @@ input[type='range']::-webkit-slider-thumb {
   .newspaper-stories-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* === v0.9.0 HD-2D Portrait System & Game-Grade UI Chrome Polish === */
+.citizen-portrait-frame {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1.5px solid rgba(56, 189, 248, 0.65);
+  overflow: hidden;
+  flex-shrink: 0;
+  background: #0b1522;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+.citizen-portrait-img,
+.inspector-portrait-img,
+.pulse-mayor-portrait,
+.pulse-rank-avatar,
+.election-cand-avatar,
+.visitor-contact-avatar,
+.visitor-self-avatar,
+.roster-avatar {
+  display: block;
+  object-fit: cover;
+  image-rendering: pixelated;
+}
+.citizen-portrait-img {
+  width: 100%;
+  height: 100%;
+}
+.citizen-chip {
+  transition:
+    transform 0.14s ease,
+    border-color 0.14s ease,
+    background 0.14s ease,
+    box-shadow 0.14s ease;
+}
+.citizen-chip:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+}
+.citizen-chip.speaking .citizen-portrait-frame {
+  box-shadow:
+    0 0 0 2px rgba(56, 189, 248, 0.35),
+    0 2px 8px rgba(56, 189, 248, 0.4);
+}
+.inspector-portrait-frame {
+  width: 56px;
+  height: 56px;
+  border-radius: 11px;
+  border: 2px solid rgba(250, 204, 21, 0.65);
+  overflow: hidden;
+  flex-shrink: 0;
+  background: #0b1522;
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.55),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+.inspector-portrait-img {
+  width: 100%;
+  height: 100%;
+}
+.roster-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  flex-shrink: 0;
+}
+.pulse-mayor-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 2px;
+}
+.pulse-mayor-portrait {
+  width: 62px;
+  height: 62px;
+  border-radius: 10px;
+  border: 2px solid rgba(250, 204, 21, 0.72);
+  box-shadow: 0 4px 16px rgba(250, 204, 21, 0.22);
+  flex-shrink: 0;
+}
+.pulse-mayor-info {
+  min-width: 0;
+  flex: 1;
+}
+.pulse-rank-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1.5px solid rgba(123, 227, 207, 0.38);
+  flex-shrink: 0;
+}
+.pulse-rank-avatar.top1 {
+  border-color: rgba(250, 204, 21, 0.85);
+  box-shadow: 0 0 10px rgba(250, 204, 21, 0.28);
+}
+.pulse-rank-avatar.wanted {
+  border-color: rgba(248, 113, 113, 0.85);
+}
+.election-cand-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  border: 1.5px solid rgba(56, 189, 248, 0.45);
+  flex-shrink: 0;
+}
+.election-cand-avatar.leader {
+  border-color: rgba(250, 204, 21, 0.85);
+  box-shadow: 0 0 10px rgba(250, 204, 21, 0.3);
+}
+.visitor-self-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1.5px solid rgba(250, 204, 21, 0.78);
+  flex-shrink: 0;
+}
+.visitor-contact-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  border: 1.5px solid rgba(123, 227, 207, 0.5);
+  flex-shrink: 0;
+}
+
+/* Subtle HD-2D Metallic Rim & Depth Polish across HUD Islands */
+.ink-bar {
+  box-shadow:
+    0 8px 24px rgba(3, 8, 18, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.ink-panel {
+  box-shadow:
+    0 18px 46px rgba(2, 6, 16, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+.city-headline-ticker {
+  box-shadow:
+    0 6px 18px rgba(3, 8, 18, 0.48),
+    inset 0 1px 0 rgba(250, 204, 21, 0.16);
 }

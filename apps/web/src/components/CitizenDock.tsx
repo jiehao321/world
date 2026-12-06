@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { Crosshair, Flame, KeyRound, MessageCircle, Moon, Skull, Sparkles } from 'lucide-react';
 import { type PublicAgentSummary } from '@world/shared';
-import { hashAgentToFolkIndex } from '../engine/PixelAssetStore.js';
+import { getAgentPortraitUrl } from '../engine/PixelAssetStore.js';
 import { type SelectedEntity, type WorldState } from '../store/worldStore.js';
 
 export interface CitizenDockProps {
@@ -54,29 +54,34 @@ export function CitizenDock({
         const isOwned = ownedAgentIds.has(agent.id);
         const isSpeaking = activeSpeakers.has(agent.id);
         const tribe = agent.tribeId ? worldState.tribes.get(agent.tribeId) : undefined;
-        const folkIdx = hashAgentToFolkIndex(agent.id);
-        const sheetCol = folkIdx % 4;
-        const sheetRow = Math.floor(folkIdx / 4);
-        // Crop idle front-facing 32x32 frame (frame 1 = +32px) from 384x256 folk_32x32.png at 0.75x (24px)
-        const bgPosX = -(sheetCol * 96 + 32) * 0.75;
-        const bgPosY = -(sheetRow * 128) * 0.75;
+        const portraitUrl = getAgentPortraitUrl(agent.name, agent.id);
 
         return (
           <button
             key={agent.id}
             type="button"
-            className={`citizen-chip ${isSelected ? 'selected' : ''} ${isFollowing ? 'following' : ''} ${isOwned ? 'owned' : ''}`}
+            className={`citizen-chip ${isSelected ? 'selected' : ''} ${isFollowing ? 'following' : ''} ${isOwned ? 'owned' : ''} ${isSpeaking ? 'speaking' : ''}`}
             onClick={() => onSelectAgent(agent)}
             title={`[${idx + 1}] ${agent.name} · ${agent.currentAction || '漫步像素星城'}（点击跟随观察）`}
           >
             <span className="citizen-hotkey mono">{idx + 1}</span>
             <span
-              className="citizen-pixel-avatar"
+              className="citizen-portrait-frame"
               style={{
-                borderColor: tribe?.color ?? 'rgba(56, 189, 248, 0.55)',
-                backgroundPosition: `${bgPosX}px ${bgPosY}px`,
+                borderColor: agent.aggressor
+                  ? '#f87171'
+                  : isOwned
+                    ? '#facc15'
+                    : (tribe?.color ?? 'rgba(56, 189, 248, 0.65)'),
               }}
-            />
+            >
+              <img
+                src={portraitUrl}
+                alt={agent.name}
+                className="citizen-portrait-img"
+                loading="lazy"
+              />
+            </span>
             <span className="citizen-chip-text">
               <span className="citizen-chip-name">
                 {isOwned && <KeyRound size={10} color="#fbbf24" />}
