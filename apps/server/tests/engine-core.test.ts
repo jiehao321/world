@@ -264,7 +264,7 @@ describe('WorldEngine Core (Step 3a P0 & P1 Regressions)', () => {
         expect(existingIds.has(created.agent.id)).toBe(false);
         existingIds.add(created.agent.id);
       }
-      expect(engine2.state.agents.size).toBe(8 + 2 + 35);
+      expect(engine2.state.agents.size).toBe(2 + 35);
       expect(engine2.assertMonetaryConservation().ok).toBe(true);
 
       engine2.close();
@@ -1255,13 +1255,21 @@ describe('WorldEngine Core (Step 3a P0 & P1 Regressions)', () => {
       expect(engine.assertMonetaryConservation().ok).toBe(true);
     });
 
-    it('runs a 3-day headless survival simulation with 8 seeded citizens stably with zero errors and exact coin conservation', () => {
+    it('runs a 3-day headless survival simulation with 8 dynamically created citizens stably with zero errors and exact coin conservation', () => {
       const engine = createBareEngine({
         config: {
           seed: 20260401,
-          seedInitialCitizens: true,
+          urbanMode: true,
+          seedInitialCitizens: false,
         },
       });
+      expect(engine.state.agents.size).toBe(0);
+      for (let i = 0; i < 8; i += 1) {
+        engine.createAgent({
+          name: `测试居民_${i + 1}`,
+          starterItems: [{ item: 'bread', qty: 2 }],
+        });
+      }
       expect(engine.state.agents.size).toBe(8);
 
       // Provide a shared central campfire near spawn so StandingOrders warmth reflex can sustain citizens

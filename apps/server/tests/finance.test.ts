@@ -1208,13 +1208,25 @@ describe('Step 3c Finance — Banking, Banknotes, Bank Runs & Written Contracts'
       const engine = new WorldEngine({
         config: {
           seed: 20260405,
-          seedInitialCitizens: true,
+          urbanMode: true,
+          seedInitialCitizens: false,
         },
         cipher: new SecretCipher({ allowEphemeral: true }),
       });
 
+      expect(engine.state.agents.size).toBe(0);
+      for (const testName of ['创始盟主', '商街店主', '信贷商户', '自由工匠']) {
+        engine.createAgent({
+          name: testName,
+          starterItems: [
+            { item: 'wood', qty: 8 },
+            { item: 'stone', qty: 6 },
+            { item: 'bread', qty: 3 },
+          ],
+        });
+      }
       const citizens = Array.from(engine.state.agents.values());
-      expect(citizens).toHaveLength(8);
+      expect(citizens).toHaveLength(4);
       const patch = findOpenMeadowPatch(engine, 2);
 
       // Pick 3 seeded citizens to anchor a town with tribe + treasury + shop + market_hall + bank

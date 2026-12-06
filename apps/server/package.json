@@ -10,10 +10,13 @@
   },
   "dependencies": {
     "@world/shared": "workspace:*",
+    "ioredis": "^6.1.1",
+    "pg": "^8.23.1",
     "ws": "^8.18.0",
     "zod": "^3.24.1"
   },
   "devDependencies": {
+    "@types/pg": "^8.23.1",
     "@types/ws": "^8.5.14"
   }
 }

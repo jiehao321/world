@@ -225,6 +225,9 @@ function spawnWorldServer({ port, dbPath, secretPath }) {
       WORLD_HOST: '127.0.0.1',
       WORLD_PORT: String(port),
       WORLD_DB_PATH: dbPath,
+      DATABASE_URL: '',
+      REDIS_URL: '',
+      AUTONOMOUS_TARGET_CITIZENS: '0',
       WORLD_SECRET_KEY_PATH: secretPath,
       WORLD_PERSIST_INTERVAL_SEC: '1',
       OBSERVER_BROADCAST_MS: '150',
@@ -457,7 +460,7 @@ async function runMcpBridgeSmoke({ wsUrl, token, expectedAgentId }) {
     assert.equal(rulesPayload.items?.length, 25);
     assert.equal(rulesPayload.recipes?.length, 12);
     assert.equal(rulesPayload.skills?.length, 8);
-    assert.equal(rulesPayload.actionTypes?.length, 46);
+    assert.equal(rulesPayload.actionTypes?.length, 53);
     assert.equal(rulesPayload.worldConstants?.skillTotalLevelCap, 32);
 
     const observeResp = await rpcCall(4, 'tools/call', {
@@ -588,7 +591,12 @@ function createStaticAndProxyServer({ distDir, backendHost, backendPort }) {
 
   const server = http.createServer((req, res) => {
     const reqUrl = req.url ?? '/';
-    if (reqUrl.startsWith('/api')) {
+    if (
+      reqUrl.startsWith('/api') ||
+      reqUrl.startsWith('/skill.md') ||
+      reqUrl.startsWith('/openapi.json') ||
+      reqUrl.startsWith('/mcp')
+    ) {
       const proxyReq = http.request(
         {
           host: backendHost,
@@ -917,19 +925,24 @@ async function main() {
       `  PASS: /api/v1/health 200 (protocol=${health.protocolVersion}, continent=${health.continentId}, secretMode=0600)`,
     );
 
-    // 2. GET /api/v1/world/overview
-    console.info('[E2E 2/8] Auditing GET /api/v1/world/overview (8 seeded agents + redaction)...');
+    // 2. GET /api/v1/world/overview & GET /skill.md
+    console.info(
+      '[E2E 2/8] Auditing GET /api/v1/world/overview (0 hardcoded NPCs + redaction) & /skill.md...',
+    );
     const overviewRes = await fetchJson(`${baseUrl1}/api/v1/world/overview`);
     assert.equal(overviewRes.status, 200);
     assert.equal(overviewRes.json.ok, true);
-    assert.equal(overviewRes.json.agents.length, 8, 'Expected 8 seeded indigenous citizens');
-    for (const seeded of overviewRes.json.agents) {
-      assert.equal(seeded.status, 'awake', `Seeded agent ${seeded.name} should start awake`);
-      assert.ok(seeded.hp > 0, `Seeded agent ${seeded.name} should start alive`);
-    }
+    assert.equal(overviewRes.json.agents.length, 0, 'Expected 0 hardcoded citizens on fresh boot');
     assertPublicRedaction('http:world/overview', overviewRes.json);
+    const skillRes = await globalThis.fetch(`${baseUrl1}/skill.md`);
+    assert.equal(skillRes.status, 200);
+    const skillMdText = await skillRes.text();
+    assert.ok(
+      skillMdText.includes('/api/v1/agents/register'),
+      '/skill.md must document self-registration',
+    );
     console.info(
-      `  PASS: 8 seeded agents alive, zero leaked secrets/vaults/private thoughts (terrain ${overviewRes.json.terrain.gridSize}x${overviewRes.json.terrain.gridSize})`,
+      `  PASS: 0 hardcoded NPCs, /skill.md 200 OK, zero leaked secrets/vaults (terrain ${overviewRes.json.terrain.gridSize}x${overviewRes.json.terrain.gridSize})`,
     );
 
     // 3. POST /api/v1/agents (hosted_heuristic) + whisper + redacted vs owner detail
@@ -1128,7 +1141,7 @@ async function main() {
     console.info('[E2E 6/8] Verifying /ws/observer live stream & GET /api/v1/markets...');
     const obsResult = await runObserverWsSmoke({
       wsUrl: `${wsBaseUrl1}/ws/observer`,
-      expectedAgentCount: 10,
+      expectedAgentCount: 2,
     });
     const marketsRes = await fetchJson(`${baseUrl1}/api/v1/markets`);
     assert.equal(marketsRes.status, 200);
@@ -1159,8 +1172,8 @@ async function main() {
     assert.equal(overviewAfter.status, 200);
     assert.equal(
       overviewAfter.json.agents.length,
-      10,
-      'All 10 citizens (8 seeded + 2 created) must persist across restart',
+      2,
+      'Both dynamically created citizens must persist across restart (with 0 hardcoded NPCs)',
     );
     const persistedIds = new Set(overviewAfter.json.agents.map((a) => a.id));
     assert.ok(persistedIds.has(hostedId), 'Hosted citizen missing after restart');
@@ -1182,7 +1195,7 @@ async function main() {
     assert.equal(externalAfterRes.status, 200);
     assert.equal(externalAfterRes.json.agent.name, 'E2E外部行者');
     console.info(
-      `  PASS: SIGTERM exit 0 & restarted on ${baseUrl2} with all 10 citizens + encrypted secrets intact`,
+      `  PASS: SIGTERM exit 0 & restarted on ${baseUrl2} with both created citizens + encrypted secrets intact`,
     );
 
     // 8. Frontend production bundle static+proxy serving & optional live Playwright browser check
@@ -1229,7 +1242,7 @@ async function main() {
 
     const browserCheck = await runOptionalPlaywrightCheck({
       webUrl: `${webBaseUrl}/`,
-      expectedAgentCount: 10,
+      expectedAgentCount: 2,
       tmpDir,
     });
     if (browserCheck.ran) {

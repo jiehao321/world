@@ -161,7 +161,7 @@ export const CITY_BUILDINGS: readonly CityBuildingSpec[] = [
     doorTile: { gx: 24, gz: 23 },
     interior: {
       theme: 'press_newsroom',
-      tagline: '全城头条采编中心，顾萤火常在此整理每日星城快讯。',
+      tagline: '全城头条采编中心，市民记者与特约撰稿人在此刊发每日星城快讯。',
       openingHours: '24 小时采编室',
       warmthBonus: 8,
       floorColor: '#6d5846',
@@ -263,7 +263,7 @@ export const CITY_BUILDINGS: readonly CityBuildingSpec[] = [
       accentColor: '#38bdf8',
       services: ['铸币精密工坊', 'AI 城市数字孪生沙盘', '外接 Agent 协议展厅'],
       visitorActionLabel: '参观数字孪生沙盘',
-      visitorActionToast: '全息沙盘上正闪烁着星城 8 位自主居民的实时足迹与交易流！',
+      visitorActionToast: '全息沙盘上正闪烁着星城自主 AI 市民与外接 Agent 的实时足迹与资金流！',
     },
   },
 
@@ -510,7 +510,7 @@ export const CITY_BUILDINGS: readonly CityBuildingSpec[] = [
     doorTile: { gx: 26, gz: 38 },
     interior: {
       theme: 'cozy_cafe',
-      tagline: '苏青禾与周明轩联营的现烤烘焙工坊，黄油可颂与炭烤牛排香气四溢！',
+      tagline: '星城高人气现烤烘焙工坊，黄油可颂与炭烤牛排香气四溢！',
       openingHours: '07:00 - 21:30',
       warmthBonus: 11,
       floorColor: '#a67b54',
@@ -615,7 +615,7 @@ export const CITY_BUILDINGS: readonly CityBuildingSpec[] = [
   },
   {
     id: 'mp_night_bar',
-    name: '赤鸦爵士酒馆',
+    name: '蓝调地下清吧',
     asset: 'b_night_bar',
     category: 'dining',
     districtId: 'commercial',
@@ -624,7 +624,7 @@ export const CITY_BUILDINGS: readonly CityBuildingSpec[] = [
     drawW: 104,
     halfW: 1.1,
     hUp: 1.6,
-    label: '赤鸦爵士酒馆',
+    label: '蓝调地下清吧',
     labelColor: '#fb7185',
     warmGlow: true,
     permanent: true,
@@ -632,7 +632,7 @@ export const CITY_BUILDINGS: readonly CityBuildingSpec[] = [
     doorTile: { gx: 24, gz: 46 },
     interior: {
       theme: 'jazz_bar',
-      tagline: '赤鸦·K 最常出没的地下爵士清吧，低音萨克斯与全城隐秘传闻交织。',
+      tagline: '商业街深处的人气地下爵士清吧，低音萨克斯与全城商机见闻在此交汇。',
       openingHours: '17:00 - 03:00',
       warmthBonus: 10,
       floorColor: '#3b2429',
@@ -1847,106 +1847,15 @@ export interface CitizenCivicProfile {
   readonly sleepEndHour: number;
 }
 
-const SEEDED_CITIZEN_PROFILES: Readonly<Record<string, CitizenCivicProfile>> = {
-  周明轩: {
-    occupation: '星城中央银行行长 · 投行家',
-    workBuildingId: 'mp_grand_bank',
-    secondaryVenueId: 'mp_corp_wide',
-    homeBuildingId: 'mp_ne_h1',
-    lunchBuildingId: 'mp_cafe',
-    eveningBuildingId: 'mp_waterfront_pier',
-    workActionLabel: '在中央银行审阅信贷与牌价',
-    eveningActionLabel: '在星河水岸露台品酒洽谈',
-    sleepStartHour: 23.0,
-    sleepEndHour: 6.8,
-  },
-  顾萤火: {
-    occupation: '《星城晨报》总编辑',
-    workBuildingId: 'mp_press_hq',
-    secondaryVenueId: 'mp_bookstore',
-    homeBuildingId: 'mp_n_h2',
-    lunchBuildingId: 'mp_cafe',
-    eveningBuildingId: 'mp_bookstore',
-    workActionLabel: '在晨报社撰写今日头版专稿',
-    eveningActionLabel: '在萤火书店主持读书沙龙',
-    sleepStartHour: 23.2,
-    sleepEndHour: 7.0,
-  },
-  林致远: {
-    occupation: '首席城市规划建筑师',
-    workBuildingId: 'mp_corp_hq',
-    secondaryVenueId: 'mp_city_hall',
-    homeBuildingId: 'mp_w_a1',
-    lunchBuildingId: 'mp_bakery',
-    eveningBuildingId: 'mp_library',
-    workActionLabel: '在 AI 创新大厦绘制城建蓝图',
-    eveningActionLabel: '在星城图书馆查阅建筑图集',
-    sleepStartHour: 22.5,
-    sleepEndHour: 6.5,
-  },
-  苏青禾: {
-    occupation: '晨光烘焙坊主理主厨',
-    workBuildingId: 'mp_bakery',
-    secondaryVenueId: 'mp_dept_store',
-    homeBuildingId: 'mp_s_a1',
-    lunchBuildingId: 'mp_bakery',
-    eveningBuildingId: 'mp_flower_shop',
-    workActionLabel: '在晨光烘焙坊现烤黄油可颂',
-    eveningActionLabel: '在花艺温室挑选香草与鲜花',
-    sleepStartHour: 22.0,
-    sleepEndHour: 6.0,
-  },
-  雷震岳: {
-    occupation: '星城警署总警司',
-    workBuildingId: 'mp_police',
-    secondaryVenueId: 'mp_city_hall',
-    homeBuildingId: 'mp_e_h1',
-    lunchBuildingId: 'mp_ramen',
-    eveningBuildingId: 'mp_gym',
-    workActionLabel: '在星城警署统筹全城治安巡防',
-    eveningActionLabel: '在健身会所进行体能训练',
-    sleepStartHour: 23.0,
-    sleepEndHour: 6.2,
-  },
-  '赤鸦·K': {
-    occupation: '赤鸦爵士酒馆主理人',
-    workBuildingId: 'mp_night_bar',
-    secondaryVenueId: 'mp_cinema',
-    homeBuildingId: 'mp_w_h2',
-    lunchBuildingId: 'mp_ramen',
-    eveningBuildingId: 'mp_night_bar',
-    workActionLabel: '在爵士酒馆清点窖藏与暗巷情报',
-    eveningActionLabel: '在赤鸦爵士酒馆驻场调酒迎客',
-    sleepStartHour: 1.5,
-    sleepEndHour: 8.5,
-  },
-  石岩川: {
-    occupation: '贵金属铸造与大宗总工',
-    workBuildingId: 'mp_corp_wide',
-    secondaryVenueId: 'mp_corp_hq',
-    homeBuildingId: 'mp_n_th1',
-    lunchBuildingId: 'mp_ramen',
-    eveningBuildingId: 'mp_gazebo_lake',
-    workActionLabel: '在商品交易所盯盘金银大宗交割',
-    eveningActionLabel: '在镜湖观景茶亭品茗歇息',
-    sleepStartHour: 22.5,
-    sleepEndHour: 6.3,
-  },
-  陆沉舟: {
-    occupation: '星城急诊医护与安保主管',
-    workBuildingId: 'mp_hospital',
-    secondaryVenueId: 'mp_pharmacy',
-    homeBuildingId: 'mp_e_a2',
-    lunchBuildingId: 'mp_ne_cafe',
-    eveningBuildingId: 'mp_waterfront_pier',
-    workActionLabel: '在星城医院急诊中心值守巡诊',
-    eveningActionLabel: '在星河水岸露台夜间巡视',
-    sleepStartHour: 0.5,
-    sleepEndHour: 7.2,
-  },
-};
-
 export const EXTRA_RESIDENCE_POOL: readonly string[] = [
+  'mp_ne_h1',
+  'mp_n_h2',
+  'mp_w_a1',
+  'mp_s_a1',
+  'mp_e_h1',
+  'mp_w_h2',
+  'mp_n_th1',
+  'mp_e_a2',
   'mp_n_th2',
   'mp_n_th3',
   'mp_n_th4',
@@ -1977,17 +1886,14 @@ function hashStr32(s: string): number {
 }
 
 /**
- * Deterministically resolves a real metropolitan career, workplace, apartment address,
- * dining venue, and sleep window for ANY citizen (seeded OR newly created / external Agent!).
+ * Deterministically resolves a default metropolitan career, workplace, apartment address,
+ * dining venue, and sleep window for ANY citizen (zero hardcoded NPC names!).
  */
 export function resolveCitizenCivicProfile(
   name: string,
   agentId: string,
   archetype: string,
 ): CitizenCivicProfile {
-  const seeded = SEEDED_CITIZEN_PROFILES[name];
-  if (seeded) return seeded;
-
   const h = hashStr32(`${agentId}:${name}`);
   const homeBuildingId = EXTRA_RESIDENCE_POOL[h % EXTRA_RESIDENCE_POOL.length] ?? 'mp_hotel';
   const lunchPool = ['mp_bakery', 'mp_cafe', 'mp_ramen', 'mp_ne_cafe'] as const;

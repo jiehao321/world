@@ -19,6 +19,7 @@ import {
   type WorldTimeState,
 } from '@world/shared';
 import { type WorldRuntimeState } from './types.js';
+import { buildUrbanEconomySnapshot } from './urban-economy.js';
 
 export { classifyCityDistrict, getCityDistrictByWorldCoords as getDistrictNameByCoords };
 
@@ -315,13 +316,24 @@ export function buildDailyNewspaper(
     ? `第 ${election.termNumber} 届市长暂由「${election.incumbentName}」领跑（${election.candidates[0]?.votes ?? 0}/${election.totalBallots} 票），施政纲领「${election.policySummary}」，下届换届投票将于第 ${election.nextElectionDay} 日开启。`
     : `第 ${election.termNumber} 届星城市长竞选筹备中，将于第 ${election.nextElectionDay} 日正式计票。`;
 
-  const stories: DailyNewspaperStory[] = [
-    {
-      category: headlineEvent.kind === 'alert' ? 'security' : 'headline',
-      title: headlineEvent.title,
-      body: headlineEvent.headline,
-    },
-  ];
+  const stories: DailyNewspaperStory[] = [];
+
+  // Put real LLM citizen-authored《星城晨报》articles right on the front page!
+  const recentNews = state.recentNewsArticles.slice(-4).reverse();
+  for (const art of recentNews) {
+    if (stories.length >= 3) break;
+    stories.push({
+      category: art.category,
+      title: `【市民专稿·${art.authorName}】${art.headline}`,
+      body: art.body,
+    });
+  }
+
+  stories.push({
+    category: headlineEvent.kind === 'alert' ? 'security' : 'headline',
+    title: headlineEvent.title,
+    body: headlineEvent.headline,
+  });
 
   // Pull up to 4 real live chronicles (most recent first!) into the newspaper columns
   const recent = state.recentChronicles.slice(-12).reverse();
@@ -446,6 +458,7 @@ export function buildCityPulseSnapshot(
       Math.round(
         50 +
           agent.reputation * 2 +
+          agent.shiftsCompleted * 6 +
           structuresOwned * 18 +
           commerceStructures * 24 +
           (agent.tribeRole === 'leader' ? 35 : agent.tribeId ? 12 : 0) +
@@ -467,9 +480,9 @@ export function buildCityPulseSnapshot(
       commerceStructures,
       influenceScore,
       wanted,
-      occupation: civic.occupation,
-      workBuildingId: civic.workBuildingId,
-      homeBuildingId: civic.homeBuildingId,
+      occupation: agent.occupation || civic.occupation,
+      workBuildingId: agent.workBuildingId ?? civic.workBuildingId,
+      homeBuildingId: agent.homeBuildingId ?? civic.homeBuildingId,
       insideBuildingId: agent.insideBuildingId,
     });
   }
@@ -562,6 +575,7 @@ export function buildCityPulseSnapshot(
     newspaper,
     election,
     economyStats,
+    urbanEconomy: buildUrbanEconomySnapshot(state),
     totals: {
       activeCitizens: state.agents.size,
       structures: state.structures.size,

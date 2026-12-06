@@ -31,7 +31,6 @@ import {
   gridToWorld,
   isUrbanSolidObstacleTile,
   normalizeNameForUniqueness,
-  resolveCitizenCivicProfile,
   sanitizeWorldText,
   type ActionResult,
   type AgentAction,
@@ -54,6 +53,7 @@ import {
   type PublicMarketTick,
   type StandingOrders,
   type StructureEntity,
+  type UrbanEconomySnapshot,
   type VisitorChatRequest,
   type VisitorChatResponse,
   type WeatherType,
@@ -107,6 +107,12 @@ import {
 import { installEconomySubsystem } from './economy.js';
 import { installFinanceSubsystem } from './finance.js';
 import {
+  bootstrapUrbanEconomyIfMissing,
+  buildUrbanEconomySnapshot,
+  completeWorkShiftChannel,
+  installUrbanEconomySubsystem,
+} from './urban-economy.js';
+import {
   addSlotToInventory,
   assertMonetaryConservation,
   auditMonetaryConservation,
@@ -131,7 +137,6 @@ import {
   type ObserverDeltaTrackerState,
 } from './perception.js';
 import { consumeFoodFromInventory, stepAgentReflex } from './reflex.js';
-import { SEED_CITIZENS } from './seeds.js';
 import {
   addLongTermMemory,
   adjustAgentRelationship,
@@ -258,7 +263,15 @@ export class WorldEngine {
   private lastServedDelayedFrameSeq = -1;
 
   constructor(options: WorldEngineOptions = {}) {
-    const config: WorldConfig = { ...DEFAULT_WORLD_CONFIG, ...options.config };
+    const resolvedUrbanMode =
+      options.config?.urbanMode ??
+      options.config?.seedInitialCitizens ??
+      DEFAULT_WORLD_CONFIG.urbanMode;
+    const config: WorldConfig = {
+      ...DEFAULT_WORLD_CONFIG,
+      ...options.config,
+      urbanMode: resolvedUrbanMode,
+    };
     const dt = (config.tickMs / 1000) * config.timeScale;
     const idGen = options.idGenerator ?? createUlidGenerator();
     this.persister = options.persister ?? null;
@@ -268,7 +281,7 @@ export class WorldEngine {
     const resolvedSeed = loaded ? loaded.meta.seed : config.seed;
     const resolvedConfig: WorldConfig = { ...config, seed: resolvedSeed };
     const terrain = generateTerrain(resolvedSeed, resolvedConfig.continentId, {
-      urbanMode: resolvedConfig.seedInitialCitizens,
+      urbanMode: resolvedConfig.urbanMode,
     });
     const rng = new SeededRng(loaded ? loaded.meta.rngState : resolvedSeed);
 
@@ -327,6 +340,11 @@ export class WorldEngine {
       marketClaims: new Map(),
       contracts: new Map(),
       contractEscrow: new Map(),
+      institutions: new Map(),
+      jobPositions: new Map(),
+      venueInventories: new Map(),
+      recentLedgerEntries: [],
+      recentNewsArticles: [],
 
       recentChronicles: [],
       speeches: [],
@@ -344,9 +362,10 @@ export class WorldEngine {
     const observerBufferSize = Math.max(64, Math.ceil(delayTicks / broadcastIntervalTicks) + 64);
     this.observerBuffer = new ObserverDelayRingBuffer(observerBufferSize);
 
-    // Install default Step 3b Economy & Step 3c Finance subsystems, then apply any custom extension overrides
+    // Install default Step 3b Economy, Step 3c Finance, and v0.13 Urban Economy subsystems
     installEconomySubsystem(this);
     installFinanceSubsystem(this);
+    installUrbanEconomySubsystem(this);
     if (options.extensions) {
       Object.assign(this.state.extensions.actionHandlers, options.extensions.actionHandlers ?? {});
       if (options.extensions.onTick)
@@ -370,8 +389,8 @@ export class WorldEngine {
 
     if (loaded) {
       this.hydrateFromLoaded(loaded);
-      if (this.state.config.seedInitialCitizens) {
-        this.ensureUrbanSocialTies();
+      if (this.state.config.urbanMode && this.state.institutions.size === 0) {
+        bootstrapUrbanEconomyIfMissing(this.state);
         this.flushSafe();
       }
       this.lastPersistTick = this.state.tick;
@@ -438,6 +457,27 @@ export class WorldEngine {
     for (const contract of loaded.contracts) {
       this.state.contracts.set(contract.id, contract);
     }
+    if (loaded.institutions) {
+      for (const inst of loaded.institutions) {
+        this.state.institutions.set(inst.id, inst);
+      }
+    }
+    if (loaded.jobPositions) {
+      for (const job of loaded.jobPositions) {
+        this.state.jobPositions.set(job.id, job);
+      }
+    }
+    if (loaded.venueInventories) {
+      for (const inv of loaded.venueInventories) {
+        this.state.venueInventories.set(`${inv.institutionId}:${inv.item}`, inv);
+      }
+    }
+    if (loaded.ledgerEntries) {
+      this.state.recentLedgerEntries.push(...loaded.ledgerEntries.slice(-120));
+    }
+    if (loaded.newsArticles) {
+      this.state.recentNewsArticles.push(...loaded.newsArticles.slice(-40));
+    }
     if (loaded.meta.extra.orderEscrow) {
       for (const [k, slots] of Object.entries(loaded.meta.extra.orderEscrow)) {
         this.state.orderEscrow.set(k, slots);
@@ -458,42 +498,29 @@ export class WorldEngine {
 
   private initializeFreshWorld(): void {
     const nodes = generateInitialResources(this.state.terrain, this.state.config.seed, {
-      urbanMode: this.state.config.seedInitialCitizens,
+      urbanMode: this.state.config.urbanMode,
     });
     for (const node of nodes) {
       this.state.resources.set(node.id, node);
       this.state.resourceByTile.set(tileKey(node.gx, node.gz), node.id);
       this.state.dirty.markUpsert('resources', node.id);
     }
+    if (this.state.config.urbanMode) {
+      this.seedMunicipalInfrastructure();
+      bootstrapUrbanEconomyIfMissing(this.state);
+    }
     this.state.dirty.markMeta();
     this.flushSafe();
-
-    if (this.state.config.seedInitialCitizens) {
-      const seededAgents: ServerAgentRecord[] = [];
-      for (const spec of SEED_CITIZENS) {
-        const created = this.createAgent({
-          name: spec.name,
-          brainMode: 'hosted_heuristic',
-          appearance: spec.appearance,
-          personality: spec.personality,
-          standingOrders: spec.standingOrders,
-          starterItems: spec.starterItems,
-        });
-        seededAgents.push(created.agent);
-      }
-      this.seedStarterCityState(seededAgents);
-      this.flushSafe();
-    }
   }
 
   /**
-   * Establishes the living 6-district Modern Metropolis starter infrastructure ("像素星城")
-   * across NW Financial Plaza, NE Municipal Campus, SW Commercial High Street, SE Central Park & Suburbs
-   * (zero minted coins added — exact monetary conservation preserved).
+   * Establishes municipal public infrastructure across Star City's 6 districts
+   * (`ownerId: 'municipal_system'`, `ownerName: '星城市政公署'`) with ZERO hardcoded human NPCs.
    */
-  private seedStarterCityState(seededAgents: readonly ServerAgentRecord[]): void {
+  private seedMunicipalInfrastructure(): void {
     const terrain = this.state.terrain;
-    if (seededAgents.length === 0) return;
+    const municipalOwnerId = 'municipal_system';
+    const municipalOwnerName = '星城市政公署';
 
     const isRoadOrPond = (gx: number, gz: number): boolean => {
       const onMainRoad = (gx >= 30 && gx <= 32) || (gz >= 30 && gz <= 32);
@@ -526,14 +553,6 @@ export class WorldEngine {
       return true;
     };
 
-    const byName = (name: string): ServerAgentRecord =>
-      seededAgents.find((a) => a.name === name) ?? seededAgents[0]!;
-    const architect = byName('林致远');
-    const chef = byName('苏青禾');
-    const hunter = byName('陆沉舟');
-    const banker = byName('周明轩');
-    const warden = byName('雷震岳');
-
     const findSlotNear = (
       targetGx: number,
       targetGz: number,
@@ -555,29 +574,24 @@ export class WorldEngine {
       blueprint: BlueprintId;
       gx: number;
       gz: number;
-      owner: ServerAgentRecord;
       bankName?: string;
     }> = [
-      // NW Financial Plaza (aligned 1:1 with downtown masterplan landmark slots — zero roof overlap!)
-      { blueprint: 'bank', gx: 21, gz: 24, owner: banker, bankName: '星城第一商业银行' },
-      { blueprint: 'market_hall', gx: 27, gz: 23, owner: banker },
-      { blueprint: 'mint', gx: 27, gz: 28, owner: architect },
-      { blueprint: 'price_board', gx: 25, gz: 24, owner: banker },
-      { blueprint: 'campfire', gx: 24, gz: 28, owner: chef },
-      // NE Municipal & Medical Campus
-      { blueprint: 'treasury', gx: 37, gz: 23, owner: warden },
-      { blueprint: 'law_stele', gx: 40, gz: 25, owner: warden },
-      { blueprint: 'watchtower', gx: 40, gz: 28, owner: warden },
-      { blueprint: 'shelter', gx: 37, gz: 29, owner: architect },
-      // SW Commercial High Street
-      { blueprint: 'shop_stall', gx: 26, gz: 37, owner: banker },
-      { blueprint: 'campfire', gx: 24, gz: 41, owner: chef },
-      { blueprint: 'workbench', gx: 27, gz: 41, owner: architect },
-      // SE Central Park Edge & Outer Residential Blocks
-      { blueprint: 'farm_plot', gx: 41, gz: 41, owner: chef },
-      { blueprint: 'farm_plot', gx: 44, gz: 41, owner: chef },
-      { blueprint: 'shelter', gx: 18, gz: 52, owner: chef },
-      { blueprint: 'shelter', gx: 51, gz: 24, owner: hunter },
+      { blueprint: 'bank', gx: 21, gz: 24, bankName: '星城中央商业银行' },
+      { blueprint: 'market_hall', gx: 27, gz: 23 },
+      { blueprint: 'mint', gx: 27, gz: 28 },
+      { blueprint: 'price_board', gx: 25, gz: 24 },
+      { blueprint: 'campfire', gx: 24, gz: 28 },
+      { blueprint: 'treasury', gx: 37, gz: 23 },
+      { blueprint: 'law_stele', gx: 40, gz: 25 },
+      { blueprint: 'watchtower', gx: 40, gz: 28 },
+      { blueprint: 'shelter', gx: 37, gz: 29 },
+      { blueprint: 'shop_stall', gx: 26, gz: 37 },
+      { blueprint: 'campfire', gx: 24, gz: 41 },
+      { blueprint: 'workbench', gx: 27, gz: 41 },
+      { blueprint: 'farm_plot', gx: 41, gz: 41 },
+      { blueprint: 'farm_plot', gx: 44, gz: 41 },
+      { blueprint: 'shelter', gx: 18, gz: 52 },
+      { blueprint: 'shelter', gx: 51, gz: 24 },
     ];
 
     let marketHallId: string | null = null;
@@ -604,14 +618,9 @@ export class WorldEngine {
 
       const initialShopInventory: InventorySlot[] = [];
       if (item.blueprint === 'shop_stall') {
-        addSlotToInventory(initialShopInventory, { item: 'bread', qty: 6 }, this.state.idGen);
-        addSlotToInventory(initialShopInventory, { item: 'cooked_meat', qty: 4 }, this.state.idGen);
+        addSlotToInventory(initialShopInventory, { item: 'bread', qty: 8 }, this.state.idGen);
+        addSlotToInventory(initialShopInventory, { item: 'cooked_meat', qty: 6 }, this.state.idGen);
         addSlotToInventory(initialShopInventory, { item: 'wood', qty: 10 }, this.state.idGen);
-        addSlotToInventory(
-          initialShopInventory,
-          { item: 'fur_cloak', qty: 1, quality: 'common', durability: 80, maxDurability: 80 },
-          this.state.idGen,
-        );
       }
 
       const structure: StructureEntity = {
@@ -623,9 +632,9 @@ export class WorldEngine {
         z: pos.z,
         hp: bp.maxHp,
         maxHp: bp.maxHp,
-        ownerId: item.owner.id,
-        ownerName: item.owner.name,
-        tribeId: item.owner.tribeId,
+        ownerId: municipalOwnerId,
+        ownerName: municipalOwnerName,
+        tribeId: null,
         locked: false,
         gateOpen: false,
         lit: item.blueprint === 'campfire',
@@ -638,15 +647,15 @@ export class WorldEngine {
                   item: 'bread',
                   priceItem: 'silver_coin',
                   unitPrice: 2,
-                  maxQty: 12,
-                  availableQty: 6,
+                  maxQty: 16,
+                  availableQty: 8,
                 },
                 {
                   item: 'cooked_meat',
                   priceItem: 'silver_coin',
                   unitPrice: 3,
-                  maxQty: 10,
-                  availableQty: 4,
+                  maxQty: 12,
+                  availableQty: 6,
                 },
                 {
                   item: 'wood',
@@ -655,13 +664,6 @@ export class WorldEngine {
                   maxQty: 20,
                   availableQty: 10,
                 },
-                {
-                  item: 'fur_cloak',
-                  priceItem: 'silver_coin',
-                  unitPrice: 10,
-                  maxQty: 2,
-                  availableQty: 1,
-                },
               ],
             }
           : {}),
@@ -669,9 +671,9 @@ export class WorldEngine {
           ? {
               bankState: {
                 bankId: structId,
-                name: item.bankName ?? `${item.owner.name}银行`,
-                ownerId: item.owner.id,
-                tribeId: item.owner.tribeId,
+                name: item.bankName ?? '星城中央商业银行',
+                ownerId: municipalOwnerId,
+                tribeId: null,
                 issuedSilverNotes: 0,
                 issuedGoldNotes: 0,
                 insolvent: false,
@@ -694,103 +696,6 @@ export class WorldEngine {
         lastTowerFireTick: -1000,
       });
       this.state.dirty.markUpsert('structures', structId);
-    }
-
-    // Seed initial non-coin commodity sell orders on Star City Exchange so Day 2+ silver buyers match immediately!
-    if (marketHallId) {
-      const expireTicks = Math.round((5 * 240) / this.state.dt);
-      const starterOrders: ReadonlyArray<{
-        item: 'wood' | 'stone';
-        qty: number;
-        unitPrice: number;
-      }> = [
-        { item: 'wood', qty: 8, unitPrice: 1 },
-        { item: 'stone', qty: 8, unitPrice: 1 },
-      ];
-      for (const spec of starterOrders) {
-        const orderId = this.state.idGen.next('ord');
-        this.state.marketOrders.set(orderId, {
-          id: orderId,
-          marketStructureId: marketHallId,
-          agentId: architect.id,
-          agentName: architect.name,
-          side: 'sell',
-          item: spec.item,
-          qty: spec.qty,
-          remainingQty: spec.qty,
-          currency: 'silver_coin',
-          limitPrice: spec.unitPrice,
-          escrowedQty: spec.qty,
-          createdTick: this.state.tick,
-          expiresAtTick: this.state.tick + expireTicks,
-          status: 'open',
-        });
-        this.state.dirty.markUpsert('marketOrders', orderId);
-      }
-    }
-
-    // Place all 8 modern urban citizens directly at their workplaces/downtown plazas & seed real social ties!
-    for (let i = 0; i < seededAgents.length; i += 1) {
-      const agent = seededAgents[i]!;
-      const civic = resolveCitizenCivicProfile(agent.name, agent.id, agent.personality.archetype);
-      const workB = getCityBuildingById(civic.workBuildingId);
-      const spec = SEED_CITIZENS[i];
-      const targetGx = workB?.doorTile.gx ?? spec?.homeGx ?? 31;
-      const targetGz = workB?.doorTile.gz ?? spec?.homeGz ?? 34;
-      const openTile = findSlotNear(targetGx, targetGz);
-      if (!openTile) continue;
-      const wp = gridToWorld(openTile.gx, openTile.gz);
-      agent.x = wp.x;
-      agent.z = wp.z;
-      agent.targetX = wp.x;
-      agent.targetZ = wp.z;
-      agent.path = [];
-      agent.insideBuildingId = workB?.id ?? null;
-      agent.currentAction = civic.workActionLabel;
-      this.state.dirty.markUpsert('agents', agent.id);
-    }
-
-    this.ensureUrbanSocialTies();
-  }
-
-  /**
-   * Ensures Star City residents begin with authentic interpersonal bonds (colleagues, café friends,
-   * commercial partners, and law-vs-underground rivals) — also seamlessly upgrades existing worlds
-   * whose relationship graph was previously empty!
-   */
-  private ensureUrbanSocialTies(): void {
-    const byName = new Map<string, ServerAgentRecord>();
-    for (const a of this.state.agents.values()) {
-      byName.set(a.name, a);
-    }
-
-    const ties: ReadonlyArray<{
-      a: string;
-      b: string;
-      affinity: number;
-      note: string;
-    }> = [
-      { a: '周明轩', b: '林致远', affinity: 28, note: '金融与城建黄金搭档' },
-      { a: '周明轩', b: '石岩川', affinity: 24, note: '铸币与大宗长期伙伴' },
-      { a: '苏青禾', b: '顾萤火', affinity: 32, note: '商业街下午茶闺蜜' },
-      { a: '林致远', b: '雷震岳', affinity: 22, note: '市政规划与治安同盟' },
-      { a: '顾萤火', b: '陆沉舟', affinity: 18, note: '夜间新闻线索挚友' },
-      { a: '苏青禾', b: '石岩川', affinity: 20, note: '轻食公社创业伙伴' },
-      { a: '雷震岳', b: '陆沉舟', affinity: 20, note: '医护与警务联防战友' },
-      { a: '雷震岳', b: '赤鸦·K', affinity: -28, note: '警署与暗巷老对手' },
-      { a: '周明轩', b: '赤鸦·K', affinity: -18, note: '明暗商圈博弈对手' },
-    ];
-
-    for (const tie of ties) {
-      const agA = byName.get(tie.a);
-      const agB = byName.get(tie.b);
-      if (!agA || !agB) continue;
-      if (!agA.relationships.has(agB.id)) {
-        adjustAgentRelationship(this.state, agA, agB.id, agB.name, tie.affinity, tie.note);
-      }
-      if (!agB.relationships.has(agA.id)) {
-        adjustAgentRelationship(this.state, agB, agA.id, agA.name, tie.affinity, tie.note);
-      }
     }
   }
 
@@ -1009,7 +914,7 @@ export class WorldEngine {
           this.state.resourceByTile,
           occupied,
           this.state.rng,
-          { urbanMode: this.state.config.seedInitialCitizens },
+          { urbanMode: this.state.config.urbanMode },
         );
 
     const inventory: InventorySlot[] = [];
@@ -1090,6 +995,15 @@ export class WorldEngine {
       dailyTradeRepPairs: {},
       dailySocialPairs: {},
       insideBuildingId: null,
+      homeBuildingId: null,
+      workBuildingId: null,
+      institutionId: null,
+      jobId: null,
+      occupation: '',
+      shiftWageSilver: 0,
+      lastShiftTick: -10000,
+      shiftsCompleted: 0,
+      dailyPlan: '',
 
       skills: createInitialSkills(),
       inventory,
@@ -1101,7 +1015,7 @@ export class WorldEngine {
       equippedTool: null,
       activeTask: null,
       standingOrders: { ...DEFAULT_STANDING_ORDERS, ...(options.standingOrders ?? {}) },
-      currentAction: this.state.config.seedInitialCitizens ? '初入星城' : '初入荒野',
+      currentAction: this.state.config.urbanMode ? '初入星城' : '初入荒野',
 
       tribeId: null,
       tribeRole: null,
@@ -2039,6 +1953,7 @@ export class WorldEngine {
       }
 
       case 'idle': {
+        stopAgentMovement(agent);
         agent.currentAction = action.reason ? sanitizeWorldText(action.reason, 40) : '原地警戒';
         return {
           ok: true,
@@ -2352,6 +2267,13 @@ export class WorldEngine {
       case 'contract_sign':
       case 'contract_fulfill':
       case 'contract_claim_collateral':
+      case 'commute_building':
+      case 'leave_building':
+      case 'apply_job':
+      case 'work_shift':
+      case 'buy_urban_item':
+      case 'lease_home':
+      case 'publish_news':
         return {
           ok: false,
           code: ERROR_CODES.INVALID_PAYLOAD,
@@ -2394,7 +2316,7 @@ export class WorldEngine {
         dayHook(ctx, newDay);
       }
       // 7-Day Autonomous Star City Mayor Election Chronicle Broadcast
-      if (this.state.config.seedInitialCitizens && newDay > 1 && (newDay - 1) % 7 === 0) {
+      if (this.state.config.urbanMode && newDay > 1 && (newDay - 1) % 7 === 0) {
         const pulse = buildCityPulseSnapshot(this.state, ctx.worldTime);
         const elected = pulse.election.candidates[0];
         if (elected) {
@@ -2421,6 +2343,7 @@ export class WorldEngine {
         else if (kind === 'build') completeBuildChannel(ctx, agent);
         else if (kind === 'repair') completeRepairChannel(ctx, agent);
         else if (kind === 'demolish') completeDemolishChannel(ctx, agent);
+        else if (kind === 'work_shift') completeWorkShiftChannel(ctx, agent);
         agent.activeTask = null;
         this.state.dirty.markUpsert('agents', agent.id);
       }
@@ -2659,6 +2582,10 @@ export class WorldEngine {
       silver: { ...this.state.metrics.silver },
       gold: { ...this.state.metrics.gold },
     };
+  }
+
+  getUrbanEconomy(): UrbanEconomySnapshot {
+    return buildUrbanEconomySnapshot(this.state);
   }
 
   setWeather(weather: WeatherType, durationSec?: number): void {

@@ -231,8 +231,8 @@ export const TRADE_TTL_SECONDS = 90;
 
 export const LLM_PER_KEY_CONCURRENCY = 2;
 export const LLM_GLOBAL_MAX_CONCURRENCY = 64;
-export const LLM_INFERENCE_TIMEOUT_MS = 20000;
-export const LLM_TEST_TIMEOUT_MS = 10000;
+export const LLM_INFERENCE_TIMEOUT_MS = 30000;
+export const LLM_TEST_TIMEOUT_MS = 18000;
 export const LLM_MAX_RESPONSE_BYTES = 262144;
 export const MAX_AGENTS_PER_IP_PER_DAY = 5;
 export const MAX_TEST_LLM_PER_IP_10MIN = 10;
@@ -570,6 +570,14 @@ export const AGENT_ACTION_TYPES = [
   'set_tribe_role',
   'set_tribe_tax',
   'inscribe_law',
+  // 8. Modern Urban Metropolis Career, Commute, Consumption, Housing & Media (7)
+  'commute_building',
+  'leave_building',
+  'apply_job',
+  'work_shift',
+  'buy_urban_item',
+  'lease_home',
+  'publish_news',
 ] as const;
 export type AgentActionType = (typeof AGENT_ACTION_TYPES)[number];
 

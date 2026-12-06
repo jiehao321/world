@@ -38,7 +38,7 @@ import {
 } from '../store/observerExtras.js';
 import { formatWorldClock } from '../store/worldStore.js';
 
-export type CityPulseTab = 'overview' | 'newspaper' | 'relations' | 'election';
+export type CityPulseTab = 'overview' | 'economy' | 'newspaper' | 'relations' | 'election';
 
 export interface CityPulsePanelProps {
   initialPulse: CityPulseSnapshot | null;
@@ -229,6 +229,19 @@ export function CityPulsePanel({
           </button>
           <button
             type="button"
+            className={`pulse-tab-btn ${activeTab === 'economy' ? 'active' : ''}`}
+            onClick={() => setActiveTab('economy')}
+          >
+            <Store size={13} />
+            <span>都市经济账本</span>
+            {pulse?.urbanEconomy && (
+              <span className="pulse-tab-pill mono">
+                {pulse.urbanEconomy.recentLedger.length}笔
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             className={`pulse-tab-btn ${activeTab === 'newspaper' ? 'active' : ''}`}
             onClick={() => setActiveTab('newspaper')}
           >
@@ -355,35 +368,40 @@ export function CityPulsePanel({
                 <div className="pulse-kpi-card">
                   <div className="pulse-kpi-label">
                     <TrendingUp size={12} color="#34d399" />
-                    <span>交易所累计成交</span>
+                    <span>累计发放薪资</span>
                   </div>
                   <div className="pulse-kpi-value mono">
-                    {pulse.economyStats.marketVolumeSilver} 银
-                    {pulse.economyStats.marketVolumeGold > 0
-                      ? ` / ${pulse.economyStats.marketVolumeGold} 金`
-                      : ''}
+                    {pulse.urbanEconomy?.totalWageVolumeSilver ?? 0} 银
                   </div>
-                  <div className="pulse-kpi-sub">公开盘口实时结算</div>
-                </div>
-                <div className="pulse-kpi-card">
-                  <div className="pulse-kpi-label">
-                    <FileText size={12} color="#facc15" />
-                    <span>生效商业契约</span>
+                  <div className="pulse-kpi-sub">
+                    在岗市民 {pulse.urbanEconomy?.totalEmployedCitizens ?? 0} 人 · 空缺{' '}
+                    {pulse.urbanEconomy?.openJobSlots ?? 0} 岗
                   </div>
-                  <div className="pulse-kpi-value mono">
-                    {pulse.economyStats.activeContracts} 份
-                  </div>
-                  <div className="pulse-kpi-sub">供货 / 雇佣 / 信用合同</div>
                 </div>
                 <div className="pulse-kpi-card">
                   <div className="pulse-kpi-label">
                     <Store size={12} color="#38bdf8" />
-                    <span>街头商铺在售货架</span>
+                    <span>商业消费营收</span>
                   </div>
                   <div className="pulse-kpi-value mono">
-                    {pulse.economyStats.activeShopListings} 项
+                    {pulse.urbanEconomy?.totalConsumptionVolumeSilver ?? 0} 银
                   </div>
-                  <div className="pulse-kpi-sub">商业街零售现货</div>
+                  <div className="pulse-kpi-sub">
+                    交易所盘口 {pulse.economyStats.marketVolumeSilver} 银
+                  </div>
+                </div>
+                <div className="pulse-kpi-card">
+                  <div className="pulse-kpi-label">
+                    <FileText size={12} color="#facc15" />
+                    <span>市政财政金库</span>
+                  </div>
+                  <div className="pulse-kpi-value mono">
+                    {pulse.urbanEconomy?.treasurySilver ?? 0} 银
+                  </div>
+                  <div className="pulse-kpi-sub">
+                    近期征税 {pulse.urbanEconomy?.totalTaxCollectedSilver ?? 0} 银 · 契约{' '}
+                    {pulse.economyStats.activeContracts} 份
+                  </div>
                 </div>
                 <div className="pulse-kpi-card">
                   <div className="pulse-kpi-label">
@@ -394,8 +412,7 @@ export function CityPulsePanel({
                     {pulse.economyStats.downtownPresencePct}%
                   </div>
                   <div className="pulse-kpi-sub">
-                    全城暖炉 {pulse.economyStats.campfireCount} 处 · 货运{' '}
-                    {pulse.totals.activeCaravans} 队
+                    机构总储备 {pulse.urbanEconomy?.totalInstitutionalSilver ?? 0} 银
                   </div>
                 </div>
               </div>
@@ -463,8 +480,7 @@ export function CityPulsePanel({
                         {row.tribeName && <span className="pulse-tribe-tag">{row.tribeName}</span>}
                       </div>
                       <div className="pulse-rank-sub">
-                        {row.archetype} · 位于 {row.districtName} · 名下产业 {row.structuresOwned}{' '}
-                        处（商业 {row.commerceStructures}）· 声望{' '}
+                        {row.occupation ?? row.archetype} · 位于 {row.districtName} · 声望{' '}
                         {row.reputation >= 0 ? `+${row.reputation}` : row.reputation}
                       </div>
                     </div>
@@ -473,6 +489,105 @@ export function CityPulsePanel({
                 ))}
               </div>
             </>
+          )}
+
+          {/* TAB 1B: Modern Urban Economy — Institutions, Jobs, Shelves & Double-Entry Ledger */}
+          {pulse && activeTab === 'economy' && pulse.urbanEconomy && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="pulse-section-head">
+                <Store size={13} color="#34d399" />
+                <span>星城 12 大现代机构运营金库、在岗编制与门店实时货架</span>
+              </div>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+                  gap: 8,
+                }}
+              >
+                {pulse.urbanEconomy.institutions.map((inst) => {
+                  const instJobs = pulse.urbanEconomy!.jobs.filter(
+                    (j) => j.institutionId === inst.id,
+                  );
+                  return (
+                    <div
+                      key={inst.id}
+                      style={{
+                        background: 'rgba(15, 23, 42, 0.72)',
+                        border: '1px solid rgba(148, 163, 184, 0.2)',
+                        borderRadius: 8,
+                        padding: '9px 11px',
+                        fontSize: 12,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          fontWeight: 700,
+                          color: '#f8fafc',
+                          marginBottom: 4,
+                        }}
+                      >
+                        <span>{inst.name}</span>
+                        <span className="mono" style={{ color: '#facc15' }}>
+                          {inst.treasurySilver} 银
+                        </span>
+                      </div>
+                      {instJobs.map((j) => (
+                        <div key={j.id} style={{ color: '#94a3b8', fontSize: 11, marginBottom: 2 }}>
+                          岗位：{j.roleTitle}（{j.activeAgentIds.length}/{j.maxHeadcount} 人 ·{' '}
+                          {j.shiftWageSilver}银/班）
+                        </div>
+                      ))}
+                      {inst.inventory.length > 0 && (
+                        <div style={{ marginTop: 5, color: '#6ee7b7', fontSize: 11 }}>
+                          {inst.inventory
+                            .map((s) => `${s.label}×${s.stockQty}(${s.unitPriceSilver}银)`)
+                            .join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="pulse-section-head">
+                <FileText size={13} color="#facc15" />
+                <span>实时复式记账流水（发薪 / 餐饮医疗消费 / 公寓租金 / 市政拨款）</span>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {pulse.urbanEconomy.recentLedger.length === 0 ? (
+                  <div style={{ fontSize: 12, color: '#94a3b8' }}>
+                    暂无流水，等待市民完成首轮排班或门店消费…
+                  </div>
+                ) : (
+                  pulse.urbanEconomy.recentLedger.slice(0, 20).map((entry) => (
+                    <div
+                      key={entry.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        padding: '6px 10px',
+                        background: 'rgba(15, 23, 42, 0.55)',
+                        borderRadius: 6,
+                        fontSize: 11.5,
+                        color: '#e2e8f0',
+                      }}
+                    >
+                      <span>
+                        <strong style={{ color: '#38bdf8' }}>[第{entry.day}日]</strong> {entry.memo}
+                      </span>
+                      <span className="mono" style={{ color: '#34d399', whiteSpace: 'nowrap' }}>
+                        {entry.amountSilver} 银
+                        {entry.taxSilver > 0 ? ` (+税${entry.taxSilver})` : ''}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
           )}
 
           {/* TAB 2: 《星城晨报》 Daily Newspaper Front Page */}

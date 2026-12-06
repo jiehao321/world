@@ -17,6 +17,7 @@ import {
   WORLD_PROTOCOL_VERSION,
   ChroniclesQuerySchema,
   DeleteAgentRequestSchema,
+  RegisterExternalAgentRequestSchema,
   SendWhisperRequestSchema,
   ToggleSleepRequestSchema,
   VisitorChatRequestSchema,
@@ -25,9 +26,16 @@ import {
 } from '@world/shared';
 import { testLlmConnection } from '../brain/llm-client.js';
 import { type ServerConfig } from '../config.js';
+import { type RedisWorldBus } from '../db/redis-bus.js';
 import { SlidingWindowRateLimiter, normalizeClientIp } from '../security/rate-limit.js';
 import { SsrfFetchError, parseAndValidateOutboundUrl } from '../security/ssrf.js';
 import { type WorldEngine } from '../world/engine.js';
+import {
+  RestAgentActBodySchema,
+  buildOpenApiDocument,
+  buildPublicSkillMarkdown,
+  handleHttpMcpRpc,
+} from './onboarding.js';
 
 const MAX_HTTP_BODY_BYTES = 64 * 1024;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
@@ -48,6 +56,7 @@ class HttpBodyError extends Error {
 export interface HttpGatewayOptions {
   engine: WorldEngine;
   config: ServerConfig;
+  redisBus?: RedisWorldBus | null;
   startedAtMs?: number;
   onAgentDeleted?: (agentId: string) => void;
   now?: () => number;
@@ -240,6 +249,38 @@ export function createHttpGateway(options: HttpGatewayOptions): HttpGateway {
   const testLlmSchema = createTestLlmRequestSchema({
     allowPrivateHosts: config.allowPrivateHosts,
   });
+  const redisBus = options.redisBus ?? null;
+  const restActionLastAtMs = new Map<string, number>();
+
+  const canRestAgentActNow = (agentId: string): { ok: boolean; retryAfterMs: number } => {
+    const minInterval = Math.max(0, config.externalActionMinIntervalMs);
+    if (minInterval <= 0) return { ok: true, retryAfterMs: 0 };
+    const now = nowFn();
+    const prev = restActionLastAtMs.get(agentId) ?? 0;
+    const elapsed = now - prev;
+    if (elapsed < minInterval) {
+      return { ok: false, retryAfterMs: minInterval - elapsed };
+    }
+    restActionLastAtMs.set(agentId, now);
+    return { ok: true, retryAfterMs: 0 };
+  };
+
+  const resolveRequestOrigin = (req: http.IncomingMessage): string => {
+    const fwdProto = getHeaderString(req, 'x-forwarded-proto');
+    const proto = fwdProto === 'https' ? 'https' : 'http';
+    const host = getHeaderString(req, 'host') ?? `127.0.0.1:${config.port}`;
+    return `${proto}://${host}`;
+  };
+
+  const extractBearerToken = (req: http.IncomingMessage, parsedUrl: URL): string | null => {
+    const auth = getHeaderString(req, 'authorization');
+    if (auth && /^bearer\s+/i.test(auth)) {
+      const tok = auth.replace(/^bearer\s+/i, '').trim();
+      if (tok.length > 0) return tok;
+    }
+    const qTok = parsedUrl.searchParams.get('token')?.trim();
+    return qTok && qTok.length > 0 ? qTok : null;
+  };
 
   const dispatch = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
     const method = (req.method ?? 'GET').toUpperCase();
@@ -265,6 +306,227 @@ export function createHttpGateway(options: HttpGatewayOptions): HttpGateway {
 
     const pathname = parsedUrl.pathname.replace(/\/+$/, '') || '/';
     const clientIp = getClientIp(req, config.trustProxy);
+
+    // 0a. GET/HEAD /skill.md & /api/v1/skill.md — Self-service onboarding guide for external AI Agents
+    if (
+      (method === 'GET' || method === 'HEAD') &&
+      (pathname === '/skill.md' || pathname === '/api/v1/skill.md')
+    ) {
+      const md = buildPublicSkillMarkdown(resolveRequestOrigin(req));
+      setCorsHeaders(res, config.corsOrigin);
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      res.setHeader('Content-Length', String(Buffer.byteLength(md, 'utf8')));
+      res.end(method === 'HEAD' ? undefined : md);
+      return;
+    }
+
+    // 0b. GET/HEAD /openapi.json & /api/v1/openapi.json — OpenAPI 3.1.0 specification
+    if (
+      (method === 'GET' || method === 'HEAD') &&
+      (pathname === '/openapi.json' || pathname === '/api/v1/openapi.json')
+    ) {
+      sendJson(res, 200, buildOpenApiDocument(resolveRequestOrigin(req)), config.corsOrigin);
+      return;
+    }
+
+    // 0c. POST /mcp & /api/v1/mcp — Streamable HTTP JSON-RPC 2.0 MCP endpoint
+    if (method === 'POST' && (pathname === '/mcp' || pathname === '/api/v1/mcp')) {
+      const rawBody = await readJsonBody(req);
+      const token = extractBearerToken(req, parsedUrl);
+      const agent = token ? engine.findAgentByToken(token) : null;
+      const rpcRes = handleHttpMcpRpc({
+        engine,
+        agent,
+        rpcBody: rawBody,
+        canActNow: canRestAgentActNow,
+      });
+      sendJson(res, rpcRes.status, rpcRes.body, config.corsOrigin);
+      return;
+    }
+
+    // 0d. POST /api/v1/agents/register — Streamlined External Agent Self-Registration
+    if (method === 'POST' && pathname === '/api/v1/agents/register') {
+      const rate = agentCreateLimiter.check(clientIp);
+      if (!rate.allowed) {
+        sendJson(
+          res,
+          429,
+          {
+            ok: false,
+            code: ERROR_CODES.RATE_LIMITED,
+            message: `每个 IP 每日最多注册 ${config.maxAgentsPerIpPerDay} 名外部 Agent。`,
+            retryAfterMs: rate.retryAfterMs,
+          },
+          config.corsOrigin,
+        );
+        return;
+      }
+
+      const rawBody = await readJsonBody(req);
+      const parsed = RegisterExternalAgentRequestSchema.safeParse(rawBody);
+      if (!parsed.success) {
+        sendJson(
+          res,
+          400,
+          {
+            ok: false,
+            code: ERROR_CODES.INVALID_PAYLOAD,
+            message: parsed.error.issues[0]?.message ?? '注册外部 Agent 参数不合法。',
+          },
+          config.corsOrigin,
+        );
+        return;
+      }
+
+      try {
+        const created = engine.createAgent({
+          name: parsed.data.name,
+          brainMode: 'external',
+          ...(parsed.data.appearance ? { appearance: parsed.data.appearance } : {}),
+          ...(parsed.data.personality ? { personality: parsed.data.personality } : {}),
+          ...(parsed.data.standingOrders ? { standingOrders: parsed.data.standingOrders } : {}),
+        });
+        engine.setAgentConnected(created.agent.id, true);
+        agentCreateLimiter.record(clientIp);
+        const origin = resolveRequestOrigin(req);
+        const wsOrigin = origin.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
+
+        sendJson(
+          res,
+          201,
+          {
+            ok: true,
+            agentId: created.agent.id,
+            name: created.agent.name,
+            agentToken: created.agentToken,
+            ownerSecret: created.ownerSecret,
+            endpoints: {
+              skillMd: `${origin}/skill.md`,
+              openapiJson: `${origin}/openapi.json`,
+              perception: `${origin}/api/v1/agent/me/perception`,
+              act: `${origin}/api/v1/agent/me/act`,
+              mcp: `${origin}/mcp`,
+              ws: `${wsOrigin}/ws/agent`,
+            },
+          },
+          config.corsOrigin,
+        );
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : '注册外部 Agent 失败。';
+        const isConflict =
+          message.includes('already taken') || message.includes('population limit');
+        sendJson(
+          res,
+          isConflict ? 409 : 400,
+          { ok: false, code: ERROR_CODES.INVALID_PAYLOAD, message },
+          config.corsOrigin,
+        );
+      }
+      return;
+    }
+
+    // 0e. GET /api/v1/agent/me/perception — Stateless HTTP perception for Bearer <agentToken>
+    if (method === 'GET' && pathname === '/api/v1/agent/me/perception') {
+      const token = extractBearerToken(req, parsedUrl);
+      const agent = token ? engine.findAgentByToken(token) : null;
+      if (!agent) {
+        sendJson(
+          res,
+          401,
+          {
+            ok: false,
+            code: ERROR_CODES.NO_PERMISSION,
+            message: '请通过 Authorization: Bearer <agentToken> 提供有效的 Agent 令牌。',
+          },
+          config.corsOrigin,
+        );
+        return;
+      }
+      engine.setAgentConnected(agent.id, true);
+      const perception = engine.buildPerception(agent.id);
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          perception,
+          urbanEconomy: engine.getUrbanEconomy(),
+        },
+        config.corsOrigin,
+      );
+      return;
+    }
+
+    // 0f. POST /api/v1/agent/me/act — Stateless HTTP action submission for Bearer <agentToken>
+    if (method === 'POST' && pathname === '/api/v1/agent/me/act') {
+      const token = extractBearerToken(req, parsedUrl);
+      const agent = token ? engine.findAgentByToken(token) : null;
+      if (!agent) {
+        sendJson(
+          res,
+          401,
+          {
+            ok: false,
+            code: ERROR_CODES.NO_PERMISSION,
+            message: '请通过 Authorization: Bearer <agentToken> 提供有效的 Agent 令牌。',
+          },
+          config.corsOrigin,
+        );
+        return;
+      }
+
+      const rate = canRestAgentActNow(agent.id);
+      if (!rate.ok) {
+        sendJson(
+          res,
+          429,
+          {
+            ok: false,
+            code: ERROR_CODES.RATE_LIMITED,
+            message: `行动提交过快，请 ${Math.ceil(rate.retryAfterMs)}ms 后重试。`,
+            retryAfterMs: rate.retryAfterMs,
+          },
+          config.corsOrigin,
+        );
+        return;
+      }
+
+      const rawBody = await readJsonBody(req);
+      const parsed = RestAgentActBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        sendJson(
+          res,
+          400,
+          {
+            ok: false,
+            code: ERROR_CODES.INVALID_PAYLOAD,
+            message: parsed.error.issues[0]?.message ?? '行动请求格式不合法。',
+          },
+          config.corsOrigin,
+        );
+        return;
+      }
+
+      engine.setAgentConnected(agent.id, true);
+      const perception = engine.buildPerception(agent.id);
+      const result = engine.executeAction(agent.id, parsed.data.action, {
+        basedOnTick: parsed.data.basedOnTick ?? perception?.tick ?? engine.state.tick,
+        ...(parsed.data.thought ? { thought: parsed.data.thought } : {}),
+        isManual: true,
+      });
+      if (result.ok && perception) {
+        engine.ackEvents(agent.id, perception.eventSeq);
+        if (perception.whispers.length > 0) {
+          engine.ackWhispers(
+            agent.id,
+            perception.whispers.map((w) => w.id),
+          );
+        }
+      }
+      sendJson(res, mapActionResultStatus(result.code), result, config.corsOrigin);
+      return;
+    }
 
     // 1. GET /api/v1/health
     if (method === 'GET' && pathname === '/api/v1/health') {
@@ -711,7 +973,35 @@ export function createHttpGateway(options: HttpGatewayOptions): HttpGateway {
 
     // 10. GET /api/v1/city/pulse (real-time redacted metropolis leaderboard, mayor, daily headline event & district heat)
     if (method === 'GET' && pathname === '/api/v1/city/pulse') {
-      sendJson(res, 200, { ok: true, pulse: engine.getCityPulse() }, config.corsOrigin);
+      if (redisBus) {
+        const cached = await redisBus.getCachedPulseSnapshot(engine.state.config.continentId);
+        if (cached) {
+          sendJson(res, 200, { ok: true, pulse: cached, cacheHit: true }, config.corsOrigin);
+          return;
+        }
+      }
+      const pulse = engine.getCityPulse();
+      if (redisBus) {
+        void redisBus.cachePulseSnapshot(engine.state.config.continentId, pulse, 2);
+      }
+      sendJson(res, 200, { ok: true, pulse }, config.corsOrigin);
+      return;
+    }
+
+    // 10b. GET /api/v1/city/economy (institutions, job openings, shelf inventories, double-entry ledger & news)
+    if (method === 'GET' && pathname === '/api/v1/city/economy') {
+      if (redisBus) {
+        const cached = await redisBus.getCachedEconomySnapshot(engine.state.config.continentId);
+        if (cached) {
+          sendJson(res, 200, { ok: true, economy: cached, cacheHit: true }, config.corsOrigin);
+          return;
+        }
+      }
+      const economy = engine.getUrbanEconomy();
+      if (redisBus) {
+        void redisBus.cacheEconomySnapshot(engine.state.config.continentId, economy, 3);
+      }
+      sendJson(res, 200, { ok: true, economy }, config.corsOrigin);
       return;
     }
 
