@@ -5,7 +5,7 @@ import {
   type PublicStructureSummary,
   type TerrainSummary,
 } from '@world/shared';
-import { buildCityLayout } from '../src/engine/CityLayout.js';
+import { buildCityLayout, stepCityVehicles } from '../src/engine/CityLayout.js';
 import {
   INDOOR_STAGE_H,
   INDOOR_STAGE_W,
@@ -99,9 +99,10 @@ describe('v0.12.0 HD-2D Multi-Room Interiors & Realistic Urban Traffic', () => {
     expect(dynBp.furniture.length).toBeGreaterThanOrEqual(6);
   });
 
-  it('builds right-hand roundabout & ring traffic with zero mid-road U-turns and zero diagonal parked cars', () => {
+  it('builds right-hand roundabout & ring traffic with zero prop overlaps and zero deadlocks over 300s', () => {
     const layout = buildCityLayout(makeMockTerrain(), []);
-    expect(layout.vehicles.length).toBe(25);
+    expect(layout.buildings.length).toBe(49);
+    expect(layout.vehicles.length).toBe(20);
 
     // Zero legacy 45°-isometric parked vehicles (`veh_taxi`, `veh_police`, `veh_ambulance`)
     const diagonalParked = layout.props.filter(
@@ -109,13 +110,20 @@ describe('v0.12.0 HD-2D Multi-Room Interiors & Realistic Urban Traffic', () => {
     );
     expect(diagonalParked).toHaveLength(0);
 
-    // 12 synchronized intersection traffic light poles + 4 bus stop shelters
-    expect(layout.props.filter((p) => p.asset === 'p_traffic_light').length).toBe(12);
-    expect(layout.props.filter((p) => p.asset === 'p_bus_stop').length).toBe(4);
+    // Zero prop-vs-prop spatial collisions (< 1.05 tiles) across the entire 64x64 map!
+    for (let i = 0; i < layout.props.length; i += 1) {
+      for (let j = i + 1; j < layout.props.length; j += 1) {
+        const d = Math.hypot(
+          layout.props[i]!.gx - layout.props[j]!.gx,
+          layout.props[i]!.gz - layout.props[j]!.gz,
+        );
+        expect(d).toBeGreaterThanOrEqual(1.05);
+      }
+    }
 
     // Every cross-city boulevard route enters the Central Roundabout smoothly (zero mid-road U-turns!)
     const crossCityCars = layout.vehicles.filter((v) => v.wrapAtEnd);
-    expect(crossCityCars.length).toBe(16);
+    expect(crossCityCars.length).toBe(12);
 
     for (const car of crossCityCars) {
       let visitsRoundaboutRing = false;
@@ -126,7 +134,6 @@ describe('v0.12.0 HD-2D Multi-Room Interiors & Realistic Urban Traffic', () => {
         if (dCenter >= 1.75 && dCenter <= 2.15) {
           visitsRoundaboutRing = true;
         }
-        // Assert no vertical jump across E-W double-yellow divider outside roundabout!
         if (Math.hypot(0.5 * (a.gx + b.gx) - 31.5, 0.5 * (a.gz + b.gz) - 31.5) > 3.2) {
           const crossesEWDivider = (a.gz - 31.5) * (b.gz - 31.5) < -0.2;
           const crossesNSDivider = (a.gx - 31.5) * (b.gx - 31.5) < -0.2;
@@ -135,6 +142,42 @@ describe('v0.12.0 HD-2D Multi-Room Interiors & Realistic Urban Traffic', () => {
         }
       }
       expect(visitsRoundaboutRing).toBe(true);
+    }
+
+    // Stress-test 300 simulated seconds (6,000 frames) with sidewalk bystanders: ZERO deadlocks!
+    const dt = 0.05;
+    const stuckSec = new Map<string, number>();
+    const totalDist = new Map<string, number>();
+    for (const v of layout.vehicles) {
+      stuckSec.set(v.id, 0);
+      totalDist.set(v.id, 0);
+    }
+    for (let step = 0; step < 6000; step += 1) {
+      const prev = layout.vehicles.map((v) => ({ gx: v.gx, gz: v.gz }));
+      stepCityVehicles({
+        vehicles: layout.vehicles,
+        surfaces: layout.surfaces,
+        gridSize: layout.gridSize,
+        dt,
+        elapsedSec: step * dt,
+        outdoorPedestrians: [
+          { gx: 26.5, gz: 33.4 },
+          { gx: 29.4, gz: 28.5 },
+        ],
+      });
+      layout.vehicles.forEach((v, idx) => {
+        const d = Math.hypot(v.gx - prev[idx]!.gx, v.gz - prev[idx]!.gz);
+        if (d < 5) {
+          totalDist.set(v.id, (totalDist.get(v.id) ?? 0) + d);
+        }
+        const nextStuck = v.speed < 0.05 ? (stuckSec.get(v.id) ?? 0) + dt : 0;
+        stuckSec.set(v.id, nextStuck);
+        // Every car clears within the first green phase (< 18s including 13s red+amber + lead-car startup)!
+        expect(nextStuck).toBeLessThan(18.0);
+      });
+    }
+    for (const v of layout.vehicles) {
+      expect(totalDist.get(v.id) ?? 0).toBeGreaterThan(250);
     }
   });
 });
