@@ -86,26 +86,40 @@ export function CitizenDock({
               <span className="citizen-chip-name">
                 {isOwned && <KeyRound size={10} color="#fbbf24" />}
                 <span>{agent.name}</span>
+                {agent.dossier?.personality.mbti && (
+                  <span
+                    style={{
+                      fontSize: 9,
+                      padding: '0 4px',
+                      borderRadius: 3,
+                      background: 'rgba(56, 189, 248, 0.16)',
+                      color: '#7dd3fc',
+                      fontWeight: 600,
+                    }}
+                  >
+                    {agent.dossier.personality.mbti}
+                  </span>
+                )}
               </span>
               <span className="citizen-chip-action">
                 {agent.status === 'sleeping' ? (
                   <>
-                    <Moon size={9} /> 休息中
+                    <Moon size={9} /> 公寓安睡中
                   </>
                 ) : agent.status === 'soul' ? (
                   <>
-                    <Sparkles size={9} /> 离线态
+                    <Sparkles size={9} /> 离线休整
                   </>
                 ) : agent.status === 'dead' ? (
                   <>
-                    <Skull size={9} /> 急救中
+                    <Skull size={9} /> 急诊康复中
                   </>
                 ) : agent.aggressor ? (
                   <>
-                    <Flame size={9} color="#f87171" /> 冲突中
+                    <Flame size={9} color="#f87171" /> 争执中
                   </>
                 ) : (
-                  agent.currentAction || '漫步中'
+                  `${agent.dossier?.mind.currentEmotion ? `[${agent.dossier.mind.currentEmotion}] ` : ''}${agent.currentAction || '漫步星城'}`
                 )}
               </span>
             </span>

@@ -127,8 +127,8 @@ export function ChroniclePanel({ worldState, onClose, onFlyTo }: ChroniclePanelP
       <div className="modal-window modal-wide" onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>
-            <BookOpen size={18} color="#e6a84c" />
-            荒野编年史、部落名录与成文法典
+            <BookOpen size={18} color="#38bdf8" />
+            星城城市志 · 都市商会与市政法案
           </h2>
           <button type="button" className="btn btn-sm btn-icon" onClick={onClose}>
             <X size={15} />
@@ -143,7 +143,7 @@ export function ChroniclePanel({ worldState, onClose, onFlyTo }: ChroniclePanelP
               onClick={() => setTab('chronicles')}
             >
               <BookOpen size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
-              世界编年史 ({mergedChronicles.length})
+              城市大事记 ({mergedChronicles.length})
             </button>
             <button
               type="button"
@@ -151,7 +151,7 @@ export function ChroniclePanel({ worldState, onClose, onFlyTo }: ChroniclePanelP
               onClick={() => setTab('tribes')}
             >
               <Flag size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
-              部落名录 ({tribesList.length})
+              都市商会与社团 ({tribesList.length})
             </button>
             <button
               type="button"
@@ -159,7 +159,7 @@ export function ChroniclePanel({ worldState, onClose, onFlyTo }: ChroniclePanelP
               onClick={() => setTab('laws')}
             >
               <ScrollText size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
-              刻录法典 ({lawsList.length})
+              市政公约与法案 ({lawsList.length})
             </button>
           </div>
 
@@ -276,7 +276,7 @@ export function ChroniclePanel({ worldState, onClose, onFlyTo }: ChroniclePanelP
                   className="section-card"
                   style={{ textAlign: 'center', padding: 24, color: 'var(--text-muted)' }}
                 >
-                  荒野目前尚无建立的部落。
+                  星城当前暂无居民发起成立民间商会或行业社团。市民可通过自主结社组建都市商会。
                 </div>
               ) : (
                 tribesList.map((tribe) => {
@@ -342,7 +342,7 @@ export function ChroniclePanel({ worldState, onClose, onFlyTo }: ChroniclePanelP
                   className="section-card"
                   style={{ textAlign: 'center', padding: 24, color: 'var(--text-muted)' }}
                 >
-                  荒野中尚未在法典石碑上刻录任何成文法条。
+                  星城市政公示屏暂未登记新的市民特别法案。
                 </div>
               ) : (
                 lawsList.map((law) => {

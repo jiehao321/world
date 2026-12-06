@@ -1,6 +1,7 @@
 import {
   getCityBuildingById,
   gridToWorld,
+  isUrbanSolidObstacleTile,
   normalizeNameForUniqueness,
   sanitizeWorldText,
   type AgentAppearance,
@@ -9,6 +10,7 @@ import { z } from 'zod';
 import { type SeedLlmConfig } from '../config.js';
 import { type DnsResolverFn } from '../security/ssrf.js';
 import { type WorldEngine } from '../world/engine.js';
+import { isTilePassableForAgent } from '../world/pathfinding.js';
 import { type ServerAgentRecord } from '../world/types.js';
 import { requestLlmStructuredJson } from './llm-client.js';
 
@@ -28,6 +30,12 @@ const GeneratedImmigrantSchema = z.object({
         habits: z.array(z.string().trim().min(2).max(36)).min(1).max(4),
         backstory: z.string().trim().min(12).max(240),
         dailyPlan: z.string().trim().min(6).max(100),
+        mbti: z.string().trim().min(4).max(8).catch('ENFP'),
+        chronotype: z.enum(['early_bird', 'day_active', 'night_owl']).catch('day_active'),
+        socialStyle: z.enum(['introvert', 'ambivert', 'extrovert']).catch('ambivert'),
+        spendingStyle: z.enum(['frugal', 'balanced', 'hedonist', 'ambitious']).catch('balanced'),
+        speechStyle: z.string().trim().min(4).max(60).catch('自然口语化、有生活气息'),
+        coreValue: z.string().trim().min(4).max(60).catch('在星城靠实力过上有温度的生活'),
         rebelliousness: z.number().min(0.05).max(0.85).catch(0.3),
         skinColor: HexColorField,
         hairColor: HexColorField,
@@ -57,16 +65,20 @@ export async function spawnAutonomousImmigrantBatch(options: {
   const existingNames = Array.from(engine.state.agents.values()).map((a) => a.name);
   const openJobsSummary = Array.from(engine.state.jobPositions.values())
     .filter((j) => j.activeAgentIds.length < j.maxHeadcount)
-    .map((j) => `${j.institutionName}·${j.roleTitle}(薪资${j.shiftWageSilver})`)
-    .slice(0, 12)
+    .sort((a, b) => a.activeAgentIds.length - b.activeAgentIds.length)
+    .map(
+      (j) =>
+        `${j.institutionName}·${j.roleTitle}(在岗${j.activeAgentIds.length}/${j.maxHeadcount},薪${j.shiftWageSilver})`,
+    )
+    .slice(0, 14)
     .join('、');
 
   const systemPrompt = [
-    '你是现代像素大都会「像素星城 (Star City)」的人口与社会生成引擎。',
+    '你是现代像素大都会「像素星城 (Star City)」的人口与心理画像生成引擎。',
     '请完全原创生成一批刚刚乘城际快线抵达星城地铁站的新移民角色档案，绝对不要使用陈词滥调或重复名字。',
-    '每位新市民都应是鲜活真实的现代都市人（例如金融分析师、手冲咖啡师、欧包师、急诊医生、调查记者、AI工程师、爵士调酒师、治安警督、自由撰稿人等），性格各异、有血有肉。',
+    '每位新市民都必须是独立的“活人”：有鲜明迥异的 MBTI、作息节律（早起鸟/白昼派/夜猫子）、社交电量风格（内向/中庸/外向）、消费观（节俭储蓄/均衡理性/品质享乐/进取野心）、独特的说话口吻与人生信条！',
     '严格只输出如下 JSON 格式：',
-    '{"citizens":[{"name":"2-4字真实感中文姓名","archetype":"职业志向定位","temperament":"性情特点","traits":["特质1","特质2","特质3"],"habits":["日常习惯1","日常习惯2"],"backstory":"为什么来到像素星城打拼的个人故事","dailyPlan":"抵达星城第一天的具体打算（租房、应聘、喝咖啡、社交等）","rebelliousness":0.3,"skinColor":"#eac4a3","hairColor":"#2c221e","outfitColor":"#3b6998","cloakColor":"#7a4b3a","accentStyle":"scarf"}]}',
+    '{"citizens":[{"name":"2-4字真实感中文姓名","archetype":"职业志向定位","temperament":"性情特点","traits":["特质1","特质2","特质3"],"habits":["日常习惯1","日常习惯2"],"backstory":"为什么来到像素星城打拼的个人故事","dailyPlan":"抵达星城第一天的具体打算（租房、应聘、喝咖啡、健身或逛书店等）","mbti":"INTJ|ENFP|ISFP|ESTJ等","chronotype":"early_bird|day_active|night_owl","socialStyle":"introvert|ambivert|extrovert","spendingStyle":"frugal|balanced|hedonist|ambitious","speechStyle":"独特的说话语气与习惯用词","coreValue":"内心最看重的人生准则","rebelliousness":0.3,"skinColor":"#eac4a3","hairColor":"#2c221e","outfitColor":"#3b6998","cloakColor":"#7a4b3a","accentStyle":"scarf"}]}',
   ].join('\n');
 
   const userPrompt = [
@@ -104,6 +116,34 @@ export async function spawnAutonomousImmigrantBatch(options: {
     Array.from(engine.state.agents.values()).map((a) => a.normalizedName),
   );
 
+  const baseGx = metro?.doorTile.gx ?? 24;
+  const baseGz = metro?.doorTile.gz ?? 36;
+  const passablePlazaTiles: Array<{ gx: number; gz: number }> = [];
+  for (let r = 0; r <= 4; r += 1) {
+    for (let dz = -r; dz <= r; dz += 1) {
+      for (let dx = -r; dx <= r; dx += 1) {
+        if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+        const gx = baseGx + dx;
+        const gz = baseGz + dz;
+        if (
+          !isUrbanSolidObstacleTile(gx, gz) &&
+          isTilePassableForAgent(
+            gx,
+            gz,
+            '__spawn_probe__',
+            null,
+            engine.state.terrain,
+            engine.state.structureByTile,
+            engine.state.structures,
+            engine.state.config.urbanMode,
+          )
+        ) {
+          passablePlazaTiles.push({ gx, gz });
+        }
+      }
+    }
+  }
+
   const spawned: ServerAgentRecord[] = [];
   for (let i = 0; i < generated.citizens.length; i += 1) {
     const spec = generated.citizens[i]!;
@@ -113,9 +153,11 @@ export async function spawnAutonomousImmigrantBatch(options: {
       continue;
     }
 
-    const spawnGx = (metro?.doorTile.gx ?? 24) + (i % 3) - 1;
-    const spawnGz = (metro?.doorTile.gz ?? 36) + Math.floor(i / 3);
-    const spawnWorld = gridToWorld(spawnGx, spawnGz);
+    const pickedTile = passablePlazaTiles[i % Math.max(1, passablePlazaTiles.length)] ?? {
+      gx: baseGx,
+      gz: baseGz,
+    };
+    const spawnWorld = gridToWorld(pickedTile.gx, pickedTile.gz);
 
     const appearance: AgentAppearance = {
       skinColor: spec.skinColor,
@@ -142,6 +184,12 @@ export async function spawnAutonomousImmigrantBatch(options: {
           backstory: sanitizeWorldText(spec.backstory, 240),
           rebelliousness: spec.rebelliousness,
           thinkIntervalSec: 12,
+          mbti: sanitizeWorldText(spec.mbti, 8),
+          chronotype: spec.chronotype,
+          socialStyle: spec.socialStyle,
+          spendingStyle: spec.spendingStyle,
+          speechStyle: sanitizeWorldText(spec.speechStyle, 60),
+          coreValue: sanitizeWorldText(spec.coreValue, 60),
         },
         llm: {
           baseUrl: chosenLlm.baseUrl,

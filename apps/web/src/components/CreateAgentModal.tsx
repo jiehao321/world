@@ -70,6 +70,18 @@ export function CreateAgentModal({
   const [traitsText, setTraitsText] = useState(defaultPreset.traits.join('、'));
   const [habitsText, setHabitsText] = useState(defaultPreset.habits.join('、'));
   const [backstory, setBackstory] = useState(defaultPreset.backstory);
+  const [mbti, setMbti] = useState(defaultPreset.mbti);
+  const [chronotype, setChronotype] = useState<'early_bird' | 'day_active' | 'night_owl'>(
+    defaultPreset.chronotype,
+  );
+  const [socialStyle, setSocialStyle] = useState<'introvert' | 'ambivert' | 'extrovert'>(
+    defaultPreset.socialStyle,
+  );
+  const [spendingStyle, setSpendingStyle] = useState<
+    'frugal' | 'balanced' | 'hedonist' | 'ambitious'
+  >(defaultPreset.spendingStyle);
+  const [speechStyle, setSpeechStyle] = useState(defaultPreset.speechStyle);
+  const [coreValue, setCoreValue] = useState(defaultPreset.coreValue);
   const [rebelliousness, setRebelliousness] = useState(defaultPreset.rebelliousness);
   const [thinkIntervalSec, setThinkIntervalSec] = useState(defaultPreset.thinkIntervalSec);
   const [appearance, setAppearance] = useState<AgentAppearance>({ ...defaultPreset.appearance });
@@ -95,6 +107,12 @@ export function CreateAgentModal({
     setTraitsText(found.traits.join('、'));
     setHabitsText(found.habits.join('、'));
     setBackstory(found.backstory);
+    setMbti(found.mbti);
+    setChronotype(found.chronotype);
+    setSocialStyle(found.socialStyle);
+    setSpendingStyle(found.spendingStyle);
+    setSpeechStyle(found.speechStyle);
+    setCoreValue(found.coreValue);
     setRebelliousness(found.rebelliousness);
     setThinkIntervalSec(found.thinkIntervalSec);
     setAppearance({ ...found.appearance });
@@ -141,6 +159,12 @@ export function CreateAgentModal({
         backstory: backstory.trim() || '搬入像素星城的新居民，准备在这座现代都市开启全新生活。',
         rebelliousness,
         thinkIntervalSec,
+        mbti: mbti.trim() || 'ENFP',
+        chronotype,
+        socialStyle,
+        spendingStyle,
+        speechStyle: speechStyle.trim() || '自然真实、富有都市生活气息',
+        coreValue: coreValue.trim() || '靠专业与热爱在星城活出自己',
       },
       ...(brainMode === 'hosted_llm'
         ? {
@@ -261,12 +285,12 @@ export function CreateAgentModal({
                 {/* Left Column: Identity & Personality */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                   <label className="field-label">
-                    <span>公民姓名（2–20 字，全大陆唯一）</span>
+                    <span>居民姓名（2–20 字，全城唯一）</span>
                     <input
                       type="text"
                       className="text-input"
                       maxLength={20}
-                      placeholder="例如：铁砧·林 / 寒鸦 / 渡口阿青"
+                      placeholder="例如：沈知夏 / 顾言澈 / 林疏影"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                     />
@@ -335,6 +359,87 @@ export function CreateAgentModal({
                       onChange={(e) => setHabitsText(e.target.value)}
                     />
                   </label>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 6 }}>
+                    <label className="field-label">
+                      <span>MBTI</span>
+                      <input
+                        type="text"
+                        className="text-input"
+                        maxLength={8}
+                        value={mbti}
+                        onChange={(e) => setMbti(e.target.value.toUpperCase())}
+                      />
+                    </label>
+                    <label className="field-label">
+                      <span>作息节律</span>
+                      <select
+                        className="select-input"
+                        value={chronotype}
+                        onChange={(e) =>
+                          setChronotype(e.target.value as 'early_bird' | 'day_active' | 'night_owl')
+                        }
+                      >
+                        <option value="early_bird">早起鸟</option>
+                        <option value="day_active">白昼派</option>
+                        <option value="night_owl">夜猫子</option>
+                      </select>
+                    </label>
+                    <label className="field-label">
+                      <span>社交电量</span>
+                      <select
+                        className="select-input"
+                        value={socialStyle}
+                        onChange={(e) =>
+                          setSocialStyle(e.target.value as 'introvert' | 'ambivert' | 'extrovert')
+                        }
+                      >
+                        <option value="introvert">内向充电</option>
+                        <option value="ambivert">双向自如</option>
+                        <option value="extrovert">外向热忱</option>
+                      </select>
+                    </label>
+                    <label className="field-label">
+                      <span>消费观</span>
+                      <select
+                        className="select-input"
+                        value={spendingStyle}
+                        onChange={(e) =>
+                          setSpendingStyle(
+                            e.target.value as 'frugal' | 'balanced' | 'hedonist' | 'ambitious',
+                          )
+                        }
+                      >
+                        <option value="frugal">节俭储蓄</option>
+                        <option value="balanced">理性均衡</option>
+                        <option value="hedonist">品质享乐</option>
+                        <option value="ambitious">进取事业</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    <label className="field-label">
+                      <span>专属说话口吻</span>
+                      <input
+                        type="text"
+                        className="text-input"
+                        maxLength={60}
+                        value={speechStyle}
+                        onChange={(e) => setSpeechStyle(e.target.value)}
+                      />
+                    </label>
+                    <label className="field-label">
+                      <span>人生信条</span>
+                      <input
+                        type="text"
+                        className="text-input"
+                        maxLength={60}
+                        value={coreValue}
+                        onChange={(e) => setCoreValue(e.target.value)}
+                      />
+                    </label>
+                  </div>
 
                   <label className="field-label">
                     <span>都市背景故事（≤300 字）</span>

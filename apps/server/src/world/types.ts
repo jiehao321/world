@@ -7,6 +7,7 @@ import {
   type ActionResult,
   type AgentAction,
   type AgentAppearance,
+  type AgentMindState,
   type AgentPersonality,
   type AgentSkills,
   type AgentStatus,
@@ -15,6 +16,7 @@ import {
   type CaravanEntity,
   type ChannelingActionState,
   type ChronicleEntry,
+  type CitizenMomentPost,
   type CombatEffect,
   type ContractEntity,
   type CrimeRecord,
@@ -178,6 +180,7 @@ export interface ServerAgentRecord {
   respawnAtTick: number;
   respawnGraceUntilTick: number;
   manualSleepRequested: boolean;
+  autoWakeAtTick: number | null;
   wasAfkSleeping: boolean;
   sleepStructureId: string | null;
   lastManualActionTick: number;
@@ -229,6 +232,7 @@ export interface ServerAgentRecord {
   tribeRole: TribeRole | null;
   appearance: AgentAppearance;
   personality: AgentPersonality;
+  mind: AgentMindState;
   lastThought: string;
   recentThoughts: ThoughtEntry[];
   memories: MemoryEntry[];
@@ -408,6 +412,7 @@ export interface PersistedWorldMeta {
     orderEscrow?: Record<string, InventorySlot[]>;
     marketClaims?: Record<string, InventorySlot[]>;
     contractEscrow?: Record<string, InventorySlot[]>;
+    recentMoments?: CitizenMomentPost[];
   };
 }
 
@@ -571,6 +576,7 @@ export interface WorldRuntimeState {
   readonly venueInventories: Map<string, UrbanVenueInventoryItem>;
   readonly recentLedgerEntries: UrbanLedgerEntry[];
   readonly recentNewsArticles: UrbanNewsArticle[];
+  readonly recentCitizenMoments: CitizenMomentPost[];
 
   readonly recentChronicles: ChronicleEntry[];
   readonly speeches: SpeechBubble[];

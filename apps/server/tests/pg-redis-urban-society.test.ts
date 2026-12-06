@@ -28,9 +28,9 @@ describe('PostgreSQL 16 + pgvector + Redis 8 + Modern Urban Society Closed Loop'
       const { port } = await server1.start();
       const baseUrl = `http://127.0.0.1:${port}`;
 
-      // 1. Zero hardcoded NPCs + 12 urban institutions + strict coin conservation
+      // 1. Zero hardcoded NPCs + 19 urban institutions + strict coin conservation
       expect(server1.engine.state.agents.size).toBe(0);
-      expect(server1.engine.state.institutions.size).toBe(12);
+      expect(server1.engine.state.institutions.size).toBe(19);
       expect(server1.engine.assertMonetaryConservation().ok).toBe(true);
 
       // 2. External Agent onboarding discovery (/skill.md & /openapi.json)
@@ -171,6 +171,70 @@ describe('PostgreSQL 16 + pgvector + Redis 8 + Modern Urban Society Closed Loop'
       expect(mcpNewsJson.result?.isError).toBe(false);
       expect(server1.engine.assertMonetaryConservation().ok).toBe(true);
 
+      // 5b. Test Star City Ring Metro (`take_transit`), Urban Leisure (`urban_leisure`), and Moments (`post_moment`)
+      agentRec.mind.stress = 68;
+      const transitRes = await fetch(`${baseUrl}/api/v1/agent/me/act`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          thought: '乘星环地铁去萤火书店看书减压',
+          action: { type: 'take_transit', stationBuildingId: 'mp_bookstore' },
+        }),
+      });
+      expect(transitRes.status).toBe(200);
+      expect(agentRec.insideBuildingId).toBe('mp_bookstore');
+      expect(server1.engine.assertMonetaryConservation().ok).toBe(true);
+
+      const leisureRes = await fetch(`${baseUrl}/api/v1/agent/me/act`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          thought: '在萤火书店翻阅诗集放松心情',
+          action: { type: 'urban_leisure', buildingId: 'mp_bookstore', activity: 'read_book' },
+        }),
+      });
+      expect(leisureRes.status).toBe(200);
+      expect(agentRec.mind.stress).toBeLessThan(50);
+
+      const momentRes = await fetch(`${baseUrl}/api/v1/agent/me/act`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          thought: '把今天下班后逛书店的心情发到生活圈',
+          action: {
+            type: 'post_moment',
+            content: '刚下完咖啡师早班，搭地铁来萤火书店翻了几页诗集，整个人都安静下来了。',
+            moodTag: '宁静',
+          },
+        }),
+      });
+      expect(momentRes.status).toBe(200);
+      expect(server1.engine.state.recentCitizenMoments.length).toBe(1);
+
+      // 5c. Test circadian autonomous sleep -> wake cycle for hosted citizens
+      const hostedRes = server1.engine.createAgent({
+        name: '林晨曦',
+        brainMode: 'hosted_heuristic',
+        personality: {
+          archetype: '独立花艺师',
+          chronotype: 'early_bird',
+        },
+      });
+      expect(hostedRes.agent.personality.mbti).toBeTruthy();
+      hostedRes.agent.homeBuildingId = 'mp_ne_apt';
+      const homeSpec = getCityBuildingById('mp_ne_apt')!;
+      const homePos = gridToWorld(homeSpec.doorTile.gx, homeSpec.doorTile.gz);
+      server1.engine.teleportAgent(hostedRes.agent.id, homePos.x, homePos.z);
+      const sleepAct = server1.engine.executeAction(hostedRes.agent.id, { type: 'sleep' });
+      expect(sleepAct.ok).toBe(true);
+      expect(hostedRes.agent.status).toBe('sleeping');
+      expect(hostedRes.agent.manualSleepRequested).toBe(false);
+      expect(hostedRes.agent.autoWakeAtTick).not.toBeNull();
+      server1.engine.step(950);
+      expect(hostedRes.agent.status).toBe('awake');
+      expect(hostedRes.agent.autoWakeAtTick).toBeNull();
+      expect(server1.engine.assertMonetaryConservation().ok).toBe(true);
+
       // 6. Verify Redis pulse cache & pgvector HNSW cosine recall in real PostgreSQL!
       const pulse1 = await fetch(`${baseUrl}/api/v1/city/pulse`);
       expect(pulse1.status).toBe(200);
@@ -220,14 +284,34 @@ describe('PostgreSQL 16 + pgvector + Redis 8 + Modern Urban Society Closed Loop'
       seedInitialCitizens: false,
     });
     try {
-      expect(server2.engine.state.agents.size).toBe(1);
-      const reloadedAgent = Array.from(server2.engine.state.agents.values())[0]!;
+      expect(server2.engine.state.agents.size).toBe(2);
+      const reloadedAgent = Array.from(server2.engine.state.agents.values()).find(
+        (a) => a.name === '云端测试创客',
+      )!;
       expect(reloadedAgent.name).toBe('云端测试创客');
       expect(reloadedAgent.homeBuildingId).toBe('mp_ne_apt');
       expect(reloadedAgent.workBuildingId).toBe('mp_cafe');
       expect(reloadedAgent.shiftsCompleted).toBe(1);
-      expect(server2.engine.state.recentLedgerEntries.length).toBeGreaterThanOrEqual(3);
+      expect(server2.engine.state.recentCitizenMoments.length).toBe(1);
+      expect(server2.engine.state.recentLedgerEntries.length).toBeGreaterThanOrEqual(4);
       expect(server2.engine.state.recentNewsArticles.length).toBe(1);
+
+      // Verify central HVAC heating inside Star City apartments during -14°C blizzards
+      const apt = getCityBuildingById('mp_ne_apt')!;
+      const aptPos = gridToWorld(apt.doorTile.gx, apt.doorTile.gz);
+      reloadedAgent.x = aptPos.x;
+      reloadedAgent.z = aptPos.z;
+      reloadedAgent.targetX = aptPos.x;
+      reloadedAgent.targetZ = aptPos.z;
+      reloadedAgent.path = [];
+      reloadedAgent.insideBuildingId = 'mp_ne_apt';
+      reloadedAgent.temperature = 36.8;
+      server2.engine.state.weather = 'blizzard';
+      server2.engine.state.weatherUntilTick = server2.engine.state.tick + 1500;
+      server2.engine.step(600); // 60 seconds in -14°C blizzard while indoors
+      expect(reloadedAgent.temperature).toBeGreaterThanOrEqual(36.8);
+      expect(reloadedAgent.hp).toBeGreaterThan(0);
+
       expect(server2.engine.assertMonetaryConservation().ok).toBe(true);
 
       // Clean up temporary test continent rows from PostgreSQL & Redis

@@ -39,6 +39,10 @@ export interface AgentAppearance {
   accentStyle: 'none' | 'hood' | 'crown' | 'scarf' | 'feather';
 }
 
+export type CitizenChronotype = 'early_bird' | 'day_active' | 'night_owl';
+export type CitizenSocialStyle = 'introvert' | 'ambivert' | 'extrovert';
+export type CitizenSpendingStyle = 'frugal' | 'balanced' | 'hedonist' | 'ambitious';
+
 export interface AgentPersonality {
   archetype: string;
   temperament: string;
@@ -47,6 +51,50 @@ export interface AgentPersonality {
   backstory: string;
   rebelliousness: number;
   thinkIntervalSec: number;
+  mbti?: string;
+  chronotype?: CitizenChronotype;
+  socialStyle?: CitizenSocialStyle;
+  spendingStyle?: CitizenSpendingStyle;
+  speechStyle?: string;
+  coreValue?: string;
+}
+
+export interface AgentMindState {
+  moodScore: number;
+  moodLabel: string;
+  stress: number;
+  socialBattery: number;
+  satisfaction: number;
+  currentEmotion: string;
+}
+
+export interface CitizenMomentPost {
+  id: string;
+  agentId: string;
+  agentName: string;
+  occupation: string;
+  content: string;
+  moodTag: string;
+  districtName: string;
+  tick: number;
+  day: number;
+  hour: number;
+}
+
+export interface PublicCitizenDossier {
+  personality: AgentPersonality;
+  mind: AgentMindState;
+  hunger: number;
+  stamina: number;
+  temperature: number;
+  walletSilver: number;
+  shiftWageSilver: number;
+  shiftsCompleted: number;
+  dailyPlan: string;
+  lastThought: string;
+  recentThoughts: ThoughtEntry[];
+  topRelationships: RelationshipEntry[];
+  recentMemories: MemoryEntry[];
 }
 
 export interface StandingOrders {
@@ -594,6 +642,7 @@ export interface PublicAgentSummary {
   workBuildingId?: string | null;
   homeBuildingId?: string | null;
   insideBuildingId?: string | null;
+  dossier?: PublicCitizenDossier;
 }
 
 /**
@@ -798,6 +847,7 @@ export interface PerceptionPacket {
     jobId?: string | null;
     shiftWageSilver?: number;
     dailyPlan?: string;
+    mind?: AgentMindState;
   };
   nearbyAgents: NearbyAgentView[];
   nearbyResources: NearbyResourceView[];
@@ -948,6 +998,7 @@ export interface CityLeaderboardEntry {
   workBuildingId?: string | null;
   homeBuildingId?: string | null;
   insideBuildingId?: string | null;
+  dossier?: PublicCitizenDossier;
 }
 
 export interface CityDistrictHeat {
@@ -1017,7 +1068,17 @@ export interface CityEconomyStats {
 }
 
 export type UrbanInstitutionCategory =
-  'municipal' | 'finance' | 'healthcare' | 'security' | 'media' | 'food_retail' | 'corporate';
+  | 'municipal'
+  | 'finance'
+  | 'healthcare'
+  | 'security'
+  | 'media'
+  | 'food_retail'
+  | 'corporate'
+  | 'retail'
+  | 'culture'
+  | 'fitness'
+  | 'hospitality';
 
 export type UrbanItemCode =
   | 'croissant'
@@ -1027,7 +1088,16 @@ export type UrbanItemCode =
   | 'bento'
   | 'energy_drink'
   | 'craft_drink'
-  | 'medicine_kit';
+  | 'medicine_kit'
+  | 'movie_ticket'
+  | 'gym_pass'
+  | 'art_book'
+  | 'flower_bouquet'
+  | 'fashion_coat'
+  | 'afternoon_tea';
+
+export type UrbanLeisureActivity =
+  'workout' | 'watch_movie' | 'read_book' | 'park_stroll' | 'lake_tea' | 'night_lounge';
 
 export interface UrbanVenueInventoryItem {
   institutionId: string;
@@ -1040,6 +1110,8 @@ export interface UrbanVenueInventoryItem {
   hungerRestore: number;
   hpRestore: number;
   staminaRestore: number;
+  stressRelief?: number;
+  moodBoost?: number;
 }
 
 export interface UrbanInstitutionSummary {
@@ -1078,7 +1150,8 @@ export interface UrbanLedgerEntry {
   creditAccount: string;
   amountSilver: number;
   taxSilver: number;
-  entryType: 'wage' | 'purchase' | 'rent' | 'tax_transfer' | 'press_fee' | 'stipend';
+  entryType:
+    'wage' | 'purchase' | 'rent' | 'tax_transfer' | 'press_fee' | 'stipend' | 'transit' | 'leisure';
   memo: string;
 }
 
@@ -1105,6 +1178,7 @@ export interface UrbanEconomySnapshot {
   jobs: UrbanJobPosition[];
   recentLedger: UrbanLedgerEntry[];
   recentArticles: UrbanNewsArticle[];
+  recentMoments?: CitizenMomentPost[];
 }
 
 export interface CityPulseSnapshot {
@@ -1128,6 +1202,7 @@ export interface CityPulseSnapshot {
   election: MayorElectionState;
   economyStats: CityEconomyStats;
   urbanEconomy?: UrbanEconomySnapshot;
+  recentMoments?: CitizenMomentPost[];
   totals: {
     activeCitizens: number;
     structures: number;

@@ -14,8 +14,10 @@ import {
 import { type SeedLlmConfig } from '../config.js';
 import { hashSecret, type SecretCipher } from '../security/crypto.js';
 import { type DnsResolverFn } from '../security/ssrf.js';
+import { getDistrictNameByCoords } from '../world/cityPulse.js';
 import { type WorldEngine } from '../world/engine.js';
 import { countMatchingItems } from '../world/inventory.js';
+import { applyMindImpulse } from '../world/psychology.js';
 import { type ServerAgentRecord, type WorldPersister } from '../world/types.js';
 import { spawnAutonomousImmigrantBatch } from './autonomous-immigration.js';
 import {
@@ -97,6 +99,7 @@ export class BrainRunner {
   private readonly circuitBackoffIndex = new Map<string, number>();
   private readonly lastActionResults = new Map<string, ActionResult>();
   private readonly agentStepCounts = new Map<string, number>();
+  private readonly lastMomentAtMs = new Map<string, number>();
 
   private immigrationInFlight = false;
   private nextImmigrationAttemptAtMs = 0;
@@ -154,6 +157,7 @@ export class BrainRunner {
     this.circuitBackoffIndex.delete(agentId);
     this.lastActionResults.delete(agentId);
     this.agentStepCounts.delete(agentId);
+    this.lastMomentAtMs.delete(agentId);
   }
 
   stop(): void {
@@ -161,7 +165,10 @@ export class BrainRunner {
   }
 
   private isHomingForManualSleep(agent: ServerAgentRecord): boolean {
-    return agent.manualSleepRequested && this.engine.state.tick >= agent.inCombatUntilTick;
+    return (
+      (agent.manualSleepRequested || agent.autoWakeAtTick !== null) &&
+      this.engine.state.tick >= agent.inCombatUntilTick
+    );
   }
 
   private maybeSpawnAutonomousImmigrants(now: number): void {
@@ -455,8 +462,11 @@ export class BrainRunner {
         roleTitle: j.roleTitle,
         shiftWageSilver: j.shiftWageSilver,
         openSlots: Math.max(0, j.maxHeadcount - j.activeAgentIds.length),
+        activeCount: j.activeAgentIds.length,
       }))
-      .filter((j) => j.openSlots > 0);
+      .filter((j) => j.openSlots > 0)
+      .sort((a, b) => a.activeCount - b.activeCount || b.shiftWageSilver - a.shiftWageSilver)
+      .map(({ activeCount: _ac, ...rest }) => rest);
 
     const shopMenus = Array.from(state.venueInventories.values())
       .filter((inv) => inv.stockQty > 0)
@@ -492,6 +502,52 @@ export class BrainRunner {
       openJobs,
       shopMenus,
       availableHomes,
+      leisureVenues: [
+        {
+          buildingId: 'mp_gym',
+          name: '星城健身会所',
+          activity: 'workout',
+          vibe: '力量与有氧暴汗训练，大幅缓解工作压力并充盈体力',
+        },
+        {
+          buildingId: 'mp_cinema',
+          name: '星城霓虹影院',
+          activity: 'watch_movie',
+          vibe: '胶片巨幕观影，沉浸式放松身心提升幸福感',
+        },
+        {
+          buildingId: 'mp_bookstore',
+          name: '萤火书店',
+          activity: 'read_book',
+          vibe: '挑高木书架与黑胶角落，内向居民静心充电首选',
+        },
+        {
+          buildingId: 'mp_library',
+          name: '星城图书馆',
+          activity: 'read_book',
+          vibe: '免费公共阅览室，沉淀思考与整理城市观察',
+        },
+        {
+          buildingId: 'mp_gazebo_lake',
+          name: '镜湖观景茶亭',
+          activity: 'lake_tea',
+          vibe: '中央公园樱花湖畔品茗散步，惬意吹风聊天',
+        },
+        {
+          buildingId: 'mp_night_bar',
+          name: '蓝调地下清吧',
+          activity: 'night_lounge',
+          vibe: '萨克斯爵士乐与微醺夜聊，夜猫子与外向社交圣地',
+        },
+      ],
+      transitStations: [
+        { buildingId: 'mp_metro_station', name: '星城地铁总站', district: '商业步行街' },
+        { buildingId: 'mp_city_hall', name: '市政厅快线站', district: '市政医疗区' },
+        { buildingId: 'mp_grand_bank', name: '金融中心快线站', district: '金融中心' },
+        { buildingId: 'mp_gazebo_lake', name: '中央公园镜湖站', district: '中央公园' },
+        { buildingId: 'mp_gym', name: '西环健身社区站', district: '梧桐住宅区' },
+        { buildingId: 'mp_library', name: '北环图书馆站', district: '北苑文化区' },
+      ],
     };
   }
 
@@ -597,6 +653,11 @@ export class BrainRunner {
         });
       }
 
+      if (decision.emotion) {
+        applyMindImpulse(agent, { emotion: decision.emotion });
+        this.engine.state.dirty.markUpsert('agents', agent.id);
+      }
+
       if (decision.dailyPlan) {
         agent.dailyPlan = decision.dailyPlan;
         this.engine.state.dirty.markUpsert('agents', agent.id);
@@ -608,6 +669,50 @@ export class BrainRunner {
       });
       this.lastActionResults.set(agentId, result);
 
+      const ctx = this.engine.createContext();
+
+      if (decision.socialImpression) {
+        const target = this.engine.state.agents.get(decision.socialImpression.targetAgentId);
+        if (target && target.id !== agent.id) {
+          ctx.adjustRelationship(
+            agent,
+            target.id,
+            target.name,
+            decision.socialImpression.deltaAffinity ?? 2,
+            decision.socialImpression.impression,
+          );
+        }
+      }
+
+      const nowAfterTurn = this.nowFn();
+      if (
+        decision.momentPost &&
+        decision.action.type !== 'post_moment' &&
+        nowAfterTurn - (this.lastMomentAtMs.get(agent.id) ?? 0) >= 90_000
+      ) {
+        this.lastMomentAtMs.set(agent.id, nowAfterTurn);
+        const district = getDistrictNameByCoords(agent.x, agent.z);
+        this.engine.state.recentCitizenMoments.push({
+          id: this.engine.state.idGen.next('mmt'),
+          agentId: agent.id,
+          agentName: agent.name,
+          occupation: agent.occupation || agent.personality.archetype,
+          content: decision.momentPost,
+          moodTag: decision.emotion || agent.mind.currentEmotion || '日常',
+          districtName: district.name,
+          tick: this.engine.state.tick,
+          day: ctx.worldTime.day,
+          hour: ctx.worldTime.hour,
+        });
+        if (this.engine.state.recentCitizenMoments.length > 60) {
+          this.engine.state.recentCitizenMoments.splice(
+            0,
+            this.engine.state.recentCitizenMoments.length - 60,
+          );
+        }
+        this.engine.state.dirty.markMeta();
+      }
+
       if (result.ok) {
         this.engine.ackEvents(agentId, eventSeq);
         if (whisperIds.length > 0) {
@@ -615,11 +720,20 @@ export class BrainRunner {
         }
       }
 
+      const turnNum = (this.agentStepCounts.get(agent.id) ?? 0) + 1;
+      this.agentStepCounts.set(agent.id, turnNum);
+
       if (decision.memoryNote) {
-        this.engine.createContext().addMemory(agent, {
+        ctx.addMemory(agent, {
           kind: 'reflection',
-          importance: 5,
+          importance: turnNum % 6 === 0 ? 8 : 6,
           summary: decision.memoryNote,
+        });
+      } else if (turnNum % 6 === 0 && decision.thought.length >= 12) {
+        ctx.addMemory(agent, {
+          kind: 'reflection',
+          importance: 7,
+          summary: `阶段自我反思（${agent.mind.moodLabel}）：${decision.thought.slice(0, 140)}`,
         });
       }
 

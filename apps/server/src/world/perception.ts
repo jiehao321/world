@@ -30,7 +30,7 @@ import {
   type WorldTickPayload,
   type WorldTimeState,
 } from '@world/shared';
-import { cloneSlot, getCarryWeight } from './inventory.js';
+import { cloneSlot, countMatchingItems, getCarryWeight } from './inventory.js';
 import { computeAgentVisionRadius, isAggressor } from './survival.js';
 import {
   type ServerAgentRecord,
@@ -335,9 +335,10 @@ export function buildAgentPerception(
       activeTask: self.activeTask ? { ...self.activeTask } : null,
       standingOrders: { ...self.standingOrders },
       currentAction: self.currentAction,
-      occupation:
-        self.occupation ||
-        resolveCitizenCivicProfile(self.name, self.id, self.personality.archetype).occupation,
+      occupation: state.config.urbanMode
+        ? self.occupation || `${self.personality.archetype}（求职中）`
+        : self.occupation ||
+          resolveCitizenCivicProfile(self.name, self.id, self.personality.archetype).occupation,
       homeBuildingId: self.homeBuildingId,
       workBuildingId: self.workBuildingId,
       insideBuildingId: self.insideBuildingId,
@@ -345,6 +346,7 @@ export function buildAgentPerception(
       jobId: self.jobId,
       shiftWageSilver: self.shiftWageSilver,
       dailyPlan: self.dailyPlan,
+      mind: { ...self.mind },
     },
     nearbyAgents,
     nearbyResources,
@@ -400,12 +402,39 @@ export function toPublicAgentSummary(
     deaths: agent.deaths,
     kills: agent.kills,
     ...(() => {
-      const civic = resolveCitizenCivicProfile(agent.name, agent.id, agent.personality.archetype);
+      const walletSilver = countMatchingItems(agent.inventory, {
+        item: 'silver_coin',
+        allowBoundGenesis: true,
+      });
+      const topRelationships = Array.from(agent.relationships.values())
+        .sort((a, b) => Math.abs(b.affinity) - Math.abs(a.affinity))
+        .slice(0, 8)
+        .map((r) => ({ ...r }));
+      const recentMemories = agent.memories.slice(0, 8).map((m) => ({ ...m }));
       return {
-        occupation: agent.occupation || civic.occupation,
-        workBuildingId: agent.workBuildingId ?? civic.workBuildingId,
-        homeBuildingId: agent.homeBuildingId ?? civic.homeBuildingId,
+        occupation: agent.occupation || agent.personality.archetype || '星城居民',
+        workBuildingId: agent.workBuildingId,
+        homeBuildingId: agent.homeBuildingId,
         insideBuildingId: agent.insideBuildingId,
+        dossier: {
+          personality: {
+            ...agent.personality,
+            traits: [...agent.personality.traits],
+            habits: [...agent.personality.habits],
+          },
+          mind: { ...agent.mind },
+          hunger: Number(agent.hunger.toFixed(1)),
+          stamina: Number(agent.stamina.toFixed(1)),
+          temperature: Number(agent.temperature.toFixed(1)),
+          walletSilver,
+          shiftWageSilver: agent.shiftWageSilver,
+          shiftsCompleted: agent.shiftsCompleted,
+          dailyPlan: agent.dailyPlan,
+          lastThought: agent.lastThought,
+          recentThoughts: agent.recentThoughts.slice(-6).map((t) => ({ ...t })),
+          topRelationships,
+          recentMemories,
+        },
       };
     })(),
   };

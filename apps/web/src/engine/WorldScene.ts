@@ -2594,6 +2594,7 @@ export class WorldScene {
       text: string;
       priority: number;
       isVisitor?: boolean;
+      isThought?: boolean;
     }> = [];
 
     for (const rec of this.agents.values()) {
@@ -2630,13 +2631,25 @@ export class WorldScene {
       const localEcho = this.localAgentSpeeches.get(agent.id);
       const bubble = this.activeSpeeches.get(agent.id);
       const bubbleText = localEcho?.text ?? bubble?.text ?? null;
+      const dist = Math.hypot(wx - this.camX, wy - this.camY);
       if (bubbleText && agent.status === 'awake') {
-        const dist = Math.hypot(wx - this.camX, wy - this.camY);
         speechRenderQueue.push({
           wx,
           wy: drawY - 6,
           text: bubbleText,
           priority: (localEcho || isSelected || isFollowed ? -1000 : 0) + dist,
+        });
+      } else if (
+        agent.status === 'awake' &&
+        agent.dossier?.lastThought &&
+        (isSelected || isFollowed || isHovered || (this.zoom >= 0.98 && dist < 340))
+      ) {
+        speechRenderQueue.push({
+          wx,
+          wy: drawY - 6,
+          text: `💭 ${agent.dossier.lastThought}`,
+          priority: (isSelected || isFollowed || isHovered ? -600 : 220) + dist,
+          isThought: true,
         });
       }
 
@@ -2702,12 +2715,26 @@ export class WorldScene {
             c.fillText('Zzz', wx + 12, drawY + 2 + zBob);
           }
 
-          // Crisp pixel resident nameplate beneath feet
+          // Crisp pixel resident nameplate + live mood indicator beneath feet
           if (this.zoom >= 0.72 || isSelected || isOwned || isFollowed) {
-            const label = isWanted ? `! ${agent.name}` : agent.name;
+            const mind = agent.dossier?.mind;
+            const moodDotColor =
+              mind && mind.stress >= 62
+                ? '#f87171'
+                : agent.dossier && agent.dossier.hunger < 35
+                  ? '#fbbf24'
+                  : mind && mind.moodScore >= 24
+                    ? '#4ade80'
+                    : '#38bdf8';
+            const mbtiTag = agent.dossier?.personality.mbti;
+            const label = isWanted
+              ? `! ${agent.name}`
+              : (isSelected || isFollowed || isHovered) && mbtiTag
+                ? `${agent.name} · ${mbtiTag}`
+                : agent.name;
             c.font = '600 10px "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
             const tw = Math.ceil(c.measureText(label).width);
-            const pw = tw + (tribeColor ? 16 : 10);
+            const pw = tw + 18;
             const ph = 15;
             const px = Math.round(wx - pw * 0.5);
             const py = Math.round(wy + 7);
@@ -2717,16 +2744,30 @@ export class WorldScene {
                 ? '#facc15'
                 : isSelected || isFollowed
                   ? '#38bdf8'
-                  : 'rgba(148, 163, 184, 0.7)';
-            drawPixelBox(c, px, py, pw, ph, 'rgba(15, 23, 42, 0.88)', borderCol);
-            if (tribeColor) {
-              c.fillStyle = tribeColor;
-              c.fillRect(px + 4, py + 5, 5, 5);
-            }
+                  : (tribeColor ?? 'rgba(148, 163, 184, 0.72)');
+            drawPixelBox(c, px, py, pw, ph, 'rgba(15, 23, 42, 0.9)', borderCol);
+            c.fillStyle = moodDotColor;
+            c.beginPath();
+            c.arc(px + 6.5, py + ph * 0.5 + 0.5, 2.6, 0, Math.PI * 2);
+            c.fill();
             c.fillStyle = isWanted ? '#fca5a5' : isOwned ? '#fef08a' : '#f8fafc';
             c.textAlign = 'left';
             c.textBaseline = 'middle';
-            c.fillText(label, px + (tribeColor ? 11 : 5), py + ph * 0.5 + 0.5);
+            c.fillText(label, px + 12, py + ph * 0.5 + 0.5);
+
+            if ((isSelected || isFollowed || isHovered || this.zoom >= 1.18) && mind) {
+              const shortOcc = (agent.occupation || '').split('·').pop()?.slice(0, 8) ?? '市民';
+              const subLabel = `${shortOcc} · ${mind.moodLabel.slice(0, 6)}`;
+              c.font = '500 8.5px "PingFang SC", "Noto Sans SC", sans-serif';
+              const stw = Math.ceil(c.measureText(subLabel).width) + 10;
+              const spx = Math.round(wx - stw * 0.5);
+              const spy = py + ph + 2;
+              c.fillStyle = 'rgba(9, 15, 28, 0.82)';
+              c.fillRect(spx, spy, stw, 12);
+              c.fillStyle = '#93c5fd';
+              c.textAlign = 'center';
+              c.fillText(subLabel, Math.round(wx), spy + 6.5);
+            }
           }
         },
       });
@@ -2920,8 +2961,16 @@ export class WorldScene {
     // 9. Smart Anti-Overlap Foreground HD-2D Speech Bubbles (neighboring citizens NEVER collide!)
     speechRenderQueue.sort((a, b) => a.priority - b.priority);
     const placedBubbles: Array<{ x: number; y: number; w: number; h: number }> = [];
-    for (const sp of speechRenderQueue.slice(0, 5)) {
-      this.drawPixelSpeechBubble(ctx, sp.wx, sp.wy, sp.text, placedBubbles, sp.isVisitor === true);
+    for (const sp of speechRenderQueue.slice(0, 6)) {
+      this.drawPixelSpeechBubble(
+        ctx,
+        sp.wx,
+        sp.wy,
+        sp.text,
+        placedBubbles,
+        sp.isVisitor === true,
+        sp.isThought === true,
+      );
     }
 
     ctx.restore(); // End world camera transform
@@ -3027,9 +3076,10 @@ export class WorldScene {
     rawText: string,
     placedBubbles: Array<{ x: number; y: number; w: number; h: number }>,
     isVisitor: boolean,
+    isThought = false,
   ): void {
-    const clean = rawText.trim().slice(0, 34);
-    const maxLine = 16;
+    const clean = rawText.trim().slice(0, isThought ? 32 : 36);
+    const maxLine = isThought ? 16 : 18;
     const lines =
       clean.length <= maxLine
         ? [clean]
@@ -3038,7 +3088,9 @@ export class WorldScene {
             `${clean.slice(maxLine, maxLine * 2 - 1)}${clean.length > maxLine * 2 - 1 ? '…' : ''}`,
           ];
 
-    ctx.font = '600 10.5px "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
+    ctx.font = isThought
+      ? '500 10px "PingFang SC", "Noto Sans SC", system-ui, sans-serif'
+      : '600 10.5px "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
     const maxW = Math.max(...lines.map((l) => Math.ceil(ctx.measureText(l).width)));
     const bw = Math.max(56, maxW + 18);
     const bh = lines.length === 1 ? 22 : 35;
@@ -3058,25 +3110,29 @@ export class WorldScene {
     placedBubbles.push({ x: bx, y: by, w: bw, h: bh });
 
     // Soft drop shadow + crisp HD-2D pill card
-    ctx.fillStyle = 'rgba(6, 12, 24, 0.34)';
+    ctx.fillStyle = 'rgba(6, 12, 24, 0.36)';
     ctx.fillRect(bx + 2, by + 3, bw, bh);
 
-    const bgColor = isVisitor ? '#fefce8' : '#fcfbf4';
-    const borderColor = isVisitor ? '#ca8a04' : '#1e293b';
+    const bgColor = isThought ? 'rgba(15, 23, 42, 0.93)' : isVisitor ? '#fefce8' : '#fcfbf4';
+    const borderColor = isThought ? '#60a5fa' : isVisitor ? '#ca8a04' : '#1e293b';
     drawPixelBox(ctx, bx, by, bw, bh, bgColor, borderColor);
 
     // Subtle accent bar on left inner edge
-    ctx.fillStyle = isVisitor ? '#facc15' : '#38bdf8';
+    ctx.fillStyle = isThought ? '#a78bfa' : isVisitor ? '#facc15' : '#38bdf8';
     ctx.fillRect(bx + 2, by + 3, 2, bh - 6);
 
-    // Pointer tail (slim dashed stem if lifted vertically over a neighbor's bubble)
+    // Pointer tail (3-dot thought trail for thoughts, solid tail for speech)
     if (lifted) {
-      ctx.strokeStyle = 'rgba(15, 23, 42, 0.55)';
+      ctx.strokeStyle = isThought ? 'rgba(147, 197, 253, 0.55)' : 'rgba(15, 23, 42, 0.55)';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(Math.round(cx), by + bh + 1);
       ctx.lineTo(Math.round(cx), Math.round(bottomY - 3));
       ctx.stroke();
+    } else if (isThought) {
+      ctx.fillStyle = '#93c5fd';
+      ctx.fillRect(Math.round(cx - 1), by + bh + 1, 3, 2);
+      ctx.fillRect(Math.round(cx + 1), by + bh + 4, 2, 2);
     } else {
       ctx.fillStyle = borderColor;
       ctx.fillRect(Math.round(cx - 3), by + bh - 1, 6, 3);
@@ -3085,7 +3141,7 @@ export class WorldScene {
       ctx.fillRect(Math.round(cx - 2), by + bh - 2, 4, 3);
     }
 
-    ctx.fillStyle = '#0f172a';
+    ctx.fillStyle = isThought ? '#e2e8f0' : '#0f172a';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     if (lines.length === 1) {

@@ -72,8 +72,24 @@ export const URBAN_ITEM_CODES = [
   'energy_drink',
   'craft_drink',
   'medicine_kit',
+  'movie_ticket',
+  'gym_pass',
+  'art_book',
+  'flower_bouquet',
+  'fashion_coat',
+  'afternoon_tea',
 ] as const;
 export const UrbanItemCodeSchema = z.enum(URBAN_ITEM_CODES);
+
+export const URBAN_LEISURE_ACTIVITIES = [
+  'workout',
+  'watch_movie',
+  'read_book',
+  'park_stroll',
+  'lake_tea',
+  'night_lounge',
+] as const;
+export const UrbanLeisureActivitySchema = z.enum(URBAN_LEISURE_ACTIVITIES);
 
 const IdStringSchema = z.string().trim().min(1).max(64);
 const OwnerSecretSchema = z.string().trim().min(8).max(256);
@@ -264,13 +280,13 @@ export const AgentAppearanceSchema = z.object({
 
 export const AgentPersonalitySchema = z.object({
   archetype: z.string().trim().min(1).max(32).default('星城新居民'),
-  temperament: z.string().trim().min(1).max(40).default('沉着务实，恩怨分明'),
+  temperament: z.string().trim().min(1).max(40).default('沉着务实，重诺守信'),
   traits: z.array(z.string().trim().min(1).max(20)).min(1).max(6).default(['务实', '守信']),
   habits: z
     .array(z.string().trim().min(1).max(40))
     .min(1)
     .max(5)
-    .default(['傍晚巡查街区暖炉与商铺']),
+    .default(['傍晚在街角咖啡馆观察城市动态']),
   backstory: z
     .string()
     .trim()
@@ -279,6 +295,12 @@ export const AgentPersonalitySchema = z.object({
     .default('怀揣梦想来到像素星城，准备在这座自主运转的都市闯出一番事业。'),
   rebelliousness: z.number().min(0).max(1).default(0.35),
   thinkIntervalSec: z.number().int().min(5).max(120).default(15),
+  mbti: z.string().trim().min(4).max(8).optional(),
+  chronotype: z.enum(['early_bird', 'day_active', 'night_owl']).optional(),
+  socialStyle: z.enum(['introvert', 'ambivert', 'extrovert']).optional(),
+  spendingStyle: z.enum(['frugal', 'balanced', 'hedonist', 'ambitious']).optional(),
+  speechStyle: z.string().trim().min(2).max(60).optional(),
+  coreValue: z.string().trim().min(2).max(60).optional(),
 });
 
 export const StandingOrdersSchema = z.object({
@@ -692,6 +714,20 @@ const AgentActionUnionSchema = z.discriminatedUnion('type', [
     headline: z.string().trim().min(4).max(60),
     body: z.string().trim().min(8).max(280),
     category: z.enum(['headline', 'economy', 'politics', 'social', 'security']).default('social'),
+  }),
+  z.object({
+    type: z.literal('take_transit'),
+    stationBuildingId: IdStringSchema,
+  }),
+  z.object({
+    type: z.literal('urban_leisure'),
+    buildingId: IdStringSchema.optional(),
+    activity: UrbanLeisureActivitySchema.default('park_stroll'),
+  }),
+  z.object({
+    type: z.literal('post_moment'),
+    content: z.string().trim().min(4).max(140),
+    moodTag: z.string().trim().min(1).max(16).default('都市日常'),
   }),
 ]);
 

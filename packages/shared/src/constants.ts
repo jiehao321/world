@@ -570,7 +570,7 @@ export const AGENT_ACTION_TYPES = [
   'set_tribe_role',
   'set_tribe_tax',
   'inscribe_law',
-  // 8. Modern Urban Metropolis Career, Commute, Consumption, Housing & Media (7)
+  // 8. Modern Urban Metropolis Career, Commute, Consumption, Housing, Transit, Leisure & Moments (10)
   'commute_building',
   'leave_building',
   'apply_job',
@@ -578,6 +578,9 @@ export const AGENT_ACTION_TYPES = [
   'buy_urban_item',
   'lease_home',
   'publish_news',
+  'take_transit',
+  'urban_leisure',
+  'post_moment',
 ] as const;
 export type AgentActionType = (typeof AGENT_ACTION_TYPES)[number];
 

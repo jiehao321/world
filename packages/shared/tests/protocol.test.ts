@@ -212,11 +212,25 @@ const VALID_ACTION_FIXTURES: Record<AgentActionType, AgentAction> = {
     body: '今日晨间多位新入住市民前往手冲咖啡馆与烘焙工坊打卡消费，城市内需稳步升温。',
     category: 'economy',
   },
+  take_transit: {
+    type: 'take_transit',
+    stationBuildingId: 'mp_metro_station',
+  },
+  urban_leisure: {
+    type: 'urban_leisure',
+    buildingId: 'mp_cinema',
+    activity: 'watch_movie',
+  },
+  post_moment: {
+    type: 'post_moment',
+    content: '刚下完早班，在街角甜品屋点了一杯瑰夏手冲，阳光晒在梧桐叶上真舒服。',
+    moodTag: '惬意',
+  },
 };
 
-describe('shared v2 protocol schemas: all 53 actions & WS/REST frames', () => {
-  it('validates all 53 canonical AgentAction variants', () => {
-    expect(Object.keys(VALID_ACTION_FIXTURES)).toHaveLength(53);
+describe('shared v2 protocol schemas: all 56 actions & WS/REST frames', () => {
+  it('validates all 56 canonical AgentAction variants', () => {
+    expect(Object.keys(VALID_ACTION_FIXTURES)).toHaveLength(56);
     for (const actionType of AGENT_ACTION_TYPES) {
       const fixture = VALID_ACTION_FIXTURES[actionType];
       const parsed = AgentActionSchema.safeParse(fixture);

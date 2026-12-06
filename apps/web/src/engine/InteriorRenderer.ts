@@ -1578,6 +1578,7 @@ export function renderHd2dBuildingInterior(params: {
     frame: 0 | 1 | 2;
     isVisitor: boolean;
     isChatTarget: boolean;
+    isThought?: boolean;
     speech?: string;
   }> = [];
 
@@ -1585,17 +1586,25 @@ export function renderHd2dBuildingInterior(params: {
     const slot = computeOccupantIndoorSlot(spec, idx, elapsedSec);
     const liveSpeech =
       roomBubbles.get(agent.id) ?? speeches.find((s) => s.agentId === agent.id)?.text;
+    const thoughtFallback =
+      !liveSpeech && agent.status === 'sleeping'
+        ? '💤 安睡休息中'
+        : !liveSpeech && agent.dossier?.lastThought
+          ? `💭 ${agent.dossier.lastThought}`
+          : undefined;
+    const moodTag = agent.dossier?.mind.moodLabel?.slice(0, 4);
     characters.push({
       id: agent.id,
       x: slot.x,
       y: slot.y,
-      label: agent.name,
+      label: moodTag ? `${agent.name} · ${moodTag}` : agent.name,
       folkIdx: hashAgentToFolkIndex(agent.id),
       dir: Math.cos(elapsedSec * 0.7 + idx * 2.1) >= 0 ? 'right' : 'left',
-      frame: Math.floor(elapsedSec * 3.6 + idx) % 2 === 0 ? 0 : 2,
+      frame: agent.status === 'sleeping' ? 1 : Math.floor(elapsedSec * 3.6 + idx) % 2 === 0 ? 0 : 2,
       isVisitor: false,
       isChatTarget: activeChatAgentId === agent.id,
-      ...(liveSpeech ? { speech: liveSpeech } : {}),
+      isThought: !liveSpeech && Boolean(thoughtFallback),
+      ...(liveSpeech ? { speech: liveSpeech } : thoughtFallback ? { speech: thoughtFallback } : {}),
     });
   });
 
@@ -1683,16 +1692,22 @@ export function renderHd2dBuildingInterior(params: {
   for (const ch of characters) {
     if (!ch.speech) continue;
     const clipped = ch.speech.length > 28 ? `${ch.speech.slice(0, 27)}…` : ch.speech;
-    ctx.font = '600 10px "PingFang SC", sans-serif';
+    ctx.font = ch.isThought
+      ? '500 9.5px "PingFang SC", sans-serif'
+      : '600 10px "PingFang SC", sans-serif';
     const bw = Math.min(280, Math.ceil(ctx.measureText(clipped).width) + 14);
     const bx = Math.max(14, Math.min(INDOOR_STAGE_W - bw - 14, Math.round(ch.x - bw * 0.5)));
     const by = Math.max(10, Math.round(ch.y - 60));
-    ctx.fillStyle = ch.isVisitor ? 'rgba(254, 249, 195, 0.96)' : 'rgba(248, 250, 252, 0.96)';
+    ctx.fillStyle = ch.isThought
+      ? 'rgba(15, 23, 42, 0.92)'
+      : ch.isVisitor
+        ? 'rgba(254, 249, 195, 0.96)'
+        : 'rgba(248, 250, 252, 0.96)';
     ctx.fillRect(bx, by, bw, 18);
-    ctx.strokeStyle = ch.isVisitor ? '#eab308' : '#0284c7';
+    ctx.strokeStyle = ch.isThought ? '#60a5fa' : ch.isVisitor ? '#eab308' : '#0284c7';
     ctx.lineWidth = 1.2;
     ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, 17);
-    ctx.fillStyle = '#0f172a';
+    ctx.fillStyle = ch.isThought ? '#e2e8f0' : '#0f172a';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(clipped, Math.round(bx + bw * 0.5), Math.round(by + 9.5));

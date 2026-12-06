@@ -4,6 +4,7 @@ import {
   createInitialSkills,
   normalizeNameForUniqueness,
   type AgentAppearance,
+  type AgentMindState,
   type AgentPersonality,
   type AgentSkills,
   type AgentStatus,
@@ -63,6 +64,7 @@ import {
   type WorldPersister,
   type WorldRuntimeState,
 } from '../world/types.js';
+import { createInitialMindState, enrichCitizenPersonality } from '../world/psychology.js';
 import { PGVECTOR_DIM, encodeSemanticVector256, toPgVectorLiteral } from './vector-embed.js';
 
 const { Pool } = pg;
@@ -74,6 +76,7 @@ interface PersistedAgentStateJson {
   foodWarmthUntilTick: number;
   blizzardArmorWearSec: number;
   wasAfkSleeping: boolean;
+  autoWakeAtTick?: number | null;
   sleepStructureId: string | null;
   lastManualActionTick: number;
   offlineSinceTick: number | null;
@@ -100,6 +103,7 @@ interface PersistedAgentStateJson {
   lastShiftTick: number;
   shiftsCompleted: number;
   dailyPlan: string;
+  mind?: AgentMindState;
   equippedWeaponSlotId: string | null;
   equippedWeapon: ItemId | null;
   equippedArmorSlotId: string | null;
@@ -265,6 +269,7 @@ function snapshotAgentRow(continentId: string, agent: ServerAgentRecord): AgentR
     foodWarmthUntilTick: agent.foodWarmthUntilTick,
     blizzardArmorWearSec: agent.blizzardArmorWearSec,
     wasAfkSleeping: agent.wasAfkSleeping,
+    autoWakeAtTick: agent.autoWakeAtTick,
     sleepStructureId: agent.sleepStructureId,
     lastManualActionTick: agent.lastManualActionTick,
     offlineSinceTick: agent.offlineSinceTick,
@@ -291,6 +296,7 @@ function snapshotAgentRow(continentId: string, agent: ServerAgentRecord): AgentR
     lastShiftTick: agent.lastShiftTick,
     shiftsCompleted: agent.shiftsCompleted,
     dailyPlan: agent.dailyPlan,
+    mind: { ...agent.mind },
     equippedWeaponSlotId: agent.equippedWeaponSlotId,
     equippedWeapon: agent.equippedWeapon,
     equippedArmorSlotId: agent.equippedArmorSlotId,
@@ -997,6 +1003,7 @@ export class PostgresWorldStorage implements WorldPersister {
           respawnAtTick: asNum(row.respawn_at_tick, 0),
           respawnGraceUntilTick: asNum(row.respawn_grace_until_tick, 0),
           manualSleepRequested: Boolean(row.manual_sleep_requested),
+          autoWakeAtTick: st.autoWakeAtTick ?? null,
           wasAfkSleeping: st.wasAfkSleeping ?? false,
           sleepStructureId: st.sleepStructureId ?? null,
           lastManualActionTick: st.lastManualActionTick ?? 0,
@@ -1055,15 +1062,20 @@ export class PostgresWorldStorage implements WorldPersister {
             cloakColor: '#8c3b2b',
             accentStyle: 'scarf',
           }),
-          personality: asJsonObj<AgentPersonality>(row.personality_json, {
-            archetype: '星城居民',
-            temperament: '沉着务实',
-            traits: ['务实'],
-            habits: ['关注街区动态'],
-            backstory: '星城居民',
-            rebelliousness: 0.35,
-            thinkIntervalSec: 15,
-          }),
+          personality: enrichCitizenPersonality(
+            id,
+            name,
+            asJsonObj<AgentPersonality>(row.personality_json, {
+              archetype: '星城居民',
+              temperament: '沉着务实',
+              traits: ['务实'],
+              habits: ['关注街区动态'],
+              backstory: '星城居民',
+              rebelliousness: 0.35,
+              thinkIntervalSec: 15,
+            }),
+          ),
+          mind: st.mind ?? createInitialMindState(),
           lastThought: st.lastThought ?? '',
           recentThoughts: st.recentThoughts ?? [],
           memories: memoriesByAgent.get(id) ?? [],
@@ -1368,6 +1380,7 @@ export class PostgresWorldStorage implements WorldPersister {
                 orderEscrow: structuredClone(Object.fromEntries(state.orderEscrow.entries())),
                 marketClaims: structuredClone(Object.fromEntries(state.marketClaims.entries())),
                 contractEscrow: structuredClone(Object.fromEntries(state.contractEscrow.entries())),
+                recentMoments: structuredClone(state.recentCitizenMoments),
               },
             }
           : null,

@@ -65,9 +65,20 @@ export interface LlmTestResult {
 
 const LlmDecisionEnvelopeSchema = z.object({
   thought: z.string().optional(),
+  emotion: z.string().optional(),
   dailyPlan: z.string().optional(),
   action: AgentActionSchema,
   memoryNote: z.string().optional(),
+  socialImpression: z
+    .object({
+      targetAgentId: z.string().trim().min(2).max(64),
+      deltaAffinity: z.number().min(-20).max(20).optional(),
+      impression: z.string().trim().min(2).max(120),
+    })
+    .nullable()
+    .optional()
+    .catch(undefined),
+  momentPost: z.string().nullable().optional(),
 });
 
 const OpenAiChatResponseSchema = z.object({
@@ -483,16 +494,38 @@ export async function requestLlmDecision(
   );
 
   const cleanThought = sanitizeWorldText(parsed.thought ?? '', THOUGHT_MAX_LENGTH);
+  const cleanEmotion = parsed.emotion !== undefined ? sanitizeWorldText(parsed.emotion, 16) : '';
   const cleanDailyPlan =
     parsed.dailyPlan !== undefined ? sanitizeWorldText(parsed.dailyPlan, 160) : '';
   const cleanMemory =
     parsed.memoryNote !== undefined ? sanitizeWorldText(parsed.memoryNote, 200) : '';
+  const cleanMoment =
+    typeof parsed.momentPost === 'string' ? sanitizeWorldText(parsed.momentPost, 140) : '';
+
+  const socialImpression =
+    parsed.socialImpression && parsed.socialImpression.targetAgentId
+      ? {
+          targetAgentId: sanitizeWorldText(parsed.socialImpression.targetAgentId, 64),
+          ...(parsed.socialImpression.deltaAffinity !== undefined
+            ? {
+                deltaAffinity: Math.max(
+                  -12,
+                  Math.min(12, Math.round(parsed.socialImpression.deltaAffinity)),
+                ),
+              }
+            : {}),
+          impression: sanitizeWorldText(parsed.socialImpression.impression, 100),
+        }
+      : undefined;
 
   return {
     action: parsed.action,
     thought: cleanThought,
+    ...(cleanEmotion.length > 0 ? { emotion: cleanEmotion } : {}),
     ...(cleanDailyPlan.length > 0 ? { dailyPlan: cleanDailyPlan } : {}),
     ...(cleanMemory.length > 0 ? { memoryNote: cleanMemory } : {}),
+    ...(socialImpression && socialImpression.impression.length >= 2 ? { socialImpression } : {}),
+    ...(cleanMoment.length >= 6 ? { momentPost: cleanMoment } : {}),
   };
 }
 

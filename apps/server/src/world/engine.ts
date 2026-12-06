@@ -32,6 +32,7 @@ import {
   isUrbanSolidObstacleTile,
   normalizeNameForUniqueness,
   sanitizeWorldText,
+  worldToGrid,
   type ActionResult,
   type AgentAction,
   type AgentAppearance,
@@ -125,6 +126,12 @@ import {
   syncEquippedPointers,
 } from './inventory.js';
 import { rebuildPublicMarketTicksFromTrades } from './markets.js';
+import { isTilePassableForAgent } from './pathfinding.js';
+import {
+  computeAutonomousSleepSeconds,
+  createInitialMindState,
+  enrichCitizenPersonality,
+} from './psychology.js';
 import {
   ObserverDelayRingBuffer,
   buildAgentPerception,
@@ -345,6 +352,7 @@ export class WorldEngine {
       venueInventories: new Map(),
       recentLedgerEntries: [],
       recentNewsArticles: [],
+      recentCitizenMoments: [],
 
       recentChronicles: [],
       speeches: [],
@@ -389,10 +397,10 @@ export class WorldEngine {
 
     if (loaded) {
       this.hydrateFromLoaded(loaded);
-      if (this.state.config.urbanMode && this.state.institutions.size === 0) {
+      if (this.state.config.urbanMode) {
         bootstrapUrbanEconomyIfMissing(this.state);
-        this.flushSafe();
       }
+      this.flushSafe();
       this.lastPersistTick = this.state.tick;
     } else {
       this.initializeFreshWorld();
@@ -421,9 +429,107 @@ export class WorldEngine {
       this.state.resourceByTile.set(tileKey(res.gx, res.gz), res.id);
     }
     for (const entry of loaded.structures) {
+      const key = tileKey(entry.entity.gx, entry.entity.gz);
+      if (entry.entity.ownerId === 'municipal_system' && this.state.structureByTile.has(key)) {
+        // Deduplicate stale overlapping municipal fixtures from prior restarts
+        this.state.dirty.markDelete('structures', entry.entity.id);
+        continue;
+      }
       this.state.structures.set(entry.entity.id, entry.entity);
-      this.state.structureByTile.set(tileKey(entry.entity.gx, entry.entity.gz), entry.entity.id);
+      this.state.structureByTile.set(key, entry.entity.id);
       this.state.structureExtra.set(entry.entity.id, entry.extra);
+    }
+
+    // Heal legacy sleep/blizzard-soul deadlocks, enrich personality/mind, and snap obstacle-tile spawns
+    for (const agent of this.state.agents.values()) {
+      if (this.state.config.urbanMode && agent.brainMode !== 'external') {
+        if (
+          agent.status === 'soul' ||
+          (agent.status === 'dead' && this.state.tick >= agent.respawnAtTick)
+        ) {
+          const recoveryBldg =
+            getCityBuildingById(agent.homeBuildingId ?? 'mp_hospital') ??
+            getCityBuildingById('mp_hospital');
+          if (recoveryBldg) {
+            const pos = gridToWorld(recoveryBldg.doorTile.gx, recoveryBldg.doorTile.gz);
+            agent.x = pos.x;
+            agent.z = pos.z;
+            agent.targetX = pos.x;
+            agent.targetZ = pos.z;
+            agent.path = [];
+            agent.insideBuildingId = recoveryBldg.id;
+          }
+          agent.status = 'awake';
+          agent.hp = 96;
+          agent.hunger = Math.max(agent.hunger, 82);
+          agent.temperature = 36.8;
+          agent.stamina = 96;
+          agent.respawnAtTick = 0;
+          agent.manualSleepRequested = false;
+          agent.autoWakeAtTick = null;
+          agent.currentAction = `在${recoveryBldg?.name ?? '星城医院'}暖气房康复苏醒`;
+          this.state.dirty.markUpsert('agents', agent.id);
+        } else if (
+          agent.status === 'sleeping' &&
+          agent.autoWakeAtTick === null &&
+          agent.manualSleepRequested
+        ) {
+          agent.status = 'awake';
+          agent.manualSleepRequested = false;
+          agent.stamina = 100;
+          agent.currentAction = '在住所清醒准备出门';
+          this.state.dirty.markUpsert('agents', agent.id);
+        } else {
+          // Ensure enriched personality & mind state persist cleanly on upgrade
+          this.state.dirty.markUpsert('agents', agent.id);
+        }
+      }
+
+      const g = worldToGrid(agent.x, agent.z);
+      if (
+        !isTilePassableForAgent(
+          g.gx,
+          g.gz,
+          agent.id,
+          agent.tribeId,
+          this.state.terrain,
+          this.state.structureByTile,
+          this.state.structures,
+          this.state.config.urbanMode,
+        )
+      ) {
+        let snapped = false;
+        for (let r = 1; r <= 5 && !snapped; r += 1) {
+          for (let dz = -r; dz <= r && !snapped; dz += 1) {
+            for (let dx = -r; dx <= r && !snapped; dx += 1) {
+              if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+              const nx = g.gx + dx;
+              const nz = g.gz + dz;
+              if (
+                isTilePassableForAgent(
+                  nx,
+                  nz,
+                  agent.id,
+                  agent.tribeId,
+                  this.state.terrain,
+                  this.state.structureByTile,
+                  this.state.structures,
+                  this.state.config.urbanMode,
+                )
+              ) {
+                const pos = gridToWorld(nx, nz);
+                agent.x = pos.x;
+                agent.z = pos.z;
+                agent.targetX = pos.x;
+                agent.targetZ = pos.z;
+                agent.path = [];
+                this.state.dirty.markUpsert('agents', agent.id);
+                snapped = true;
+              }
+            }
+          }
+        }
+      }
     }
     for (const bag of loaded.lootBags) {
       this.state.lootBags.set(bag.id, bag);
@@ -492,6 +598,9 @@ export class WorldEngine {
       for (const [k, slots] of Object.entries(loaded.meta.extra.contractEscrow)) {
         this.state.contractEscrow.set(k, slots);
       }
+    }
+    if (loaded.meta.extra.recentMoments) {
+      this.state.recentCitizenMoments.push(...loaded.meta.extra.recentMoments.slice(-60));
     }
     this.state.recentChronicles.push(...loaded.chronicles.slice(-MAX_RECENT_CHRONICLES));
   }
@@ -970,6 +1079,7 @@ export class WorldEngine {
       respawnAtTick: 0,
       respawnGraceUntilTick: 0,
       manualSleepRequested: false,
+      autoWakeAtTick: null,
       wasAfkSleeping: false,
       sleepStructureId: null,
       lastManualActionTick: this.state.tick,
@@ -1020,16 +1130,22 @@ export class WorldEngine {
       tribeId: null,
       tribeRole: null,
       appearance: { ...DEFAULT_APPEARANCE, ...(options.appearance ?? {}) },
-      personality: {
-        ...DEFAULT_PERSONALITY,
-        ...(options.personality ?? {}),
-        traits: options.personality?.traits
-          ? [...options.personality.traits]
-          : [...DEFAULT_PERSONALITY.traits],
-        habits: options.personality?.habits
-          ? [...options.personality.habits]
-          : [...DEFAULT_PERSONALITY.habits],
-      },
+      ...(() => {
+        const enriched = enrichCitizenPersonality(id, cleanName, {
+          ...DEFAULT_PERSONALITY,
+          ...(options.personality ?? {}),
+          traits: options.personality?.traits
+            ? [...options.personality.traits]
+            : [...DEFAULT_PERSONALITY.traits],
+          habits: options.personality?.habits
+            ? [...options.personality.habits]
+            : [...DEFAULT_PERSONALITY.habits],
+        });
+        return {
+          personality: enriched,
+          mind: createInitialMindState(enriched),
+        };
+      })(),
       lastThought: '',
       recentThoughts: [],
       memories: [],
@@ -1439,6 +1555,7 @@ export class WorldEngine {
         };
       }
       agent.manualSleepRequested = true;
+      agent.autoWakeAtTick = null;
       this.state.dirty.markUpsert('agents', agent.id);
       return {
         ok: true,
@@ -1450,6 +1567,7 @@ export class WorldEngine {
 
     // Wake up / revive from soul state
     agent.manualSleepRequested = false;
+    agent.autoWakeAtTick = null;
     agent.wasAfkSleeping = false;
     agent.sleepStructureId = null;
     if (agent.status === 'soul') {
@@ -1886,6 +2004,7 @@ export class WorldEngine {
       if (validAction.type !== 'sleep' && agent.status === 'sleeping') {
         agent.status = 'awake';
         agent.manualSleepRequested = false;
+        agent.autoWakeAtTick = null;
       }
       if (options.thought !== undefined && options.thought.trim().length > 0) {
         const cleanThought = sanitizeWorldText(options.thought, THOUGHT_MAX_LENGTH);
@@ -1974,13 +2093,28 @@ export class WorldEngine {
           };
         }
         agent.activeTask = null;
-        agent.manualSleepRequested = true;
+        if (this.state.config.urbanMode && agent.brainMode !== 'external') {
+          const sleepSec = computeAutonomousSleepSeconds(
+            ctx.worldTime.hour,
+            this.state.dt,
+            agent.personality.chronotype,
+          );
+          agent.manualSleepRequested = false;
+          agent.autoWakeAtTick =
+            this.state.tick + Math.max(20, Math.round(sleepSec / this.state.dt));
+        } else {
+          agent.manualSleepRequested = true;
+          agent.autoWakeAtTick = null;
+        }
         agent.sleepStructureId = action.structureId ?? null;
         stepSleepReturn(this.state, agent);
         return {
           ok: true,
           code: ERROR_CODES.OK,
-          message: agent.status === 'sleeping' ? '已进入休眠状态。' : '开始归巢寻路进入休眠。',
+          message:
+            agent.status === 'sleeping'
+              ? '已在住所进入安睡状态，睡饱后将于清晨自动醒来。'
+              : '开始返回住所进入休息。',
           serverTick: this.state.tick,
         };
       }
@@ -2274,6 +2408,9 @@ export class WorldEngine {
       case 'buy_urban_item':
       case 'lease_home':
       case 'publish_news':
+      case 'take_transit':
+      case 'urban_leisure':
+      case 'post_moment':
         return {
           ok: false,
           code: ERROR_CODES.INVALID_PAYLOAD,
