@@ -7,16 +7,30 @@ import {
   type SpeechBubble,
   type TribeEntity,
 } from '@world/shared';
-import { type LoadedGltfAsset } from './AssetLibrary.js';
+import { normalizeModelToHeight, type CharacterModelPack } from './AssetLibrary.js';
 import { disableRaycast, disposeMaterial, disposeObject3D } from './dispose.js';
+
+interface ProceduralBones {
+  torso?: THREE.Object3D;
+  head?: THREE.Object3D;
+  upperArmL?: THREE.Object3D;
+  upperArmR?: THREE.Object3D;
+  upperLegL?: THREE.Object3D;
+  upperLegR?: THREE.Object3D;
+  baseQuatTorso?: THREE.Quaternion;
+  baseQuatArmL?: THREE.Quaternion;
+  baseQuatArmR?: THREE.Quaternion;
+  baseQuatLegL?: THREE.Quaternion;
+  baseQuatLegR?: THREE.Quaternion;
+}
 
 interface AgentVisualRecord {
   id: string;
   root: THREE.Group;
   data: PublicAgentSummary;
   humanoid: THREE.Group;
+  modelSlot: THREE.Group;
   fallbackBody: THREE.Group;
-  rigRoot: THREE.Object3D | null;
   mixer: THREE.AnimationMixer | null;
   actions: {
     idle?: THREE.AnimationAction;
@@ -24,8 +38,8 @@ interface AgentVisualRecord {
     run?: THREE.AnimationAction;
   };
   activeClip: 'idle' | 'walk' | 'run';
-  headAttachGroup: THREE.Group | null;
-  flyingSword: THREE.Group;
+  bones: ProceduralBones;
+  flyingSwordSlot: THREE.Group;
   weaponMount: THREE.Group;
   weaponMeshes: Record<string, THREE.Object3D>;
   bedrollGroup: THREE.Group;
@@ -56,10 +70,6 @@ interface AgentVisualRecord {
   isMoving: boolean;
   moveSpeed: number;
   appearanceSig: string;
-  matSkin: THREE.MeshStandardMaterial;
-  matHair: THREE.MeshStandardMaterial;
-  matOutfit: THREE.MeshStandardMaterial;
-  matCloak: THREE.MeshStandardMaterial;
 }
 
 export interface AgentPoseInfo {
@@ -75,10 +85,29 @@ const INTERP_DURATION_SEC = 0.16;
 const NAMEPLATE_MAX_DISTANCE = 34;
 const MAX_VISIBLE_SPEECHES = 10;
 
+function hashString(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
 function shortestAngleDelta(from: number, to: number): number {
   let diff = ((to - from + Math.PI) % (Math.PI * 2)) - Math.PI;
   if (diff < -Math.PI) diff += Math.PI * 2;
   return diff;
+}
+
+function findBone(root: THREE.Object3D, ...names: string[]): THREE.Object3D | undefined {
+  for (const name of names) {
+    const exact = root.getObjectByName(name);
+    if (exact) return exact;
+    const stripped = root.getObjectByName(name.replace(/[.:]/g, ''));
+    if (stripped) return stripped;
+  }
+  return undefined;
 }
 
 function drawRoundedRect(
@@ -124,10 +153,11 @@ function createZzzTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Realistic Xianxia Cultivator (`修士`) Renderer powered by Mixamo skeletal animation (`cultivator_rig.glb`)
- * via `SkeletonUtils.clone` + `THREE.AnimationMixer` (`idle` / `walk` / `run`), dressed with
- * bone-parented flowing Daoist silk robes, topknot & jade hairpins / bamboo wanderer hats (`斗笠`),
- * and hovering luminous Flying Spirit Swords (`御剑飞剑`).
+ * Full-Asset 3D Character Renderer for Autonomous AI Cultivators.
+ * Mounts 7 distinct professionally sculpted clothed rigged 3D `.glb` characters
+ * (`adventurer_m`, `mystic_f`, `elder_king`, `adventurer_f`, `wanderer_m`, `maiden_f`,
+ * `knight_guardian`) + real sculpted 3D hovering Flying Spirit Swords (`Katana.glb` / `Sword_Golden.glb`)
+ * and real 3D equipped weapons (`Spear.glb`, `Axe.glb`, `Sword_Golden.glb`).
  */
 export class AgentRenderer {
   readonly group = new THREE.Group();
@@ -137,7 +167,8 @@ export class AgentRenderer {
   private readonly agents = new Map<string, AgentVisualRecord>();
   private readonly activeSpeeches = new Map<string, SpeechBubble>();
 
-  private rigAsset: LoadedGltfAsset | null = null;
+  private charPack: CharacterModelPack | null = null;
+  private softwareMode = false;
   private selectedAgentId: string | null = null;
   private firstPersonHiddenAgentId: string | null = null;
   private spectatedAgentId: string | null = null;
@@ -149,92 +180,41 @@ export class AgentRenderer {
   private readonly zzzTexture: THREE.CanvasTexture;
   private readonly matZzz: THREE.SpriteMaterial;
 
-  // Shared Xianxia cultivator geometries
   private readonly geoUnitBox: THREE.BoxGeometry;
   private readonly geoUnitCyl: THREE.CylinderGeometry;
-  private readonly geoUnitCone: THREE.ConeGeometry;
   private readonly geoHead: THREE.SphereGeometry;
-  private readonly geoTopknot: THREE.SphereGeometry;
-  private readonly geoBambooHat: THREE.ConeGeometry;
-  private readonly geoCrown: THREE.CylinderGeometry;
-  private readonly geoScarf: THREE.TorusGeometry;
-  private readonly geoRobeSkirt: THREE.CylinderGeometry;
-  private readonly geoCape: THREE.CylinderGeometry;
   private readonly geoSoulOrb: THREE.OctahedronGeometry;
   private readonly geoSoulHalo: THREE.TorusGeometry;
   private readonly geoFootRing: THREE.RingGeometry;
   private readonly geoContactShadow: THREE.CircleGeometry;
 
-  // Shared PBR materials
-  private readonly matWood: THREE.MeshStandardMaterial;
-  private readonly matBamboo: THREE.MeshStandardMaterial;
-  private readonly matIron: THREE.MeshStandardMaterial;
-  private readonly matGold: THREE.MeshStandardMaterial;
-  private readonly matJade: THREE.MeshStandardMaterial;
-  private readonly matFlyingBlade: THREE.MeshStandardMaterial;
+  private readonly matFallbackRobe: THREE.MeshStandardMaterial;
   private readonly matBedroll: THREE.MeshStandardMaterial;
   private readonly matGrave: THREE.MeshStandardMaterial;
   private readonly matSoulCore: THREE.MeshStandardMaterial;
   private readonly matSoulHalo: THREE.MeshBasicMaterial;
   private readonly matAggressor: THREE.MeshBasicMaterial;
   private readonly matContactShadow: THREE.MeshBasicMaterial;
+  private readonly tmpQuatA = new THREE.Quaternion();
+  private readonly tmpQuatB = new THREE.Quaternion();
+  private readonly axisX = new THREE.Vector3(1, 0, 0);
+  private readonly axisZ = new THREE.Vector3(0, 0, 1);
 
   constructor() {
     this.group.name = 'AgentsRoot';
 
     this.geoUnitBox = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
     this.geoUnitCyl = this.trackGeo(new THREE.CylinderGeometry(0.5, 0.5, 1, 10));
-    this.geoUnitCone = this.trackGeo(new THREE.ConeGeometry(0.5, 1, 8));
-    this.geoHead = this.trackGeo(new THREE.SphereGeometry(0.115, 12, 10));
-    this.geoTopknot = this.trackGeo(new THREE.SphereGeometry(0.055, 10, 8));
-    this.geoBambooHat = this.trackGeo(new THREE.ConeGeometry(0.36, 0.14, 14, 1, true));
-    this.geoCrown = this.trackGeo(new THREE.CylinderGeometry(0.068, 0.06, 0.085, 8));
-    this.geoScarf = this.trackGeo(new THREE.TorusGeometry(0.125, 0.036, 6, 14));
-    this.geoScarf.rotateX(Math.PI / 2);
-    this.geoRobeSkirt = this.trackGeo(new THREE.CylinderGeometry(0.16, 0.29, 0.78, 12, 1, true));
-    this.geoCape = this.trackGeo(
-      new THREE.CylinderGeometry(0.18, 0.34, 1.05, 10, 1, true, Math.PI * 0.64, Math.PI * 0.72),
-    );
+    this.geoHead = this.trackGeo(new THREE.SphereGeometry(0.14, 10, 8));
     this.geoSoulOrb = this.trackGeo(new THREE.OctahedronGeometry(0.36, 0));
     this.geoSoulHalo = this.trackGeo(new THREE.TorusGeometry(0.52, 0.04, 6, 20));
     this.geoFootRing = this.trackGeo(new THREE.RingGeometry(0.58, 0.74, 24));
     this.geoFootRing.rotateX(-Math.PI / 2);
-    this.geoContactShadow = this.trackGeo(new THREE.CircleGeometry(0.48, 16));
+    this.geoContactShadow = this.trackGeo(new THREE.CircleGeometry(0.5, 16));
     this.geoContactShadow.rotateX(-Math.PI / 2);
 
-    this.matWood = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x5c3c24, roughness: 0.85 }),
-    );
-    this.matBamboo = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xc2a168,
-        roughness: 0.82,
-        side: THREE.DoubleSide,
-      }),
-    );
-    this.matIron = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x9fb0c2, metalness: 0.78, roughness: 0.28 }),
-    );
-    this.matGold = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xe6b84c, metalness: 0.86, roughness: 0.22 }),
-    );
-    this.matJade = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x5eead4,
-        emissive: 0x14b8a6,
-        emissiveIntensity: 0.9,
-        roughness: 0.22,
-        metalness: 0.25,
-      }),
-    );
-    this.matFlyingBlade = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xdff8ff,
-        emissive: 0x38bdf8,
-        emissiveIntensity: 1.55,
-        metalness: 0.85,
-        roughness: 0.14,
-      }),
+    this.matFallbackRobe = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x3b5c63, roughness: 0.75 }),
     );
     this.matBedroll = this.trackMat(
       new THREE.MeshStandardMaterial({ color: 0x2c4b4e, roughness: 0.88 }),
@@ -290,15 +270,17 @@ export class AgentRenderer {
     this.group.add(this.selectionRing);
   }
 
+  setSoftwareMode(softwareMode: boolean): void {
+    this.softwareMode = softwareMode;
+  }
+
   /**
-   * Upgrades all live and future agents to the real Mixamo skeletal humanoid rig (`cultivator_rig.glb`)!
+   * Upgrades all live and future cultivators to our 7 real clothed 3D character models + sculpted swords!
    */
-  setCultivatorRig(rig: LoadedGltfAsset): void {
-    this.rigAsset = rig;
+  setCharacterPack(pack: CharacterModelPack): void {
+    this.charPack = pack;
     for (const rec of this.agents.values()) {
-      if (!rec.rigRoot) {
-        this.attachSkeletalRig(rec, rig);
-      }
+      this.mountRealCharacterModel(rec, pack);
     }
   }
 
@@ -313,16 +295,10 @@ export class AgentRenderer {
     }
   }
 
-  /**
-   * Hides an agent's body/head & nameplate when the user enters 1st-person eye POV (`spectate_fps`).
-   */
   setFirstPersonHiddenAgent(agentId: string | null): void {
     this.firstPersonHiddenAgentId = agentId;
   }
 
-  /**
-   * Hides floating nameplate for the currently spectated cultivator (shown cleanly in compass HUD instead).
-   */
   setSpectatedAgent(agentId: string | null): void {
     this.spectatedAgentId = agentId;
   }
@@ -367,8 +343,8 @@ export class AgentRenderer {
       const existing = this.agents.get(agent.id);
       if (!existing) {
         const rec = this.createAgentVisual(agent, tribeColor);
-        if (this.rigAsset) {
-          this.attachSkeletalRig(rec, this.rigAsset);
+        if (this.charPack) {
+          this.mountRealCharacterModel(rec, this.charPack);
         }
         this.agents.set(agent.id, rec);
         this.group.add(rec.root);
@@ -403,7 +379,6 @@ export class AgentRenderer {
     );
 
     for (const rec of this.agents.values()) {
-      // Smooth 160ms interpolation
       rec.interpElapsed = Math.min(rec.interpDuration, rec.interpElapsed + dt);
       const alpha = rec.interpDuration > 0 ? rec.interpElapsed / rec.interpDuration : 1;
       rec.curX = rec.fromX + (rec.toX - rec.fromX) * alpha;
@@ -411,7 +386,6 @@ export class AgentRenderer {
 
       const groundY = this.sampleHeight(rec.curX, rec.curZ);
       rec.root.position.set(rec.curX, groundY, rec.curZ);
-
       rec.curFacing += shortestAngleDelta(rec.curFacing, rec.targetFacing) * Math.min(1, dt * 11);
 
       const isHiddenFpp = this.firstPersonHiddenAgentId === rec.id;
@@ -422,7 +396,6 @@ export class AgentRenderer {
         rec.humanoid.rotation.set(0, rec.curFacing, 0);
         rec.humanoid.position.set(0, 0, 0);
 
-        // Drive real Mixamo skeletal mocap (`idle` / `walk` / `run`)
         if (rec.mixer) {
           const desiredClip: 'idle' | 'walk' | 'run' = !rec.isMoving
             ? 'idle'
@@ -434,56 +407,82 @@ export class AgentRenderer {
             const prevAction = rec.actions[rec.activeClip];
             if (nextAction) {
               nextAction.reset().fadeIn(0.22).play();
-              if (prevAction && prevAction !== nextAction) {
-                prevAction.fadeOut(0.22);
-              }
+              if (prevAction && prevAction !== nextAction) prevAction.fadeOut(0.22);
               rec.activeClip = desiredClip;
             }
           }
           rec.mixer.update(dt);
         } else {
-          // Gentle fallback stride bob before GLB arrives
-          rec.walkPhase += dt * (rec.isMoving ? 9.5 : 2.2);
-          rec.fallbackBody.position.y = rec.isMoving
-            ? Math.abs(Math.sin(rec.walkPhase)) * 0.06
-            : Math.sin(rec.walkPhase) * 0.015;
+          // Exact quaternion-preserving skeletal stride & relaxed heroic arm stance (ZERO T-pose!)
+          rec.walkPhase += dt * (rec.isMoving ? 9.5 : 2.1);
+          const swing = rec.isMoving ? Math.sin(rec.walkPhase) * 0.48 : 0;
+          const idleSway = Math.sin(this.elapsed * 2.1 + rec.curX) * 0.04;
+
+          if (rec.bones.upperArmL && rec.bones.baseQuatArmL) {
+            this.tmpQuatA.setFromAxisAngle(this.axisX, -1.18 + idleSway);
+            this.tmpQuatB.setFromAxisAngle(this.axisZ, -swing * 0.65);
+            rec.bones.upperArmL.quaternion
+              .copy(rec.bones.baseQuatArmL)
+              .multiply(this.tmpQuatA)
+              .multiply(this.tmpQuatB);
+          }
+          if (rec.bones.upperArmR && rec.bones.baseQuatArmR) {
+            this.tmpQuatA.setFromAxisAngle(this.axisX, -1.18 - idleSway);
+            this.tmpQuatB.setFromAxisAngle(this.axisZ, -swing * 0.65);
+            rec.bones.upperArmR.quaternion
+              .copy(rec.bones.baseQuatArmR)
+              .multiply(this.tmpQuatA)
+              .multiply(this.tmpQuatB);
+          }
+          if (rec.bones.upperLegL && rec.bones.baseQuatLegL) {
+            this.tmpQuatA.setFromAxisAngle(this.axisZ, -swing);
+            rec.bones.upperLegL.quaternion.copy(rec.bones.baseQuatLegL).multiply(this.tmpQuatA);
+          }
+          if (rec.bones.upperLegR && rec.bones.baseQuatLegR) {
+            this.tmpQuatA.setFromAxisAngle(this.axisZ, -swing);
+            rec.bones.upperLegR.quaternion.copy(rec.bones.baseQuatLegR).multiply(this.tmpQuatA);
+          }
+          if (rec.bones.torso && rec.bones.baseQuatTorso) {
+            this.tmpQuatA.setFromAxisAngle(this.axisX, rec.isMoving ? 0.06 : idleSway * 0.6);
+            rec.bones.torso.quaternion.copy(rec.bones.baseQuatTorso).multiply(this.tmpQuatA);
+          }
+          rec.humanoid.position.y = rec.isMoving ? Math.abs(Math.sin(rec.walkPhase)) * 0.055 : 0;
         }
 
-        // Hovering Flying Spirit Sword (`御剑飞剑`) figure-8 spirit levitation behind right shoulder!
-        rec.flyingSword.visible = !isHiddenFpp;
+        // Hovering Sculpted 3D Flying Spirit Sword cleanly angled behind right shoulder!
+        rec.flyingSwordSlot.visible = !isHiddenFpp;
         const swordPhase = this.elapsed * 2.1 + rec.curX * 0.3;
-        rec.flyingSword.position.set(
-          0.38 + Math.sin(swordPhase * 0.7) * 0.06,
-          1.42 + Math.sin(swordPhase) * 0.09,
-          -0.38 + Math.cos(swordPhase * 0.5) * 0.05,
+        rec.flyingSwordSlot.position.set(
+          -0.44 + Math.sin(swordPhase * 0.7) * 0.04,
+          1.12 + Math.sin(swordPhase) * 0.07,
+          -0.34 + Math.cos(swordPhase * 0.5) * 0.03,
         );
-        rec.flyingSword.rotation.set(
-          0.32 + Math.sin(swordPhase * 0.9) * 0.06,
+        rec.flyingSwordSlot.rotation.set(
+          0.26 + Math.sin(swordPhase * 0.9) * 0.05,
           0.18,
-          -0.28 + Math.cos(swordPhase * 0.6) * 0.05,
+          0.38 + Math.cos(swordPhase * 0.6) * 0.05,
         );
       } else if (status === 'sleeping') {
         rec.humanoid.visible = !isHiddenFpp;
-        rec.humanoid.position.set(0, 0.12, 0);
+        rec.humanoid.position.set(0, 0.1, 0);
         rec.humanoid.rotation.set(0, rec.curFacing, 0);
-        rec.flyingSword.visible = false;
+        rec.flyingSwordSlot.visible = false;
         rec.zzzSprite.position.y = 1.65 + Math.sin(this.elapsed * 2.0) * 0.14;
       } else if (status === 'soul') {
         rec.humanoid.visible = false;
-        rec.flyingSword.visible = false;
+        rec.flyingSwordSlot.visible = false;
         rec.soulGroup.position.y = 1.25 + Math.sin(this.elapsed * 2.8 + rec.curZ) * 0.22;
         rec.soulGroup.rotation.y = this.elapsed * 1.4;
         rec.soulHalo.rotation.x = Math.PI / 2 + Math.sin(this.elapsed * 2.1) * 0.35;
       } else {
         rec.humanoid.visible = false;
-        rec.flyingSword.visible = false;
+        rec.flyingSwordSlot.visible = false;
       }
 
       if (rec.aggressorRing.visible) {
         rec.aggressorRing.scale.setScalar(1 + Math.sin(this.elapsed * 6.5) * 0.1);
       }
 
-      // Clean minimalist nameplate LOD (hidden in spectate mode & scaled gently so close-ups never bloat)
       const camDist = camera.position.distanceTo(rec.root.position);
       const isSelected = this.selectedAgentId === rec.id;
       const isSpectated = this.spectatedAgentId === rec.id;
@@ -497,7 +496,6 @@ export class AgentRenderer {
         rec.nameplate.scale.set(2.0 * lodScale, 0.48 * lodScale, 1);
       }
 
-      // Speech bubbles
       const bubble = allowedSpeechIds.has(rec.id) ? this.activeSpeeches.get(rec.id) : undefined;
       if (bubble && !isHiddenFpp && camDist <= 42) {
         const sig = `${bubble.tick}|${bubble.text}`;
@@ -540,13 +538,9 @@ export class AgentRenderer {
     disposeMaterial(this.selectionRing.material);
     this.zzzTexture.dispose();
 
-    for (const geo of this.sharedGeos) {
-      geo.dispose();
-    }
+    for (const geo of this.sharedGeos) geo.dispose();
     this.sharedGeos.clear();
-    for (const mat of this.sharedMats) {
-      disposeMaterial(mat);
-    }
+    for (const mat of this.sharedMats) disposeMaterial(mat);
     this.sharedMats.clear();
   }
 
@@ -565,19 +559,12 @@ export class AgentRenderer {
     this.group.remove(rec.root);
     rec.nameplateTexture.dispose();
     rec.speechTexture.dispose();
-
-    // Collect GLB shared geometries to skip disposing AssetLibrary buffers
-    const skipGeos = new Set<THREE.BufferGeometry>(this.sharedGeos);
-    if (this.rigAsset) {
-      this.rigAsset.scene.traverse((obj) => {
-        if (obj instanceof THREE.Mesh && obj.geometry instanceof THREE.BufferGeometry) {
-          skipGeos.add(obj.geometry);
-        }
-      });
-    }
-
+    // Detach shared GLB clones cleanly before disposing per-agent sprites
+    rec.modelSlot.clear();
+    rec.flyingSwordSlot.clear();
+    rec.weaponMount.clear();
     disposeObject3D(rec.root, {
-      skipSharedGeometries: skipGeos,
+      skipSharedGeometries: this.sharedGeos,
       skipSharedMaterials: this.sharedMats,
     });
   }
@@ -589,28 +576,6 @@ export class AgentRenderer {
     const root = new THREE.Group();
     root.userData = { entityKind: 'agent', entityId: agent.id };
 
-    const matSkin = new THREE.MeshStandardMaterial({
-      color: agent.appearance.skinColor,
-      roughness: 0.65,
-    });
-    const matHair = new THREE.MeshStandardMaterial({
-      color: agent.appearance.hairColor,
-      roughness: 0.52,
-      metalness: 0.08,
-    });
-    const matOutfit = new THREE.MeshStandardMaterial({
-      color: agent.appearance.outfitColor,
-      roughness: 0.68,
-      metalness: 0.08,
-      side: THREE.DoubleSide,
-    });
-    const matCloak = new THREE.MeshStandardMaterial({
-      color: agent.appearance.cloakColor,
-      roughness: 0.72,
-      metalness: 0.06,
-      side: THREE.DoubleSide,
-    });
-
     const contactShadow = new THREE.Mesh(this.geoContactShadow, this.matContactShadow);
     contactShadow.position.y = 0.03;
     disableRaycast(contactShadow);
@@ -619,38 +584,27 @@ export class AgentRenderer {
     const humanoid = new THREE.Group();
     root.add(humanoid);
 
-    // Lightweight immediate fallback Xianxia robed silhouette (swapped cleanly once Mixamo GLB loads)
+    const modelSlot = new THREE.Group();
+    humanoid.add(modelSlot);
+
+    // Lightweight immediate silhouette before 3D clothed characters finish loading
     const fallbackBody = new THREE.Group();
-    const fbSkirt = new THREE.Mesh(this.geoRobeSkirt, matOutfit);
-    fbSkirt.position.y = 0.42;
-    fbSkirt.castShadow = true;
-    const fbTorso = new THREE.Mesh(this.geoUnitCyl, matOutfit);
-    fbTorso.scale.set(0.38, 0.66, 0.28);
-    fbTorso.position.y = 1.12;
-    fbTorso.castShadow = true;
-    const fbHead = new THREE.Mesh(this.geoHead, matSkin);
-    fbHead.position.y = 1.62;
-    const fbTopknot = new THREE.Mesh(this.geoTopknot, matHair);
-    fbTopknot.position.set(0, 1.76, -0.02);
-    fallbackBody.add(fbSkirt, fbTorso, fbHead, fbTopknot);
+    const fbBody = new THREE.Mesh(this.geoUnitCyl, this.matFallbackRobe);
+    fbBody.scale.set(0.45, 1.35, 0.35);
+    fbBody.position.y = 0.68;
+    const fbHead = new THREE.Mesh(this.geoHead, this.matFallbackRobe);
+    fbHead.position.y = 1.54;
+    fallbackBody.add(fbBody, fbHead);
     humanoid.add(fallbackBody);
 
-    // Hovering Luminous Xianxia Flying Spirit Sword (`御剑飞剑`) floating behind right shoulder
-    const flyingSword = this.buildFlyingSpiritSword();
-    humanoid.add(flyingSword);
+    const flyingSwordSlot = new THREE.Group();
+    disableRaycast(flyingSwordSlot);
+    humanoid.add(flyingSwordSlot);
 
-    // Weapon mount (re-parented to mixamorig:RightHand once skeletal rig attaches)
     const weaponMount = new THREE.Group();
-    weaponMount.position.set(0.28, 0.95, 0.18);
+    weaponMount.position.set(-0.34, 0.88, 0.22);
     humanoid.add(weaponMount);
 
-    const weaponMeshes = this.buildWeaponMeshes();
-    for (const m of Object.values(weaponMeshes)) {
-      m.visible = false;
-      weaponMount.add(m);
-    }
-
-    // Meditation cushion (`打坐蒲团`) for sleeping state
     const bedrollGroup = new THREE.Group();
     const cushion = new THREE.Mesh(this.geoUnitCyl, this.matBedroll);
     cushion.scale.set(0.95, 0.16, 0.95);
@@ -664,7 +618,6 @@ export class AgentRenderer {
     bedrollGroup.visible = false;
     root.add(bedrollGroup);
 
-    // Daoist stone cairn marker (`陨落灵碑`) for dead state
     const gravestoneGroup = new THREE.Group();
     const baseStone = new THREE.Mesh(this.geoUnitBox, this.matGrave);
     baseStone.scale.set(0.82, 0.22, 0.55);
@@ -676,7 +629,6 @@ export class AgentRenderer {
     gravestoneGroup.visible = false;
     root.add(gravestoneGroup);
 
-    // Yuan-Shen Spirit Soul Orb (`元神出窍`)
     const soulGroup = new THREE.Group();
     const orb = new THREE.Mesh(this.geoSoulOrb, this.matSoulCore);
     const soulHalo = new THREE.Mesh(this.geoSoulHalo, this.matSoulHalo);
@@ -685,14 +637,12 @@ export class AgentRenderer {
     soulGroup.visible = false;
     root.add(soulGroup);
 
-    // Aggressor crimson ring
     const aggressorRing = new THREE.Mesh(this.geoFootRing, this.matAggressor);
     aggressorRing.position.y = 0.05;
     aggressorRing.visible = false;
     disableRaycast(aggressorRing);
     root.add(aggressorRing);
 
-    // Sleek dark-ink jade-gold nameplate sprite
     const nameplateCanvas = document.createElement('canvas');
     nameplateCanvas.width = 400;
     nameplateCanvas.height = 96;
@@ -706,12 +656,11 @@ export class AgentRenderer {
         depthWrite: false,
       }),
     );
-    nameplate.position.set(0, 2.28, 0);
-    nameplate.scale.set(2.35, 0.56, 1);
+    nameplate.position.set(0, 2.26, 0);
+    nameplate.scale.set(2.0, 0.48, 1);
     nameplate.renderOrder = 10;
     root.add(nameplate);
 
-    // Speech bubble sprite
     const speechCanvas = document.createElement('canvas');
     speechCanvas.width = 560;
     speechCanvas.height = 160;
@@ -725,7 +674,7 @@ export class AgentRenderer {
         depthWrite: false,
       }),
     );
-    speechSprite.position.set(0, 3.18, 0);
+    speechSprite.position.set(0, 3.15, 0);
     speechSprite.scale.set(3.5, 1.02, 1);
     speechSprite.visible = false;
     speechSprite.renderOrder = 12;
@@ -740,15 +689,15 @@ export class AgentRenderer {
       root,
       data: agent,
       humanoid,
+      modelSlot,
       fallbackBody,
-      rigRoot: null,
       mixer: null,
       actions: {},
       activeClip: 'idle',
-      headAttachGroup: null,
-      flyingSword,
+      bones: {},
+      flyingSwordSlot,
       weaponMount,
-      weaponMeshes,
+      weaponMeshes: {},
       bedrollGroup,
       zzzSprite,
       gravestoneGroup,
@@ -777,10 +726,6 @@ export class AgentRenderer {
       isMoving: false,
       moveSpeed: 0,
       appearanceSig: this.appearanceSignature(agent),
-      matSkin,
-      matHair,
-      matOutfit,
-      matCloak,
     };
 
     this.applyAgentStateVisuals(rec, tribeColor);
@@ -788,197 +733,104 @@ export class AgentRenderer {
   }
 
   /**
-   * Clones the Mixamo rigged humanoid (`cultivator_rig.glb`), applies per-agent silk Daoist materials,
-   * attaches bone-parented flowing robes, hair topknot, bamboo wanderer hat / jade crown, and starts
-   * real mocap `idle`/`walk`/`run` skeletal animations!
+   * Mounts one of our 7 real sculpted clothed rigged 3D characters + real 3D Flying Spirit Sword
+   * + real sculpted 3D weapons (`Spear.glb`, `Sword_Golden.glb`, `Axe.glb`, `Katana.glb`)!
    */
-  private attachSkeletalRig(rec: AgentVisualRecord, rig: LoadedGltfAsset): void {
-    const clone = SkeletonUtils.clone(rig.scene);
-    // Tag all descendant meshes so raycasting hits this agent cleanly
-    clone.traverse((obj) => {
+  private mountRealCharacterModel(rec: AgentVisualRecord, pack: CharacterModelPack): void {
+    rec.mixer?.stopAllAction();
+    rec.mixer = null;
+    rec.actions = {};
+    rec.bones = {};
+    rec.modelSlot.clear();
+    rec.flyingSwordSlot.clear();
+    rec.weaponMount.clear();
+    rec.weaponMeshes = {};
+
+    if (pack.characters.length === 0) return;
+
+    const idx = hashString(rec.id) % pack.characters.length;
+    const chosen = pack.characters[idx]!;
+    const cloned = SkeletonUtils.clone(chosen.scene);
+    const norm = normalizeModelToHeight(cloned, 1.84, this.softwareMode);
+
+    norm.traverse((obj) => {
       obj.userData = { entityKind: 'agent', entityId: rec.id };
       if (obj instanceof THREE.Mesh) {
-        // Prevent Three.js cm-space SkinnedMesh bounding sphere from falsely frustum-culling close-up cultivators!
         obj.frustumCulled = false;
-        if (obj.name.includes('Joints')) {
-          // Hide robotic inner joint seams (cuts 42% skinned triangles & yields a cleaner silk silhouette!)
-          obj.visible = false;
-        } else {
-          obj.castShadow = false;
-          obj.receiveShadow = true;
-          obj.material = rec.matOutfit;
-        }
+        obj.castShadow = !this.softwareMode;
+        obj.receiveShadow = true;
       }
     });
 
-    // Helper: creates a meter-space child group on a cm-space Mixamo bone (`Armature` scale = 0.01)
-    // Note: Three.js GLTFLoader sanitizes colons (`mixamorig:Hips` -> `mixamorigHips`), so match both!
-    const makeBoneMeterMount = (boneName: string): THREE.Group | null => {
-      const sanitized = boneName.replace(/:/g, '');
-      const bone = clone.getObjectByName(boneName) ?? clone.getObjectByName(sanitized);
-      if (!bone) return null;
-      const g = new THREE.Group();
-      g.scale.setScalar(100);
-      bone.add(g);
-      return g;
-    };
-
-    // 1. Hips: Flowing Daoist lower robe skirt + gilded waist sash + hanging jade sect pendant
-    const hipsMount = makeBoneMeterMount('mixamorig:Hips');
-    if (hipsMount) {
-      const robeSkirt = new THREE.Mesh(this.geoRobeSkirt, rec.matOutfit);
-      robeSkirt.position.set(0, -0.34, 0);
-      robeSkirt.castShadow = true;
-      const sash = new THREE.Mesh(this.geoUnitCyl, this.matGold);
-      sash.scale.set(0.35, 0.075, 0.28);
-      sash.position.set(0, 0.02, 0);
-      const jadePendant = new THREE.Mesh(this.geoUnitCyl, this.matJade);
-      jadePendant.scale.set(0.065, 0.14, 0.025);
-      jadePendant.position.set(0.14, -0.1, 0.13);
-      hipsMount.add(robeSkirt, sash, jadePendant);
-    }
-
-    // 2. Spine2: Billowing Daoist silk cape / shoulder mantle (`大氅`)
-    const chestMount = makeBoneMeterMount('mixamorig:Spine2');
-    if (chestMount) {
-      const cape = new THREE.Mesh(this.geoCape, rec.matCloak);
-      cape.position.set(0, -0.38, -0.06);
-      cape.rotation.x = 0.09;
-      cape.castShadow = true;
-      chestMount.add(cape);
-    }
-
-    // 3. Head: Skin face cap, flowing black hair + Daoist topknot + jade hairpin + Xianxia accent (`斗笠`/`玉冠`/`丝带`)
-    const headMount = makeBoneMeterMount('mixamorig:Head');
-    if (headMount) {
-      const faceCap = new THREE.Mesh(this.geoHead, rec.matSkin);
-      faceCap.position.set(0, 0.095, 0.015);
-      const hairCap = new THREE.Mesh(this.geoHead, rec.matHair);
-      hairCap.scale.set(1.06, 1.04, 1.08);
-      hairCap.position.set(0, 0.11, -0.015);
-      const topknot = new THREE.Mesh(this.geoTopknot, rec.matHair);
-      topknot.position.set(0, 0.23, -0.02);
-      const hairpin = new THREE.Mesh(this.geoUnitCyl, this.matJade);
-      hairpin.scale.set(0.018, 0.18, 0.018);
-      hairpin.rotation.z = Math.PI / 2;
-      hairpin.position.set(0, 0.23, -0.02);
-      const backHair = new THREE.Mesh(this.geoUnitCone, rec.matHair);
-      backHair.scale.set(0.15, 0.34, 0.09);
-      backHair.rotation.x = Math.PI + 0.16;
-      backHair.position.set(0, 0.01, -0.11);
-      headMount.add(faceCap, hairCap, topknot, hairpin, backHair);
-
-      const accentStyle = rec.data.appearance.accentStyle;
-      if (accentStyle === 'hood') {
-        // Iconic Wuxia / Xianxia Woven Bamboo Wanderer Hat (`侠客斗笠`)
-        const hat = new THREE.Mesh(this.geoBambooHat, this.matBamboo);
-        hat.position.set(0, 0.24, 0);
-        hat.castShadow = true;
-        headMount.add(hat);
-      } else if (accentStyle === 'crown') {
-        const crown = new THREE.Mesh(this.geoCrown, this.matGold);
-        crown.position.set(0, 0.24, -0.02);
-        headMount.add(crown);
-      } else if (accentStyle === 'scarf') {
-        const scarf = new THREE.Mesh(this.geoScarf, rec.matCloak);
-        scarf.position.set(0, -0.01, 0);
-        headMount.add(scarf);
-      } else if (accentStyle === 'feather') {
-        const plume = new THREE.Mesh(this.geoUnitCone, this.matGold);
-        plume.scale.set(0.045, 0.26, 0.02);
-        plume.position.set(0.06, 0.3, -0.03);
-        plume.rotation.z = -0.35;
-        headMount.add(plume);
+    // Use embedded animation clips when present (e.g. KnightCharacter), else bind clean procedural bones
+    if (chosen.animations.length > 0) {
+      const mixer = new THREE.AnimationMixer(cloned);
+      const idleClip = chosen.animations.find((c) => /idle/i.test(c.name)) ?? chosen.animations[0];
+      const walkClip = chosen.animations.find((c) => /walk|run/i.test(c.name)) ?? idleClip;
+      const runClip = chosen.animations.find((c) => /run/i.test(c.name)) ?? walkClip;
+      const idleAct = idleClip ? mixer.clipAction(idleClip) : undefined;
+      const walkAct = walkClip ? mixer.clipAction(walkClip) : undefined;
+      const runAct = runClip ? mixer.clipAction(runClip) : undefined;
+      if (idleAct) {
+        idleAct.time = (idx * 0.45) % 2;
+        idleAct.play();
       }
-
-      rec.headAttachGroup = headMount;
+      rec.mixer = mixer;
+      rec.actions = { idle: idleAct, walk: walkAct, run: runAct };
+      rec.activeClip = 'idle';
+    } else {
+      const torso = findBone(cloned, 'Torso', 'Chest', 'Spine');
+      const upperArmL = findBone(cloned, 'UpperArm.L', 'UpperArmL');
+      const upperArmR = findBone(cloned, 'UpperArm.R', 'UpperArmR');
+      const upperLegL = findBone(cloned, 'UpperLeg.L', 'UpperLegL');
+      const upperLegR = findBone(cloned, 'UpperLeg.R', 'UpperLegR');
+      rec.bones = {
+        torso,
+        head: findBone(cloned, 'Head'),
+        upperArmL,
+        upperArmR,
+        upperLegL,
+        upperLegR,
+        baseQuatTorso: torso?.quaternion.clone(),
+        baseQuatArmL: upperArmL?.quaternion.clone(),
+        baseQuatArmR: upperArmR?.quaternion.clone(),
+        baseQuatLegL: upperLegL?.quaternion.clone(),
+        baseQuatLegR: upperLegR?.quaternion.clone(),
+      };
     }
 
-    // 4. RightHand: Reparent weapon mount cleanly onto live animated right hand bone
-    const rightHandMount = makeBoneMeterMount('mixamorig:RightHand');
-    if (rightHandMount) {
-      rec.humanoid.remove(rec.weaponMount);
-      rec.weaponMount.position.set(0, 0.08, 0.04);
-      rec.weaponMount.rotation.set(0, 0, 0);
-      rightHandMount.add(rec.weaponMount);
-    }
-
-    // Setup real AnimationMixer with idle / walk / run mocap clips
-    const mixer = new THREE.AnimationMixer(clone);
-    const findClip = (name: string): THREE.AnimationClip | undefined =>
-      rig.animations.find((c) => c.name.toLowerCase() === name.toLowerCase());
-
-    const idleClip = findClip('idle');
-    const walkClip = findClip('walk');
-    const runClip = findClip('run');
-
-    const idleAction = idleClip ? mixer.clipAction(idleClip) : undefined;
-    const walkAction = walkClip ? mixer.clipAction(walkClip) : undefined;
-    const runAction = runClip ? mixer.clipAction(runClip) : undefined;
-
-    if (idleAction) {
-      idleAction.time = Math.abs(rec.curX * 3 + rec.curZ * 5) % 2.4;
-      idleAction.play();
-    }
-
-    rec.rigRoot = clone;
-    rec.mixer = mixer;
-    rec.actions = { idle: idleAction, walk: walkAction, run: runAction };
-    rec.activeClip = 'idle';
+    rec.modelSlot.add(norm);
     rec.fallbackBody.visible = false;
-    rec.humanoid.add(clone);
-  }
 
-  private buildFlyingSpiritSword(): THREE.Group {
-    const sword = new THREE.Group();
-    disableRaycast(sword);
-    const blade = new THREE.Mesh(this.geoUnitBox, this.matFlyingBlade);
-    blade.scale.set(0.055, 0.96, 0.018);
-    blade.position.y = 0.25;
-    const tip = new THREE.Mesh(this.geoUnitCone, this.matFlyingBlade);
-    tip.scale.set(0.06, 0.16, 0.022);
-    tip.position.y = 0.81;
-    const guard = new THREE.Mesh(this.geoUnitBox, this.matGold);
-    guard.scale.set(0.22, 0.045, 0.045);
-    guard.position.y = -0.24;
-    const grip = new THREE.Mesh(this.geoUnitCyl, this.matWood);
-    grip.scale.set(0.036, 0.22, 0.036);
-    grip.position.y = -0.37;
-    const pommel = new THREE.Mesh(this.geoUnitCyl, this.matJade);
-    pommel.scale.set(0.05, 0.05, 0.05);
-    pommel.position.y = -0.5;
-    sword.add(blade, tip, guard, grip, pommel);
-    return sword;
-  }
+    // Mount REAL sculpted 3D Flying Spirit Sword (`Katana.glb` or `Sword_Golden.glb`) behind right shoulder!
+    if (pack.flyingSwords.length > 0) {
+      const swordTpl = pack.flyingSwords[idx % pack.flyingSwords.length]!;
+      const swordClone = swordTpl.clone(true);
+      disableRaycast(swordClone);
+      rec.flyingSwordSlot.add(swordClone);
+    }
 
-  private buildWeaponMeshes(): Record<string, THREE.Object3D> {
-    const club = new THREE.Mesh(this.geoUnitCyl, this.matWood);
-    club.scale.set(0.07, 0.65, 0.07);
-    club.position.y = 0.25;
-
-    const spearGroup = new THREE.Group();
-    const shaft = new THREE.Mesh(this.geoUnitCyl, this.matWood);
-    shaft.scale.set(0.045, 1.35, 0.045);
-    shaft.position.y = 0.45;
-    const tip = new THREE.Mesh(this.geoUnitCone, this.matIron);
-    tip.scale.set(0.11, 0.26, 0.11);
-    tip.position.y = 1.2;
-    spearGroup.add(shaft, tip);
-
-    const sword = this.buildFlyingSpiritSword();
-    sword.scale.setScalar(0.88);
-    sword.position.y = 0.42;
-
-    const tempered = this.buildFlyingSpiritSword();
-    tempered.scale.setScalar(1.02);
-    tempered.position.y = 0.48;
-
-    return {
-      wood_club: club,
-      stone_spear: spearGroup,
-      iron_sword: sword,
-      tempered_blade: tempered,
+    // Mount REAL sculpted 3D equipped weapons (heroic martial grip height & forward tilt)
+    const mountWeapon = (
+      key: string,
+      tpl: THREE.Group | null,
+      offsetY: number,
+      tiltX: number,
+      tiltZ: number,
+    ): void => {
+      if (!tpl) return;
+      const w = tpl.clone(true);
+      w.position.y = offsetY;
+      w.rotation.set(tiltX, 0, tiltZ);
+      w.visible = rec.data.status === 'awake' && rec.data.equippedWeapon === key;
+      disableRaycast(w);
+      rec.weaponMount.add(w);
+      rec.weaponMeshes[key] = w;
     };
+    mountWeapon('wood_club', pack.weapons.axe, -0.18, 0.35, -0.14);
+    mountWeapon('stone_spear', pack.weapons.spear, -0.72, 0.28, -0.16);
+    mountWeapon('iron_sword', pack.weapons.katana, -0.22, 0.42, -0.12);
+    mountWeapon('tempered_blade', pack.weapons.sword, -0.22, 0.42, -0.12);
   }
 
   private appearanceSignature(agent: PublicAgentSummary): string {
@@ -1008,15 +860,6 @@ export class AgentRenderer {
       rec.targetFacing = Math.atan2(dx, dz);
     } else {
       rec.targetFacing = agent.facing;
-    }
-
-    const sig = this.appearanceSignature(agent);
-    if (sig !== rec.appearanceSig) {
-      rec.appearanceSig = sig;
-      rec.matSkin.color.set(agent.appearance.skinColor);
-      rec.matHair.color.set(agent.appearance.hairColor);
-      rec.matOutfit.color.set(agent.appearance.outfitColor);
-      rec.matCloak.color.set(agent.appearance.cloakColor);
     }
 
     rec.data = agent;
@@ -1062,7 +905,6 @@ export class AgentRenderer {
     const h = rec.nameplateCanvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Translucent dark-ink Xianxia jade/gold nameplate
     drawRoundedRect(ctx, 18, 12, w - 36, h - 24, 14);
     ctx.fillStyle = 'rgba(11, 18, 24, 0.72)';
     ctx.fill();
@@ -1088,7 +930,6 @@ export class AgentRenderer {
     const label = wanted ? `${rec.data.name} · 魔修` : rec.data.name;
     ctx.fillText(label.slice(0, 14), w * 0.5 + (tribeColor ? 8 : 0), 42);
 
-    // Razor-thin jade HP bar
     const barX = 48;
     const barY = 66;
     const barW = w - 96;
