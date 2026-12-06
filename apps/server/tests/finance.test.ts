@@ -15,6 +15,7 @@ import {
   MAX_STRUCTURES_PER_AGENT,
   TRADE_OFFER_COOLDOWN_SECONDS,
   gridToWorld,
+  isUrbanNoBuildZone,
   type BlueprintId,
   type InventorySlot,
   type StructureEntity,
@@ -65,7 +66,8 @@ function findOpenMeadowPatch(
             terrain.getBiome(tx, tz) !== 'meadow' ||
             terrain.isFord(tx, tz) ||
             resourceByTile.has(key) ||
-            structureByTile.has(key)
+            structureByTile.has(key) ||
+            (engine.state.config.seedInitialCitizens && isUrbanNoBuildZone(tx, tz))
           ) {
             clear = false;
             break;

@@ -61,14 +61,14 @@ export function spawnWildernessCaravan(
     }
   }
 
-  // Prefer parking Express Caravan right in Downtown South Roundabout Plaza (31, 35) on Star City worlds!
+  // Prefer parking Express Caravan in the dedicated Downtown Express Bay (clear of newsstands & bus stops!)
   let downtownSlot: { gx: number; gz: number; x: number; z: number } | undefined;
   if (!posOverride && state.config.seedInitialCitizens) {
     const candidates: ReadonlyArray<[number, number]> = [
-      [29, 34],
-      [33, 34],
-      [29, 29],
-      [33, 29],
+      [27, 35],
+      [28, 35],
+      [35, 34],
+      [36, 34],
     ];
     for (const [cgx, cgz] of candidates) {
       const k = `${cgx},${cgz}`;

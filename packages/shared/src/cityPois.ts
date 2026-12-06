@@ -198,3 +198,85 @@ export function getCityPoiWorldPos(poiId: string): { x: number; z: number } | nu
   if (!poi) return null;
   return gridToWorld(poi.gx, poi.gz);
 }
+
+/**
+ * Unified Star City Urban Zoning Rules (shared between backend terrain/building & frontend renderer!).
+ * Guarantees ZERO invisible rivers inside downtown and ZERO AI buildings on roads, roundabout,
+ * Mirror Pond, Soccer Field, Basketball Court, Helipad, or hero civic landmarks.
+ */
+export function isDowntownCoreTile(gx: number, gz: number): boolean {
+  return gx >= 14 && gx <= 49 && gz >= 14 && gz <= 49;
+}
+
+export function isUrbanRoadTile(gx: number, gz: number): boolean {
+  const onVMain = gx >= 30 && gx <= 32;
+  const onHMain = gz >= 30 && gz <= 32;
+  const inRing = gx >= 15 && gx <= 48 && gz >= 15 && gz <= 48;
+  const onVRing = inRing && (gx === 15 || gx === 16 || gx === 47 || gx === 48);
+  const onHRing = inRing && (gz === 15 || gz === 16 || gz === 47 || gz === 48);
+  const inRoundabout = Math.hypot(gx + 0.5 - 31.5, gz + 0.5 - 31.5) < 4.2;
+  return onVMain || onHMain || onVRing || onHRing || inRoundabout;
+}
+
+export function isUrbanParkWaterOrCourtTile(gx: number, gz: number): boolean {
+  // Central Park Mirror Pond (34..36, 35..38) + 1-tile stone embankment margin
+  if (gx >= 34 && gx <= 36 && gz >= 35 && gz <= 38) return true;
+  // Central Park Soccer Pitch (40..46, 35..39)
+  if (gx >= 40 && gx <= 46 && gz >= 35 && gz <= 39) return true;
+  // Central Park Basketball Court (34..38, 41..45)
+  if (gx >= 34 && gx <= 38 && gz >= 41 && gz <= 45) return true;
+  // Central Park Playground (41..45, 42..45)
+  if (gx >= 41 && gx <= 45 && gz >= 42 && gz <= 45) return true;
+  // Star City Hospital Helipad & Ambulance Apron (41..46, 25..29)
+  if (gx >= 41 && gx <= 46 && gz >= 25 && gz <= 29) return true;
+  // Downtown Express Caravan Bay & Metro Plaza (23..29, 34..36)
+  if (gx >= 23 && gx <= 29 && gz >= 34 && gz <= 36) return true;
+  return false;
+}
+
+/**
+ * Reserved footprints of Star City's permanent HD-2D civic & commercial landmarks so AI builders
+ * never pave over Star City Dept Store, Cinema, Police HQ, Library, Hospital, or Flower Shop.
+ */
+const PROTECTED_LANDMARK_RECTS: ReadonlyArray<{
+  x0: number;
+  z0: number;
+  x1: number;
+  z1: number;
+}> = [
+  // NW Financial: Grand Bank, Press Tower, Exchange, Police HQ, AI HQ (protect front plaza row z=24..25 too!)
+  { x0: 18, z0: 19, x1: 23, z1: 25 },
+  { x0: 25, z0: 19, x1: 29, z1: 25 },
+  { x0: 18, z0: 25, x1: 23, z1: 29 },
+  { x0: 25, z0: 25, x1: 29, z1: 29 },
+  // NE Municipal: City Hall, Hospital, Hotel, Clock Tower, 24H Pharmacy
+  { x0: 35, z0: 19, x1: 39, z1: 24 },
+  { x0: 41, z0: 19, x1: 45, z1: 24 },
+  { x0: 35, z0: 25, x1: 40, z1: 29 },
+  // SW Commercial: Dept Store, Bakery, Cafe, Cinema, Night Bar, Bookstore
+  { x0: 18, z0: 35, x1: 23, z1: 39 },
+  { x0: 18, z0: 40, x1: 22, z1: 46 },
+  { x0: 23, z0: 43, x1: 29, z1: 46 },
+  // Park Flower Shop & Gazebo
+  { x0: 37, z0: 35, x1: 39, z1: 38 },
+  // Cultural North Library & West Gym & East Waterfront Pier
+  { x0: 35, z0: 10, x1: 39, z1: 14 },
+  { x0: 10, z0: 35, x1: 14, z1: 38 },
+  { x0: 50, z0: 35, x1: 53, z1: 38 },
+];
+
+export function isUrbanNoBuildZone(gx: number, gz: number, blueprint?: string): boolean {
+  if (isUrbanRoadTile(gx, gz)) return true;
+  if (isUrbanParkWaterOrCourtTile(gx, gz)) return true;
+  for (const r of PROTECTED_LANDMARK_RECTS) {
+    if (gx >= r.x0 && gx <= r.x1 && gz >= r.z0 && gz <= r.z1) return true;
+  }
+  // Keep agricultural farm_plots off concrete financial/municipal/commercial stone plazas!
+  if (blueprint === 'farm_plot') {
+    const dist = classifyCityDistrict(gx, gz);
+    if (dist === 'financial' || dist === 'municipal' || dist === 'commercial') {
+      return true;
+    }
+  }
+  return false;
+}

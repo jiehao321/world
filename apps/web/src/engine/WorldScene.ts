@@ -181,8 +181,8 @@ const LIVE_STRUCTURE_SPECS: Record<
     warmGlow: true,
   },
   storage: {
-    asset: 'b_apt_green',
-    drawW: 84,
+    asset: 's_grocery',
+    drawW: 96,
     label: '24H 便利店',
     labelColor: '#fca5a5',
     warmGlow: true,
@@ -195,23 +195,24 @@ const LIVE_STRUCTURE_SPECS: Record<
     warmGlow: true,
   },
   price_board: {
-    asset: 'p_bus_stop',
-    drawW: 60,
-    label: '公交行情站',
+    asset: 'p_billboard',
+    drawW: 48,
+    label: '行情看板',
     labelColor: '#7dd3fc',
     warmGlow: true,
   },
   law_stele: {
     asset: 'p_statue_civic',
-    drawW: 48,
+    drawW: 42,
     label: '市政雕像',
     labelColor: '#e2e8f0',
   },
   boundary_stone: {
-    asset: 'p_fountain_1',
-    drawW: 58,
-    label: '街区喷泉',
+    asset: 'p_info_kiosk',
+    drawW: 48,
+    label: '街区界标',
     labelColor: '#67e8f9',
+    warmGlow: true,
   },
   campfire: {
     asset: 'p_food_cart',
@@ -250,7 +251,7 @@ const HOUSE_VARIANTS: readonly PixelAssetKey[] = [
   'b_townhouse_2',
 ];
 const SHOP_VARIANTS: readonly PixelAssetKey[] = ['s_cafe', 's_bakery', 's_ramen', 's_grocery'];
-const STORAGE_VARIANTS: readonly PixelAssetKey[] = ['b_apt_green', 'b_apt_tan', 'b_apt_cream'];
+const STORAGE_VARIANTS: readonly PixelAssetKey[] = ['s_grocery', 's_bakery', 's_cafe'];
 const FOOD_CART_VARIANTS: readonly PixelAssetKey[] = [
   'p_food_cart',
   'p_truck_taco',
@@ -874,37 +875,65 @@ export class WorldScene {
             gctx.fillRect(x, y, CELL, CELL);
           }
         } else if (surf === 'water') {
-          gctx.fillStyle = (gx + gz) % 2 === 0 ? '#2c88ad' : '#267da1';
-          gctx.fillRect(x, y, CELL, CELL);
-          // Subtle crisp pixel water highlight ripple
-          if ((gx * 7 + gz * 13) % 3 === 0) {
-            gctx.fillStyle = 'rgba(186, 230, 253, 0.28)';
-            gctx.fillRect(x + 8, y + 18, 12, 2);
-            gctx.fillRect(x + 22, y + 28, 8, 2);
-          }
-          // 2.5D concrete stone quay embankment walls wherever land borders water!
+          // Smooth HD-2D sapphire water depth gradient (zero harsh checkerboard mosaic!)
           const landN = gz > 0 && surfaces[(gz - 1) * gridSize + gx] !== 'water';
           const landS = gz < gridSize - 1 && surfaces[(gz + 1) * gridSize + gx] !== 'water';
           const landW = gx > 0 && surfaces[gz * gridSize + (gx - 1)] !== 'water';
           const landE = gx < gridSize - 1 && surfaces[gz * gridSize + (gx + 1)] !== 'water';
+
+          const waterGrad = gctx.createLinearGradient(x, y, x, y + CELL);
+          waterGrad.addColorStop(0, landN ? '#1a5982' : '#1e6e9b');
+          waterGrad.addColorStop(0.55, '#2580b0');
+          waterGrad.addColorStop(1, landS ? '#2c8fc0' : '#2175a3');
+          gctx.fillStyle = waterGrad;
+          gctx.fillRect(x, y, CELL, CELL);
+
+          // Soft sunlit turquoise caustic ripple strokes
+          const ripplePhase = (gx * 11 + gz * 17) % 5;
+          gctx.fillStyle = 'rgba(186, 230, 253, 0.22)';
+          gctx.fillRect(x + 4 + ripplePhase * 3, y + 14, 14, 2);
+          gctx.fillStyle = 'rgba(125, 211, 252, 0.16)';
+          gctx.fillRect(x + 14 + ripplePhase * 2, y + 28, 12, 2);
+
+          // Crisp 2.5D carved ashlar stone quay embankment walls wherever land borders water!
           if (landN) {
-            gctx.fillStyle = '#cbd5e1';
-            gctx.fillRect(x, y, CELL, 3);
-            gctx.fillStyle = '#7c8b9c';
-            gctx.fillRect(x, y + 3, CELL, 6);
-            gctx.fillStyle = 'rgba(15, 23, 42, 0.28)';
-            gctx.fillRect(x, y + 9, CELL, 3);
+            gctx.fillStyle = '#e2dcd2';
+            gctx.fillRect(x, y, CELL, 4);
+            gctx.fillStyle = '#b4aba0';
+            gctx.fillRect(x, y + 4, CELL, 2);
+            gctx.fillStyle = '#738294';
+            gctx.fillRect(x, y + 6, CELL, 6);
+            // Ashlar stone block joints along vertical quay face
+            gctx.fillStyle = '#536172';
+            for (let sx = 0; sx < CELL; sx += 10) {
+              gctx.fillRect(x + sx, y + 6, 1, 6);
+            }
+            // Soft ambient occlusion water shadow under stone ledge
+            gctx.fillStyle = 'rgba(10, 25, 47, 0.34)';
+            gctx.fillRect(x, y + 12, CELL, 4);
           }
           if (landS) {
-            gctx.fillStyle = '#cbd5e1';
+            gctx.fillStyle = 'rgba(186, 230, 253, 0.28)';
+            gctx.fillRect(x, y + CELL - 6, CELL, 2);
+            gctx.fillStyle = '#b4aba0';
+            gctx.fillRect(x, y + CELL - 4, CELL, 1);
+            gctx.fillStyle = '#e2dcd2';
             gctx.fillRect(x, y + CELL - 3, CELL, 3);
           }
           if (landW) {
-            gctx.fillStyle = '#94a3b8';
+            gctx.fillStyle = '#d6cfc3';
             gctx.fillRect(x, y, 3, CELL);
+            gctx.fillStyle = '#7c8b9c';
+            gctx.fillRect(x + 3, y, 2, CELL);
+            gctx.fillStyle = 'rgba(10, 25, 47, 0.22)';
+            gctx.fillRect(x + 5, y, 2, CELL);
           }
           if (landE) {
-            gctx.fillStyle = '#94a3b8';
+            gctx.fillStyle = 'rgba(186, 230, 253, 0.2)';
+            gctx.fillRect(x + CELL - 6, y, 1, CELL);
+            gctx.fillStyle = '#7c8b9c';
+            gctx.fillRect(x + CELL - 5, y, 2, CELL);
+            gctx.fillStyle = '#d6cfc3';
             gctx.fillRect(x + CELL - 3, y, 3, CELL);
           }
         } else if (
@@ -945,15 +974,26 @@ export class WorldScene {
             gctx.fillRect(x + CELL - 3, y, 3, CELL);
           }
 
-          // Bridge parapet walls over canal water
+          // Carved 2.5D stone bridge parapets with masonry balusters over canal water
           if (surf === 'bridge_h') {
-            gctx.fillStyle = '#e2e8f0';
+            gctx.fillStyle = '#e5ded2';
             gctx.fillRect(x, y, CELL, 5);
             gctx.fillRect(x, y + CELL - 5, CELL, 5);
+            gctx.fillStyle = '#8b8378';
+            gctx.fillRect(x, y + 5, CELL, 2);
+            gctx.fillRect(x, y + CELL - 7, CELL, 2);
+            gctx.fillStyle = '#f8fafc';
+            gctx.fillRect(x + 4, y + 1, 5, 3);
+            gctx.fillRect(x + CELL - 9, y + 1, 5, 3);
+            gctx.fillRect(x + 4, y + CELL - 4, 5, 3);
+            gctx.fillRect(x + CELL - 9, y + CELL - 4, 5, 3);
           } else if (surf === 'bridge_v') {
-            gctx.fillStyle = '#e2e8f0';
+            gctx.fillStyle = '#e5ded2';
             gctx.fillRect(x, y, 5, CELL);
             gctx.fillRect(x + CELL - 5, y, 5, CELL);
+            gctx.fillStyle = '#8b8378';
+            gctx.fillRect(x + 5, y, 2, CELL);
+            gctx.fillRect(x + CELL - 7, y, 2, CELL);
           }
 
           // Clean lane markings & zebra crosswalks (keep Central Roundabout circle clean!)
@@ -1444,6 +1484,15 @@ export class WorldScene {
     const viewH = this.canvas.height / dpr;
     const phase = this.currentWorldTime.phase;
     const weather = this.currentWorldTime.weather;
+    const hour = this.currentWorldTime.hour;
+
+    // HD-2D dynamic sun-angle directional shadow vector & emissive window intensity
+    const sunProgress = Math.max(0, Math.min(1, (hour - 6) / 12)); // 0 at 06:00 -> 1 at 18:00
+    const sunDx = phase === 'night' ? 4 : Math.round((sunProgress - 0.5) * 24);
+    const sunDy = phase === 'night' ? 6 : Math.round(7 + Math.abs(sunProgress - 0.5) * 8);
+    const castShadowAlpha = phase === 'night' ? 0.16 : weather === 'clear' ? 0.24 : 0.15;
+    const emissiveAlpha =
+      phase === 'night' ? 0.94 : phase === 'dusk' ? 0.58 : phase === 'dawn' ? 0.22 : 0;
 
     if (this.cityLayout && this.groundCacheDirty) {
       this.bakeGroundCache();
@@ -1478,18 +1527,29 @@ export class WorldScene {
     const inView = (wx: number, wy: number): boolean =>
       wx >= visMinX && wx <= visMaxX && wy >= visMinY && wy <= visMaxY;
 
-    // 2. Animated Canal Water Shimmer Sparkles
+    // 2. Animated Canal & Park Lake Water Shimmer Ripples + Shoreline Gleam
     if (this.cityLayout) {
       const { gridSize, surfaces } = this.cityLayout;
-      ctx.fillStyle = 'rgba(186, 230, 253, 0.45)';
       for (let gz = 0; gz < gridSize; gz += 1) {
-        for (let gx = 0; gx < gridSize; gx += 2) {
+        for (let gx = 0; gx < gridSize; gx += 1) {
           if (surfaces[gz * gridSize + gx] !== 'water') continue;
-          const wx = gx * CELL + 12;
-          const wy = gz * CELL + 20;
-          if (!inView(wx, wy)) continue;
-          const drift = Math.sin(this.elapsedSec * 2.2 + gx + gz * 0.7) * 6;
-          ctx.fillRect(Math.round(wx + drift), wy, 10, 2);
+          const wx = gx * CELL;
+          const wy = gz * CELL;
+          if (!inView(wx + 20, wy + 20)) continue;
+          const wave = Math.sin(this.elapsedSec * 2.1 + gx * 0.85 + gz * 0.65);
+          if ((gx + gz) % 2 === 0) {
+            ctx.fillStyle =
+              phase === 'night' ? 'rgba(125, 211, 252, 0.28)' : 'rgba(224, 242, 254, 0.52)';
+            ctx.fillRect(Math.round(wx + 10 + wave * 6), wy + 15, 12, 2);
+            ctx.fillStyle =
+              phase === 'night' ? 'rgba(253, 224, 71, 0.16)' : 'rgba(186, 230, 253, 0.34)';
+            ctx.fillRect(Math.round(wx + 18 - wave * 5), wy + 27, 8, 2);
+          }
+          // Crisp light shoreline highlight where northern tile is land
+          if (gz > 0 && surfaces[(gz - 1) * gridSize + gx] !== 'water') {
+            ctx.fillStyle = 'rgba(224, 242, 254, 0.26)';
+            ctx.fillRect(wx, wy, CELL, 3);
+          }
         }
       }
     }
@@ -1558,12 +1618,32 @@ export class WorldScene {
             priority: 2,
           });
         }
+        const emImg = emissiveAlpha > 0 ? this.assets.getEmissive(b.asset) : null;
         drawables.push({
           depth: wy,
           draw: (c) => {
-            c.fillStyle = 'rgba(15, 23, 42, 0.22)';
-            c.fillRect(drawX + 6, wy - 6, dw - 12, 9);
+            // HD-2D directional ground cast shadow + crisp contact ambient occlusion
+            c.fillStyle = `rgba(9, 16, 30, ${castShadowAlpha})`;
+            c.beginPath();
+            c.moveTo(drawX + 6, wy - 4);
+            c.lineTo(drawX + dw - 6, wy - 4);
+            c.lineTo(drawX + dw - 4 + sunDx, wy + sunDy + 3);
+            c.lineTo(drawX + 4 + sunDx, wy + sunDy + 3);
+            c.closePath();
+            c.fill();
+            c.fillStyle = 'rgba(9, 16, 30, 0.28)';
+            c.fillRect(drawX + 4, wy - 5, dw - 8, 7);
+
             c.drawImage(img, drawX, drawY, dw, dh);
+
+            // True per-building HD-2D night emissive window & storefront glow!
+            if (emImg && emissiveAlpha > 0) {
+              c.save();
+              c.globalCompositeOperation = 'lighter';
+              c.globalAlpha = emissiveAlpha;
+              c.drawImage(emImg, drawX, drawY, dw, dh);
+              c.restore();
+            }
           },
         });
       }
@@ -1588,10 +1668,47 @@ export class WorldScene {
             color: 'rgba(255, 218, 128, 0.34)',
           });
         }
+        const isTreeOrTall =
+          prop.asset.startsWith('t_') ||
+          prop.asset.startsWith('p_truck') ||
+          prop.asset.startsWith('veh_') ||
+          prop.asset === 'p_lamp' ||
+          prop.asset === 'p_statue_angel' ||
+          prop.asset === 'p_statue_civic' ||
+          prop.asset === 'p_gazebo' ||
+          prop.asset === 'p_newsstand' ||
+          prop.asset === 'p_vending' ||
+          prop.asset === 'p_billboard' ||
+          prop.asset === 'p_mail_booth' ||
+          prop.asset === 'p_info_kiosk' ||
+          prop.asset === 'p_coffee_patio' ||
+          prop.asset === 'p_traffic_light';
         drawables.push({
           depth: wy,
           draw: (c) => {
+            if (isTreeOrTall) {
+              c.fillStyle = `rgba(9, 16, 30, ${castShadowAlpha * 0.95})`;
+              c.beginPath();
+              c.ellipse(
+                wx + sunDx * 0.32,
+                wy + sunDy * 0.22 - 2,
+                Math.max(8, dw * 0.36),
+                Math.max(4, dw * 0.16),
+                0,
+                0,
+                Math.PI * 2,
+              );
+              c.fill();
+            }
             c.drawImage(img, drawX, drawY, dw, dh);
+            // Animated water jet sparkles on park fountains!
+            if (prop.asset === 'p_fountain_1') {
+              const spray = Math.sin(this.elapsedSec * 5.2 + prop.gx) * 2;
+              c.fillStyle = 'rgba(224, 242, 254, 0.78)';
+              c.fillRect(Math.round(wx - 4 + spray), Math.round(drawY + dh * 0.24), 2, 2);
+              c.fillRect(Math.round(wx + 3 - spray), Math.round(drawY + dh * 0.28), 2, 2);
+              c.fillRect(Math.round(wx - 1), Math.round(drawY + dh * 0.14 - Math.abs(spray)), 2, 3);
+            }
           },
         });
       }
@@ -1614,24 +1731,101 @@ export class WorldScene {
         drawables.push({
           depth: wy + dh * 0.5,
           draw: (c) => {
-            c.fillStyle = 'rgba(15, 23, 42, 0.28)';
-            c.fillRect(
-              Math.round(wx - dw * 0.44),
-              Math.round(wy + dh * 0.34),
-              Math.round(dw * 0.88),
-              5,
-            );
+            c.fillStyle = 'rgba(9, 16, 30, 0.32)';
+            c.beginPath();
+            c.ellipse(wx + sunDx * 0.12, wy + dh * 0.36, dw * 0.44, 4.5, 0, 0, Math.PI * 2);
+            c.fill();
+            // Warm directional headlight beam cone at dusk/night!
+            if (phase === 'night' || phase === 'dusk') {
+              c.save();
+              c.globalCompositeOperation = 'lighter';
+              c.globalAlpha = phase === 'night' ? 0.36 : 0.18;
+              const beamLen = car.kind === 'bus' ? 54 : 44;
+              const dirVec =
+                car.dir === 'r'
+                  ? { dx: 1, dy: 0 }
+                  : car.dir === 'l'
+                    ? { dx: -1, dy: 0 }
+                    : car.dir === 'd'
+                      ? { dx: 0, dy: 1 }
+                      : { dx: 0, dy: -1 };
+              const hx = wx + dirVec.dx * dw * 0.42;
+              const hy = wy + dirVec.dy * dh * 0.42;
+              const tx = hx + dirVec.dx * beamLen;
+              const ty = hy + dirVec.dy * beamLen;
+              const grad = c.createLinearGradient(hx, hy, tx, ty);
+              grad.addColorStop(0, 'rgba(254, 240, 138, 0.9)');
+              grad.addColorStop(1, 'rgba(254, 240, 138, 0)');
+              c.fillStyle = grad;
+              c.beginPath();
+              c.moveTo(hx - dirVec.dy * 5, hy + dirVec.dx * 5);
+              c.lineTo(hx + dirVec.dy * 5, hy - dirVec.dx * 5);
+              c.lineTo(tx + dirVec.dy * 18, ty - dirVec.dx * 18);
+              c.lineTo(tx - dirVec.dy * 18, ty + dirVec.dx * 18);
+              c.closePath();
+              c.fill();
+              c.restore();
+            }
             c.drawImage(img, Math.round(wx - dw * 0.5), Math.round(wy - dh * 0.5), dw, dh);
           },
         });
       }
     }
 
-    // 4d. Live Interactive Server Structures (zero overlap clutter, rich modern sprites!)
+    // 4d. Live Interactive Server Structures (seamlessly fused with permanent HD-2D hero landmarks!)
+    const permanentHeroes = layout ? layout.buildings.filter((b) => b.permanent) : [];
     for (const s of this.structures.values()) {
       const wx = (s.gx + 0.5) * CELL;
       const wy = (s.gz + 0.85) * CELL;
       if (!inView(wx, wy)) continue;
+
+      const isSelected =
+        this.selectedEntity?.kind === 'structure' && this.selectedEntity.id === s.id;
+      const isHovered = this.hoveredEntity?.kind === 'structure' && this.hoveredEntity.id === s.id;
+
+      // Check if this core live structure fuses 1:1 with a permanent HD-2D Masterplan Hero Landmark!
+      let fusedHero: (typeof permanentHeroes)[number] | null = null;
+      let bestHeroDist = 1.5;
+      for (const hero of permanentHeroes) {
+        const d = Math.hypot(s.gx + 0.5 - hero.gx, s.gz + 0.85 - hero.gz);
+        if (d <= bestHeroDist) {
+          bestHeroDist = d;
+          fusedHero = hero;
+        }
+      }
+
+      if (fusedHero) {
+        const heroImg = this.assets.get(fusedHero.asset);
+        const hdw = Math.round(fusedHero.drawW);
+        const hdh = heroImg ? Math.round((heroImg.height / Math.max(1, heroImg.width)) * hdw) : 96;
+        const hwx = fusedHero.gx * CELL;
+        const hwy = fusedHero.gz * CELL;
+        const hdx = Math.round(hwx - hdw * 0.5);
+        const hdy = Math.round(hwy - hdh);
+
+        hitBoxes.push({
+          entity: { kind: 'structure', id: s.id },
+          x: worldToScreenX(hdx + hdw * 0.08),
+          y: worldToScreenY(hdy + hdh * 0.1),
+          w: hdw * 0.84 * this.zoom,
+          h: hdh * 0.86 * this.zoom,
+          depth: hwy + 0.5,
+        });
+
+        if (isSelected || isHovered) {
+          drawables.push({
+            depth: hwy - 0.5,
+            draw: (c) => {
+              c.strokeStyle = isSelected ? '#38bdf8' : '#fde047';
+              c.fillStyle = isSelected ? 'rgba(56, 189, 248, 0.18)' : 'rgba(253, 224, 71, 0.14)';
+              c.lineWidth = 2.2;
+              c.fillRect(hdx - 4, hwy - 22, hdw + 8, 26);
+              c.strokeRect(hdx - 4, hwy - 22, hdw + 8, 26);
+            },
+          });
+        }
+        continue;
+      }
 
       const spec = LIVE_STRUCTURE_SPECS[s.blueprint];
       let assetKey = spec.asset;
@@ -1647,9 +1841,6 @@ export class WorldScene {
       const dh = img ? Math.round((img.height / Math.max(1, img.width)) * dw) : 56;
       const drawX = Math.round(wx - dw * 0.5);
       const drawY = Math.round(wy - dh);
-      const isSelected =
-        this.selectedEntity?.kind === 'structure' && this.selectedEntity.id === s.id;
-      const isHovered = this.hoveredEntity?.kind === 'structure' && this.hoveredEntity.id === s.id;
 
       if (spec.warmGlow || (s.blueprint === 'campfire' && s.lit && s.fuel > 0)) {
         nightLights.push({
@@ -1680,6 +1871,7 @@ export class WorldScene {
         });
       }
 
+      const liveEmImg = emissiveAlpha > 0 ? this.assets.getEmissive(assetKey) : null;
       drawables.push({
         depth: wy,
         draw: (c) => {
@@ -1690,10 +1882,23 @@ export class WorldScene {
             c.fillRect(drawX - 3, wy - 18, dw + 6, 22);
             c.strokeRect(drawX - 3, wy - 18, dw + 6, 22);
           }
-          c.fillStyle = 'rgba(15, 23, 42, 0.24)';
-          c.fillRect(drawX + 5, wy - 5, dw - 10, 7);
+          c.fillStyle = `rgba(9, 16, 30, ${castShadowAlpha})`;
+          c.beginPath();
+          c.moveTo(drawX + 5, wy - 4);
+          c.lineTo(drawX + dw - 5, wy - 4);
+          c.lineTo(drawX + dw - 3 + sunDx * 0.75, wy + sunDy * 0.75 + 2);
+          c.lineTo(drawX + 3 + sunDx * 0.75, wy + sunDy * 0.75 + 2);
+          c.closePath();
+          c.fill();
           if (img) {
             c.drawImage(img, drawX, drawY, dw, dh);
+          }
+          if (liveEmImg && emissiveAlpha > 0) {
+            c.save();
+            c.globalCompositeOperation = 'lighter';
+            c.globalAlpha = emissiveAlpha;
+            c.drawImage(liveEmImg, drawX, drawY, dw, dh);
+            c.restore();
           }
           // Subtle warm lantern glow dot on active street food carts
           if (s.blueprint === 'campfire' && s.lit && s.fuel > 0) {
@@ -1813,6 +2018,7 @@ export class WorldScene {
       wy: number;
       text: string;
       priority: number;
+      isVisitor?: boolean;
     }> = [];
 
     for (const rec of this.agents.values()) {
@@ -1978,6 +2184,7 @@ export class WorldScene {
           wy: drawY - 6,
           text: this.visitorSpeech.text,
           priority: -2000,
+          isVisitor: true,
         });
       }
 
@@ -2070,6 +2277,34 @@ export class WorldScene {
       ctx.restore();
     }
 
+    // 7b. Ambient HD-2D Drifting Park Petals / Golden Sunlight Motes / Night Fireflies
+    if (weather === 'clear' || weather === 'cloudy') {
+      ctx.save();
+      const t = this.elapsedSec;
+      for (let i = 0; i < 22; i += 1) {
+        const seedX = ((i * 197.3) % 1600) + 460;
+        const seedY = ((i * 131.7) % 1500) + 480;
+        const px = seedX + Math.sin(t * 0.45 + i * 1.7) * 28 + ((t * 9 + i * 31) % 140) - 70;
+        const py = seedY + Math.cos(t * 0.6 + i * 2.1) * 18 + ((t * 6 + i * 19) % 90) - 45;
+        if (!inView(px, py)) continue;
+        const pulse = 0.35 + 0.45 * Math.sin(t * 2.4 + i);
+        if (phase === 'night' || phase === 'dusk') {
+          ctx.fillStyle = `rgba(253, 224, 71, ${pulse * 0.85})`;
+          ctx.fillRect(Math.round(px), Math.round(py), 3, 3);
+        } else {
+          // Warm autumn maple & sakura petals drifting gently over boulevards & park
+          ctx.fillStyle =
+            i % 3 === 0
+              ? `rgba(251, 182, 206, ${pulse * 0.8})`
+              : i % 3 === 1
+                ? `rgba(253, 224, 71, ${pulse * 0.72})`
+                : `rgba(255, 251, 235, ${pulse * 0.6})`;
+          ctx.fillRect(Math.round(px), Math.round(py), 3, 2);
+        }
+      }
+      ctx.restore();
+    }
+
     // 8. Non-Overlapping Crisp Rooftop Landmark Signs!
     rooftopSigns.sort((a, b) => a.priority - b.priority);
     const placedSigns: Array<{ x: number; y: number; w: number; h: number }> = [];
@@ -2087,26 +2322,62 @@ export class WorldScene {
       this.drawRooftopSign(ctx, sign.wx, sign.wy, sign.text, sign.color);
     }
 
-    // 9. Foreground Crisp AI-Town Pixel Speech Bubbles (always readable ON TOP!)
+    // 9. Smart Anti-Overlap Foreground HD-2D Speech Bubbles (neighboring citizens NEVER collide!)
     speechRenderQueue.sort((a, b) => a.priority - b.priority);
+    const placedBubbles: Array<{ x: number; y: number; w: number; h: number }> = [];
     for (const sp of speechRenderQueue.slice(0, 5)) {
-      this.drawPixelSpeechBubble(ctx, sp.wx, sp.wy, sp.text);
+      this.drawPixelSpeechBubble(ctx, sp.wx, sp.wy, sp.text, placedBubbles, sp.isVisitor === true);
     }
 
     ctx.restore(); // End world camera transform
 
-    // 10. Clean Atmospheric Day/Night & Subtle Winter Frost Grade (preserves 100% rich pixel colors!)
+    // 10. Cinematic HD-2D Atmospheric Grade + Subtle Warm Sun Wash / Velvet Night Vignette
     const overlayByPhase: Record<DayPhase, string | null> = {
-      dawn: 'rgba(255, 196, 130, 0.08)',
+      dawn: 'rgba(255, 190, 125, 0.09)',
       day: null,
-      dusk: 'rgba(185, 92, 118, 0.14)',
-      night: 'rgba(10, 20, 48, 0.34)',
+      dusk: 'rgba(182, 86, 114, 0.14)',
+      night: 'rgba(8, 17, 42, 0.36)',
     };
     const tint = overlayByPhase[phase];
     if (tint) {
       ctx.fillStyle = tint;
       ctx.fillRect(0, 0, viewW, viewH);
     }
+    if (phase === 'dawn' || phase === 'dusk' || (phase === 'day' && weather === 'clear')) {
+      const sunWash = ctx.createRadialGradient(
+        phase === 'dawn' ? viewW * 0.15 : viewW * 0.85,
+        viewH * 0.08,
+        20,
+        phase === 'dawn' ? viewW * 0.15 : viewW * 0.85,
+        viewH * 0.08,
+        Math.max(viewW, viewH) * 0.65,
+      );
+      sunWash.addColorStop(
+        0,
+        phase === 'dusk'
+          ? 'rgba(251, 146, 60, 0.14)'
+          : phase === 'dawn'
+            ? 'rgba(253, 224, 71, 0.13)'
+            : 'rgba(254, 249, 195, 0.07)',
+      );
+      sunWash.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = sunWash;
+      ctx.fillRect(0, 0, viewW, viewH);
+    }
+    // Subtle HD-2D edge vignette draws focus into the bustling pixel metropolis center
+    const vig = ctx.createRadialGradient(
+      viewW * 0.5,
+      viewH * 0.5,
+      Math.min(viewW, viewH) * 0.36,
+      viewW * 0.5,
+      viewH * 0.5,
+      Math.max(viewW, viewH) * 0.72,
+    );
+    vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    vig.addColorStop(1, phase === 'night' ? 'rgba(4, 10, 22, 0.34)' : 'rgba(6, 14, 26, 0.18)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, viewW, viewH);
+
     if (weather === 'blizzard') {
       ctx.fillStyle = 'rgba(210, 232, 250, 0.08)';
       ctx.fillRect(0, 0, viewW, viewH);
@@ -2159,6 +2430,8 @@ export class WorldScene {
     cx: number,
     bottomY: number,
     rawText: string,
+    placedBubbles: Array<{ x: number; y: number; w: number; h: number }>,
+    isVisitor: boolean,
   ): void {
     const clean = rawText.trim().slice(0, 34);
     const maxLine = 16;
@@ -2172,26 +2445,59 @@ export class WorldScene {
 
     ctx.font = '600 10.5px "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
     const maxW = Math.max(...lines.map((l) => Math.ceil(ctx.measureText(l).width)));
-    const bw = Math.max(52, maxW + 16);
-    const bh = lines.length === 1 ? 21 : 34;
+    const bw = Math.max(56, maxW + 18);
+    const bh = lines.length === 1 ? 22 : 35;
     const bx = Math.round(cx - bw * 0.5);
-    const by = Math.round(bottomY - bh - 5);
+    let by = Math.round(bottomY - bh - 6);
 
-    drawPixelBox(ctx, bx, by, bw, bh, '#fffef7', '#1e293b');
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(Math.round(cx - 3), by + bh - 1, 6, 3);
-    ctx.fillRect(Math.round(cx - 1), by + bh + 2, 2, 2);
-    ctx.fillStyle = '#fffef7';
-    ctx.fillRect(Math.round(cx - 2), by + bh - 2, 4, 3);
+    // Smart anti-overlap stacker: lift bubble cleanly upward if it collides with another placed bubble
+    let lifted = false;
+    for (let guard = 0; guard < 5; guard += 1) {
+      const hit = placedBubbles.find(
+        (p) => bx < p.x + p.w + 5 && bx + bw + 5 > p.x && by < p.y + p.h + 5 && by + bh + 5 > p.y,
+      );
+      if (!hit) break;
+      by = Math.round(hit.y - bh - 7);
+      lifted = true;
+    }
+    placedBubbles.push({ x: bx, y: by, w: bw, h: bh });
+
+    // Soft drop shadow + crisp HD-2D pill card
+    ctx.fillStyle = 'rgba(6, 12, 24, 0.34)';
+    ctx.fillRect(bx + 2, by + 3, bw, bh);
+
+    const bgColor = isVisitor ? '#fefce8' : '#fcfbf4';
+    const borderColor = isVisitor ? '#ca8a04' : '#1e293b';
+    drawPixelBox(ctx, bx, by, bw, bh, bgColor, borderColor);
+
+    // Subtle accent bar on left inner edge
+    ctx.fillStyle = isVisitor ? '#facc15' : '#38bdf8';
+    ctx.fillRect(bx + 2, by + 3, 2, bh - 6);
+
+    // Pointer tail (slim dashed stem if lifted vertically over a neighbor's bubble)
+    if (lifted) {
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.55)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(Math.round(cx), by + bh + 1);
+      ctx.lineTo(Math.round(cx), Math.round(bottomY - 3));
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = borderColor;
+      ctx.fillRect(Math.round(cx - 3), by + bh - 1, 6, 3);
+      ctx.fillRect(Math.round(cx - 1), by + bh + 2, 2, 2);
+      ctx.fillStyle = bgColor;
+      ctx.fillRect(Math.round(cx - 2), by + bh - 2, 4, 3);
+    }
 
     ctx.fillStyle = '#0f172a';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     if (lines.length === 1) {
-      ctx.fillText(lines[0]!, Math.round(cx), by + bh * 0.5 + 0.5);
+      ctx.fillText(lines[0]!, Math.round(cx + 1), by + bh * 0.5 + 0.5);
     } else {
-      ctx.fillText(lines[0]!, Math.round(cx), by + 11);
-      ctx.fillText(lines[1]!, Math.round(cx), by + 24);
+      ctx.fillText(lines[0]!, Math.round(cx + 1), by + 11.5);
+      ctx.fillText(lines[1]!, Math.round(cx + 1), by + 24.5);
     }
   }
 

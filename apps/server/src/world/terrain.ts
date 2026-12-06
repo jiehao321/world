@@ -46,18 +46,30 @@ function fbm(gx: number, gz: number, seed: number): number {
   return a * 0.58 + b * 0.28 + c * 0.14;
 }
 
+export interface GenerateTerrainOptions {
+  /** When true (Star City metropolis mode), keeps downtown (14..49) dry and routes Star River cleanly as an East Waterfront Canal (gx=54..55) with avenue/lane bridges. */
+  urbanMode?: boolean;
+}
+
 /**
- * Deterministically generates a 64x64 wilderness continent with 5 biomes,
- * a winding river running north-south across the continent, and 2 walkable fords.
+ * Deterministically generates a 64x64 continent with 5 biomes,
+ * a river channel, and walkable fords/bridges.
  */
-export function generateTerrain(seed: number, continentId: string): TerrainMap {
+export function generateTerrain(
+  seed: number,
+  continentId: string,
+  options: GenerateTerrainOptions = {},
+): TerrainMap {
+  const urbanMode = options.urbanMode === true;
   const biomes = new Array<BiomeType>(GRID_SIZE * GRID_SIZE);
   const heights = new Array<number>(GRID_SIZE * GRID_SIZE);
   const fords: Array<{ gx: number; gz: number }> = [];
   const fordKeys = new Set<string>();
 
   const riverPhase = ((seed >>> 0) % 1000) * 0.01;
-  const fordRows = new Set<number>([19, 20, 43, 44]);
+  const fordRows = urbanMode
+    ? new Set<number>([8, 9, 30, 31, 32, 54, 55])
+    : new Set<number>([19, 20, 43, 44]);
 
   const riverCenterForRow = (gz: number): number => {
     const wave =
@@ -69,8 +81,7 @@ export function generateTerrain(seed: number, continentId: string): TerrainMap {
     const riverX = riverCenterForRow(gz);
     for (let gx = 0; gx < GRID_SIZE; gx += 1) {
       const idx = gz * GRID_SIZE + gx;
-      const distRiver = Math.abs(gx - riverX);
-      const isRiverChannel = distRiver <= 1;
+      const isRiverChannel = urbanMode ? gx === 54 || gx === 55 : Math.abs(gx - riverX) <= 1;
 
       if (isRiverChannel) {
         if (fordRows.has(gz)) {
@@ -82,6 +93,13 @@ export function generateTerrain(seed: number, continentId: string): TerrainMap {
           biomes[idx] = 'river';
           heights[idx] = -0.75;
         }
+        continue;
+      }
+
+      // In Star City urban mode, keep the entire downtown core (14..49) clean flat urban meadow (ZERO invisible rivers or cliffs!)
+      if (urbanMode && gx >= 14 && gx <= 49 && gz >= 14 && gz <= 49) {
+        biomes[idx] = 'meadow';
+        heights[idx] = 0.2;
         continue;
       }
 
@@ -107,10 +125,10 @@ export function generateTerrain(seed: number, continentId: string): TerrainMap {
     }
   }
 
-  // Locate a clean meadow spawn anchor west of the river near the middle ford.
-  let spawnGx = 22;
-  let spawnGz = 32;
-  let foundSpawn = false;
+  // Locate a clean meadow spawn anchor (exact Central Roundabout in urbanMode, or west meadow in wilderness mode).
+  let spawnGx = urbanMode ? 31 : 22;
+  let spawnGz = urbanMode ? 31 : 32;
+  let foundSpawn = urbanMode;
   for (let radius = 0; radius <= 24 && !foundSpawn; radius += 1) {
     for (let dz = -radius; dz <= radius && !foundSpawn; dz += 1) {
       for (let dx = -radius; dx <= radius && !foundSpawn; dx += 1) {

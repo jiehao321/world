@@ -35,6 +35,7 @@ import {
   type OwnerAgentDetail,
 } from '@world/shared';
 import { ApiError, deleteAgent, getAgentDetail, sendWhisper, toggleSleep } from '../lib/api.js';
+import { getAgentPortraitUrl } from '../engine/PixelAssetStore.js';
 import {
   BRAIN_MODE_LABELS,
   CONTRACT_KIND_LABELS,
@@ -266,22 +267,18 @@ export function InspectorDrawer({
     return (
       <aside className="inspector-drawer glass-panel">
         <div className="drawer-header">
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', minWidth: 0 }}>
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center', minWidth: 0 }}>
             <div
+              className="inspector-portrait-frame"
               style={{
-                width: 40,
-                height: 40,
-                borderRadius: 11,
-                background: `linear-gradient(135deg, ${agent.appearance.outfitColor}, ${agent.appearance.cloakColor})`,
-                border: `2px solid ${tribe?.color ?? 'rgba(230,168,76,0.6)'}`,
-                display: 'grid',
-                placeItems: 'center',
-                fontWeight: 800,
-                fontSize: 16,
-                flexShrink: 0,
+                borderColor: wanted ? '#f87171' : (tribe?.color ?? 'rgba(250, 204, 21, 0.65)'),
               }}
             >
-              {agent.name.slice(0, 1)}
+              <img
+                src={getAgentPortraitUrl(agent.name, agent.id)}
+                alt={agent.name}
+                className="inspector-portrait-img"
+              />
             </div>
             <div style={{ minWidth: 0 }}>
               <div

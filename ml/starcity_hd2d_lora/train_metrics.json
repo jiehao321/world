@@ -1,0 +1,18 @@
+{
+  "model": "starcity_hd2d_lora",
+  "base_model": "stable-diffusion-v1-5/stable-diffusion-v1-5",
+  "trigger_token": "starcity_hd2d",
+  "rank": 16,
+  "alpha": 16,
+  "dataset_images": 39,
+  "steps": 280,
+  "elapsed_sec": 354.5,
+  "initial_loss": 0.09127,
+  "final_avg25_loss": 0.10319,
+  "size_mb": 6.41,
+  "loss_curve_every_10": [
+    0.09127, 0.08107, 0.2025, 0.1838, 0.16105, 0.04707, 0.04414, 0.03419, 0.03988, 0.1331, 0.15194,
+    0.0723, 0.09428, 0.06677, 0.02647, 0.08442, 0.29996, 0.12597, 0.20369, 0.08359, 0.05499, 0.1264,
+    0.20639, 0.17798, 0.34222, 0.11778, 0.14326, 0.12514
+  ]
+}

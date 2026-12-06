@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Footprints, MapPin, MessageCircle, Send, Sparkles, Users, X } from 'lucide-react';
+import { getAgentPortraitUrl, VISITOR_PORTRAIT_URL } from '../engine/PixelAssetStore.js';
 import { type VisitorTelemetry } from '../engine/WorldScene.js';
 import { type VisitorContactRecord } from '../store/observerExtras.js';
 
@@ -113,6 +114,12 @@ export function VisitorChatBar({
                   <div key={c.agentId} className="visitor-contact-card">
                     <div className="visitor-contact-top">
                       <div className="visitor-contact-id">
+                        <img
+                          src={getAgentPortraitUrl(c.name, c.agentId)}
+                          alt={c.name}
+                          className="visitor-contact-avatar"
+                          loading="lazy"
+                        />
                         <strong>{c.name}</strong>
                         <span className="visitor-contact-arch">{c.archetype}</span>
                         <span className={`visitor-mood-pill ${moodMeta.tone}`}>
@@ -165,6 +172,7 @@ export function VisitorChatBar({
 
       <div className="visitor-chat-head">
         <div className="visitor-chat-meta">
+          <img src={VISITOR_PORTRAIT_URL} alt="星城访客" className="visitor-self-avatar" />
           <span className="visitor-badge">
             <Footprints size={11} />
             <span>化身逛街中</span>

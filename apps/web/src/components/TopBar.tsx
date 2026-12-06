@@ -19,6 +19,7 @@ import {
   Users,
 } from 'lucide-react';
 import { type PublicAgentSummary } from '@world/shared';
+import { getAgentPortraitUrl } from '../engine/PixelAssetStore.js';
 import { PHASE_LABELS, STATUS_LABELS, WEATHER_LABELS } from '../lib/labels.js';
 import { type WsConnectionStatus } from '../lib/wsClient.js';
 import { formatWorldClock, getCitizenCounts, type WorldState } from '../store/worldStore.js';
@@ -158,16 +159,24 @@ export function TopBar({
                         setRosterOpen(false);
                       }}
                     >
-                      <div>
-                        <div className="roster-item-name">
-                          {tribe && (
-                            <span className="tribe-dot" style={{ background: tribe.color }} />
-                          )}
-                          {isOwned && <KeyRound size={11} color="#e6c46a" />}
-                          <span>{agent.name}</span>
-                        </div>
-                        <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                          {agent.currentAction || STATUS_LABELS[agent.status]}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <img
+                          src={getAgentPortraitUrl(agent.name, agent.id)}
+                          alt={agent.name}
+                          className="roster-avatar"
+                          loading="lazy"
+                        />
+                        <div>
+                          <div className="roster-item-name">
+                            {tribe && (
+                              <span className="tribe-dot" style={{ background: tribe.color }} />
+                            )}
+                            {isOwned && <KeyRound size={11} color="#e6c46a" />}
+                            <span>{agent.name}</span>
+                          </div>
+                          <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                            {agent.currentAction || STATUS_LABELS[agent.status]}
+                          </div>
                         </div>
                       </div>
                       <span
