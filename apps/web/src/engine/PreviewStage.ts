@@ -7,19 +7,18 @@ import {
 } from './PixelAssetStore.js';
 
 const ACCENT_TO_FOLK: Record<AgentAppearance['accentStyle'], number> = {
-  none: 0, // Blue shirt tech resident
-  hood: 2, // Sleek dark city resident
-  crown: 3, // Silver-haired executive
-  scarf: 5, // Pink-haired creative resident
-  feather: 7, // Stylish modern jacket resident
+  none: 0,
+  hood: 2,
+  crown: 3,
+  scarf: 5,
+  feather: 7,
 };
 
 const DIRS: readonly SpriteDirection[] = ['down', 'left', 'up', 'right'];
 
 /**
- * Crisp 2.5D Pixel-Art Resident Turntable for CreateAgentModal (ZERO React / ZERO WebGL!).
- * Renders the selected AI-Town pixel resident at 4x integer magnification walking on a mini
- * modern city sidewalk plaza tile; drag left/right to rotate through all 4 pixel directions!
+ * Crisp 2.5D Modern Pixel Resident Turntable for CreateAgentModal (ZERO React / ZERO WebGL!).
+ * Renders the selected AI-Town resident walking in front of a cozy pixel sidewalk café & glowing streetlamp!
  */
 export class PreviewStage {
   private readonly container: HTMLElement;
@@ -118,7 +117,7 @@ export class PreviewStage {
 
     const dt = Math.min(0.08, Math.max(0.001, (nowMs - this.lastMs) / 1000));
     this.lastMs = nowMs;
-    this.walkPhase += dt * 5.2;
+    this.walkPhase += dt * 5.4;
 
     if (!this.dragging) {
       this.autoRotateTimer += dt;
@@ -144,82 +143,64 @@ export class PreviewStage {
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, w, h);
 
-    // Cozy modern twilight pixel city backdrop
+    // Cozy modern twilight pixel city diorama backdrop
     const bg = ctx.createLinearGradient(0, 0, 0, h);
     bg.addColorStop(0, '#132033');
-    bg.addColorStop(1, '#1e324a');
+    bg.addColorStop(0.6, '#1e3550');
+    bg.addColorStop(1, '#1a2738');
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
 
     const cx = Math.round(w * 0.5);
-    const cy = Math.round(h * 0.66);
+    const groundY = Math.round(h * 0.72);
 
-    // Mini isometric pixel city sidewalk tile plinth!
-    const tileW = 144;
-    const tileH = 72;
-    const imgPave = this.assets.get('t_pavement');
-    if (imgPave) {
-      ctx.drawImage(
-        imgPave,
-        Math.round(cx - tileW * 0.5),
-        Math.round(cy - tileH * 0.5),
-        tileW,
-        tileH,
-      );
-    } else {
-      ctx.beginPath();
-      ctx.moveTo(cx, cy - 36);
-      ctx.lineTo(cx + 72, cy);
-      ctx.lineTo(cx, cy + 36);
-      ctx.lineTo(cx - 72, cy);
-      ctx.closePath();
-      ctx.fillStyle = '#c9c1b2';
-      ctx.fill();
+    // Sidewalk & curb strip across bottom
+    const imgPaver = this.assets.get('g_paver');
+    for (let x = 0; x < w; x += 48) {
+      if (imgPaver) {
+        ctx.drawImage(imgPaver, x, groundY - 24, 48, 48);
+        ctx.drawImage(imgPaver, x, groundY + 24, 48, 48);
+      } else {
+        ctx.fillStyle = '#d4cbb8';
+        ctx.fillRect(x, groundY - 24, 48, 96);
+      }
     }
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(0, groundY + 34, w, h - (groundY + 34));
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(0, groundY + 31, w, 3);
 
-    // Subtle colored outfit badge rim around sidewalk plinth
-    ctx.strokeStyle = this.appearance.outfitColor;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - 37);
-    ctx.lineTo(cx + 74, cy);
-    ctx.lineTo(cx, cy + 37);
-    ctx.lineTo(cx - 74, cy);
-    ctx.closePath();
-    ctx.stroke();
-
-    // Cute tiny pixel streetlamp beside plinth
-    const lampX = cx + 52;
-    const lampY = cy - 6;
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(lampX - 2, lampY - 46, 4, 46);
-    ctx.fillStyle = '#fde047';
-    ctx.fillRect(lampX - 6, lampY - 54, 12, 10);
-    const glow = ctx.createRadialGradient(lampX, lampY - 48, 2, lampX, lampY - 48, 38);
-    glow.addColorStop(0, 'rgba(253, 224, 71, 0.35)');
-    glow.addColorStop(1, 'rgba(253, 224, 71, 0)');
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(lampX, lampY - 48, 38, 0, Math.PI * 2);
-    ctx.fill();
+    // Cozy backdrop café & autumn maple tree behind the resident!
+    const imgCafe = this.assets.get('s_cafe');
+    if (imgCafe) {
+      ctx.drawImage(imgCafe, cx - 140, groundY - 122, 180, 92);
+    }
+    const imgMaple = this.assets.get('t_maple_red');
+    if (imgMaple) {
+      ctx.drawImage(imgMaple, cx + 68, groundY - 102, 86, 70);
+    }
+    const imgLamp = this.assets.get('p_lamp');
+    if (imgLamp) {
+      ctx.drawImage(imgLamp, cx + 42, groundY - 96, 54, 90);
+    }
 
     // Elliptical pixel shadow beneath resident
     ctx.fillStyle = 'rgba(15, 23, 42, 0.38)';
     ctx.beginPath();
-    ctx.ellipse(cx, cy + 4, 24, 10, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, groundY + 12, 24, 9, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Draw selected AI-Town pixel resident at razor-sharp 4x integer magnification (128x128)!
+    // Crisp 3.5x magnified AI-Town pixel resident!
     const sheet = this.assets.get('char_folk');
     const folkIdx = ACCENT_TO_FOLK[this.appearance.accentStyle] ?? 0;
     const dir = DIRS[this.dirIndex]!;
     const cycle: readonly (0 | 1 | 2)[] = [0, 1, 2, 1];
     const frame = cycle[Math.floor(this.walkPhase) % 4]!;
-    const bob = -Math.abs(Math.sin(this.walkPhase * Math.PI * 0.5)) * 4;
+    const bob = -Math.abs(Math.sin(this.walkPhase * Math.PI * 0.5)) * 3.5;
 
     if (sheet) {
       const rect = getFolkSpriteRect(folkIdx, dir, frame);
-      const size = 112;
+      const size = 104;
       ctx.drawImage(
         sheet,
         rect.sx,
@@ -227,7 +208,7 @@ export class PreviewStage {
         rect.sw,
         rect.sh,
         Math.round(cx - size * 0.5),
-        Math.round(cy + 8 - size + bob),
+        Math.round(groundY + 16 - size + bob),
         size,
         size,
       );
