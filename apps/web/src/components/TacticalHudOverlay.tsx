@@ -1,4 +1,4 @@
-import { Eye, Feather, Lock, Orbit, Wind } from 'lucide-react';
+import { Eye, Map as MapIcon, ZoomIn, ZoomOut } from 'lucide-react';
 import { BLUEPRINTS } from '@world/shared';
 import { type CameraMode, type CameraTelemetry } from '../engine/WorldScene.js';
 import { type WorldState } from '../store/worldStore.js';
@@ -12,41 +12,24 @@ export interface TacticalHudOverlayProps {
   onRequestPointerLock: () => void;
 }
 
-const COMPASS_MARKS: ReadonlyArray<{ deg: number; label: string; major: boolean }> = [
-  { deg: 0, label: '北', major: true },
-  { deg: 45, label: '东北', major: false },
-  { deg: 90, label: '东', major: true },
-  { deg: 135, label: '东南', major: false },
-  { deg: 180, label: '南', major: true },
-  { deg: 225, label: '西南', major: false },
-  { deg: 270, label: '西', major: true },
-  { deg: 315, label: '西北', major: false },
-];
-
-const XIANXIA_BLUEPRINT_NAMES: Partial<Record<string, string>> = {
-  market_hall: '万宝楼',
-  bank: '聚宝钱庄',
-  treasury: '藏宝阁',
-  watchtower: '观星御剑台',
-  mint: '炼丹炼器坊',
-  shelter: '修仙雅舍',
-  shop_stall: '坊市灵铺',
-  price_board: '灵石行情碑',
-  law_stele: '宗门律碑',
-  campfire: '聚灵青铜火鼎',
-  farm_plot: '灵草灵田',
-  workbench: '炼器锻造台',
-  storage: '灵材库房',
-  wall: '青石城墙',
-  gate: '朱漆宗门',
-  boundary_stone: '护山大阵石',
+const URBAN_BLUEPRINT_NAMES: Partial<Record<string, string>> = {
+  market_hall: '星城交易所',
+  bank: '中央银行',
+  treasury: '金库大厦',
+  watchtower: '治安瞭望塔',
+  mint: '金融铸币局',
+  shelter: '现代公寓',
+  shop_stall: '街角咖啡馆',
+  price_board: '公交行情站',
+  law_stele: '市政广场雕像',
+  campfire: '街头暖炉咖啡座',
+  farm_plot: '社区生态园',
+  workbench: '联合创客工坊',
+  storage: '24H 便利店',
+  wall: '街区护栏',
+  gate: '街区闸门',
+  boundary_stone: '街区喷泉广场',
 };
-
-function signedAngleDiffDeg(target: number, current: number): number {
-  let diff = ((target - current + 540) % 360) - 180;
-  if (diff < -180) diff += 360;
-  return diff;
-}
 
 export function TacticalHudOverlay({
   telemetry,
@@ -56,112 +39,80 @@ export function TacticalHudOverlay({
   onToggleFlight,
   onRequestPointerLock,
 }: TacticalHudOverlayProps) {
-  // Resolve look-at entity human-readable label
-  let lookAtLabel: string | null = null;
+  let hoverLabel: string | null = null;
   if (telemetry.lookAt) {
-    const { entity, distance } = telemetry.lookAt;
+    const { entity } = telemetry.lookAt;
     if (entity.kind === 'agent') {
       const a = worldState.agents.get(entity.id);
-      if (a) lookAtLabel = `${a.name} · ${distance}m`;
+      if (a) hoverLabel = `${a.name} · ${a.currentAction || '漫步星城'}`;
     } else if (entity.kind === 'structure') {
       const s = worldState.structures.get(entity.id);
       if (s) {
-        const bpName =
-          XIANXIA_BLUEPRINT_NAMES[s.blueprint] ?? BLUEPRINTS[s.blueprint]?.name ?? s.blueprint;
-        lookAtLabel = `${bpName} · ${distance}m`;
+        hoverLabel =
+          URBAN_BLUEPRINT_NAMES[s.blueprint] ?? BLUEPRINTS[s.blueprint]?.name ?? s.blueprint;
       }
     } else if (entity.kind === 'caravan') {
-      lookAtLabel = `商会灵车 · ${distance}m`;
+      hoverLabel = '城市物流商车';
     } else if (entity.kind === 'loot') {
-      lookAtLabel = `无主储物袋 · ${distance}m`;
+      hoverLabel = '遗落公文包';
     }
   }
 
-  const showReticle = telemetry.mode === 'fps' || telemetry.mode === 'spectate_fps';
-
   return (
     <>
-      {/* PUBG / Black Myth Top-Center Horizon Compass Ribbon */}
-      <div className="compass-ribbon" aria-label="方位罗盘">
-        <div className="compass-track">
-          {COMPASS_MARKS.map((mark) => {
-            const diff = signedAngleDiffDeg(mark.deg, telemetry.yawDeg);
-            if (Math.abs(diff) > 78) return null;
-            const leftPct = 50 + (diff / 78) * 48;
-            return (
-              <span
-                key={mark.deg}
-                className={`compass-mark ${mark.major ? 'major' : ''}`}
-                style={{ left: `${leftPct}%` }}
-              >
-                {mark.label}
-              </span>
-            );
-          })}
-          <span className="compass-center-caret" />
-        </div>
-        <div className="compass-bearing-readout mono">
-          <span>{String(telemetry.yawDeg).padStart(3, '0')}°</span>
-          {telemetry.isFlying && <span className="compass-alt">御剑 {telemetry.altitude}m</span>}
+      {/* Subtle Top-Center Active Follow / Hover Pill (Zero viewport clutter!) */}
+      {(followAgentName || hoverLabel) && (
+        <div className="town-status-pill" aria-label="视角状态">
           {followAgentName && (
             <span className="compass-spectate">
-              {telemetry.mode === 'spectate_fps' ? '目视' : '越肩'} · {followAgentName}
+              {telemetry.mode === 'spectate_fps' ? '特写跟随' : '街景跟随'} · {followAgentName}
             </span>
           )}
-        </div>
-      </div>
-
-      {/* Ultra-Subtle First-Person Center Reticle + Look-At Tag */}
-      {showReticle && (
-        <div className={`fp-reticle ${lookAtLabel ? 'has-target' : ''}`} aria-hidden="true">
-          <span className="fp-reticle-dot" />
-          {lookAtLabel && <span className="fp-reticle-label">{lookAtLabel}</span>}
+          {hoverLabel && <span className="town-hover-tag">{hoverLabel}</span>}
         </div>
       )}
 
-      {/* Slim Bottom-Right Tactical Camera Controls */}
-      <div className="tactical-mode-bar" aria-label="第一视角与御剑控制">
+      {/* Slim Bottom-Right 2.5D Pixel Town Camera Controls */}
+      <div className="tactical-mode-bar" aria-label="2.5D 像素都市视角控制">
         <button
           type="button"
-          className={`tactical-pill ${telemetry.mode === 'fps' && !telemetry.isFlying ? 'active' : ''}`}
+          className={`tactical-pill ${telemetry.mode === 'fps' ? 'active' : ''}`}
           onClick={() => onSetCameraMode('fps')}
-          title="第一视角地面漫游 (WASD 移动 / 拖拽或双击视角)"
+          title="街景缩放视角（拖拽平移 / WASD 漫游 / 滚轮缩放）"
         >
           <Eye size={12} />
-          <span>第一视角</span>
-        </button>
-
-        <button
-          type="button"
-          className={`tactical-pill ${telemetry.isFlying ? 'active-jade' : ''}`}
-          onClick={onToggleFlight}
-          title="快捷键 [F] 开启/关闭御剑飞行 (Space 升高 / C 下降)"
-        >
-          <Wind size={12} />
-          <span>御剑 [F]</span>
+          <span>街景</span>
         </button>
 
         <button
           type="button"
           className={`tactical-pill ${telemetry.mode === 'overview' ? 'active' : ''}`}
           onClick={() => onSetCameraMode('overview')}
-          title="快捷键 [V] 切换高空凌云俯瞰"
+          title="快捷键 [V] 切换像素都市全景"
         >
-          <Orbit size={12} />
-          <span>俯瞰 [V]</span>
+          <MapIcon size={12} />
+          <span>全景 [V]</span>
         </button>
 
-        {telemetry.mode !== 'overview' && (
-          <button
-            type="button"
-            className={`tactical-pill ${telemetry.pointerLocked ? 'active-gold' : ''}`}
-            onClick={onRequestPointerLock}
-            title="锁定鼠标准星进行 PUBG 式 360° 自由环视 (按 ESC 释放)"
-          >
-            {telemetry.pointerLocked ? <Feather size={12} /> : <Lock size={12} />}
-            <span>{telemetry.pointerLocked ? 'ESC 释放准星' : '锁定准星'}</span>
-          </button>
-        )}
+        <button
+          type="button"
+          className="tactical-pill"
+          onClick={onRequestPointerLock}
+          title="快捷键 [+] 放大街区细节"
+        >
+          <ZoomIn size={12} />
+          <span>放大</span>
+        </button>
+
+        <button
+          type="button"
+          className="tactical-pill"
+          onClick={onToggleFlight}
+          title="快捷键 [F] 远近景快捷切换"
+        >
+          <ZoomOut size={12} />
+          <span className="mono">{telemetry.altitude}%</span>
+        </button>
       </div>
     </>
   );

@@ -1,175 +1,59 @@
-import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { type AgentAppearance } from '@world/shared';
-import { normalizeModelToHeight } from './AssetLibrary.js';
-import { disposeMaterial, disposeObject3D } from './dispose.js';
+import {
+  getFolkSpriteRect,
+  getSharedPixelAssets,
+  type PixelAssetStore,
+  type SpriteDirection,
+} from './PixelAssetStore.js';
+
+const ACCENT_TO_FOLK: Record<AgentAppearance['accentStyle'], number> = {
+  none: 0, // Blue shirt tech resident
+  hood: 2, // Sleek dark city resident
+  crown: 3, // Silver-haired executive
+  scarf: 5, // Pink-haired creative resident
+  feather: 7, // Stylish modern jacket resident
+};
+
+const DIRS: readonly SpriteDirection[] = ['down', 'left', 'up', 'right'];
 
 /**
- * Independent Three.js 3D Cultivator Turntable for CreateAgentModal (ZERO React imports).
- * Loads our real sculpted clothed 3D character `.glb` + real sculpted 3D `Katana.glb` hovering
- * behind their right shoulder on a carved jade formation plinth.
+ * Crisp 2.5D Pixel-Art Resident Turntable for CreateAgentModal (ZERO React / ZERO WebGL!).
+ * Renders the selected AI-Town pixel resident at 4x integer magnification walking on a mini
+ * modern city sidewalk plaza tile; drag left/right to rotate through all 4 pixel directions!
  */
 export class PreviewStage {
   private readonly container: HTMLElement;
-  private renderer: THREE.WebGLRenderer | null = null;
-  private readonly scene = new THREE.Scene();
-  private readonly camera: THREE.PerspectiveCamera;
-  private readonly characterPivot = new THREE.Group();
-  private readonly characterRoot = new THREE.Group();
-  private readonly pedestal = new THREE.Group();
-  private readonly flyingSword = new THREE.Group();
-  private readonly hemiLight: THREE.HemisphereLight;
-  private readonly keyLight: THREE.DirectionalLight;
-  private readonly rimLight: THREE.DirectionalLight;
-  private readonly loader = new GLTFLoader();
+  private readonly assets: PixelAssetStore;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D | null;
 
-  private readonly matJade = new THREE.MeshStandardMaterial({
-    color: 0x5eead4,
-    emissive: 0x14b8a6,
-    emissiveIntensity: 0.9,
-    roughness: 0.2,
-  });
-
-  private currentModelUrl = '';
+  private appearance: AgentAppearance;
+  private dirIndex = 0;
+  private walkPhase = 0;
+  private autoRotateTimer = 0;
+  private dragging = false;
+  private dragAccumX = 0;
+  private lastPointerX = 0;
   private rafId: number | null = null;
   private lastMs = 0;
-  private elapsed = 0;
-  private yaw = 0.36;
-  private dragging = false;
-  private lastPointerX = 0;
   private disposed = false;
 
   constructor(container: HTMLElement, initialAppearance: AgentAppearance) {
     this.container = container;
-    const width = Math.max(1, container.clientWidth);
-    const height = Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(32, width / height, 0.2, 40);
-    this.camera.position.set(0, 1.48, 4.35);
-    this.camera.lookAt(0, 1.0, 0);
+    this.appearance = { ...initialAppearance };
+    this.assets = getSharedPixelAssets();
 
-    this.hemiLight = new THREE.HemisphereLight(0xeefaff, 0x2c3e44, 1.35);
-    this.scene.add(this.hemiLight);
+    this.canvas = document.createElement('canvas');
+    this.canvas.style.display = 'block';
+    this.canvas.style.width = '100%';
+    this.canvas.style.height = '100%';
+    this.canvas.style.imageRendering = 'pixelated';
+    this.canvas.style.cursor = 'grab';
+    this.container.appendChild(this.canvas);
+    this.ctx = this.canvas.getContext('2d');
 
-    this.keyLight = new THREE.DirectionalLight(0xffe8c2, 2.3);
-    this.keyLight.position.set(3.2, 4.6, 3.8);
-    this.scene.add(this.keyLight);
-
-    this.rimLight = new THREE.DirectionalLight(0x67e8f9, 1.15);
-    this.rimLight.position.set(-3.2, 2.8, -2.6);
-    this.scene.add(this.rimLight);
-
-    this.buildJadePedestal();
-    this.characterPivot.add(this.characterRoot, this.flyingSword);
-    this.scene.add(this.pedestal);
-    this.scene.add(this.characterPivot);
-
-    this.loadFlyingSword();
-    this.applyAppearance(initialAppearance);
-    this.initRenderer();
-  }
-
-  private buildJadePedestal(): void {
-    const slateMat = new THREE.MeshStandardMaterial({ color: 0x243138, roughness: 0.82 });
-    const marbleMat = new THREE.MeshStandardMaterial({ color: 0x45585c, roughness: 0.74 });
-    const lower = new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.24, 0.16, 8), slateMat);
-    lower.position.y = -0.22;
-    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.94, 1.04, 0.16, 8), marbleMat);
-    upper.position.y = -0.08;
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.94, 0.032, 8, 32), this.matJade);
-    ring.rotation.x = Math.PI / 2;
-    ring.position.y = 0.01;
-    this.pedestal.add(lower, upper, ring);
-  }
-
-  private loadFlyingSword(): void {
-    this.loader.load(
-      '/assets/models/weapons/katana.glb',
-      (gltf) => {
-        if (this.disposed) {
-          disposeObject3D(gltf.scene);
-          return;
-        }
-        const sword = normalizeModelToHeight(gltf.scene, 1.32, false);
-        sword.traverse((o) => {
-          if (o instanceof THREE.Mesh && o.material instanceof THREE.MeshStandardMaterial) {
-            o.material.emissive.setHex(0x22d3ee);
-            o.material.emissiveIntensity = 0.5;
-          }
-        });
-        this.flyingSword.add(sword);
-        this.flyingSword.position.set(0.58, 0.72, -0.32);
-        this.flyingSword.rotation.set(0.24, 0.2, -0.32);
-      },
-      undefined,
-      () => {},
-    );
-  }
-
-  applyAppearance(appearance: AgentAppearance): void {
-    const urlByAccent: Record<AgentAppearance['accentStyle'], string> = {
-      none: '/assets/models/chars/adventurer_m.glb',
-      hood: '/assets/models/chars/mystic_f.glb',
-      crown: '/assets/models/chars/elder_king.glb',
-      scarf: '/assets/models/chars/adventurer_f.glb',
-      feather: '/assets/models/chars/wanderer_m.glb',
-    };
-    const nextUrl = urlByAccent[appearance.accentStyle] ?? '/assets/models/chars/adventurer_m.glb';
-    if (nextUrl === this.currentModelUrl) return;
-    this.currentModelUrl = nextUrl;
-
-    this.loader.load(
-      nextUrl,
-      (gltf) => {
-        if (this.disposed || nextUrl !== this.currentModelUrl) {
-          disposeObject3D(gltf.scene);
-          return;
-        }
-        while (this.characterRoot.children.length > 0) {
-          const prev = this.characterRoot.children[0]!;
-          this.characterRoot.remove(prev);
-          disposeObject3D(prev);
-        }
-        const norm = normalizeModelToHeight(gltf.scene, 1.88, false);
-        norm.traverse((obj) => {
-          if (obj instanceof THREE.Mesh) {
-            obj.frustumCulled = false;
-          }
-        });
-        // Drop arms from T-pose into natural heroic standing stance
-        const dropQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -1.16);
-        for (const boneName of ['UpperArm.L', 'UpperArmL', 'UpperArm.R', 'UpperArmR']) {
-          const b = norm.getObjectByName(boneName);
-          if (b) b.quaternion.multiply(dropQ);
-        }
-        this.characterRoot.add(norm);
-      },
-      undefined,
-      () => {},
-    );
-  }
-
-  private initRenderer(): void {
-    let webgl: THREE.WebGLRenderer;
-    try {
-      webgl = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    } catch {
-      return;
-    }
-    const width = Math.max(1, this.container.clientWidth);
-    const height = Math.max(1, this.container.clientHeight);
-    webgl.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    webgl.setSize(width, height);
-    webgl.toneMapping = THREE.ACESFilmicToneMapping;
-    webgl.toneMappingExposure = 1.18;
-    webgl.outputColorSpace = THREE.SRGBColorSpace;
-    webgl.domElement.style.display = 'block';
-    webgl.domElement.style.width = '100%';
-    webgl.domElement.style.height = '100%';
-    webgl.domElement.style.cursor = 'grab';
-    this.container.appendChild(webgl.domElement);
-    this.renderer = webgl;
-
-    webgl.domElement.addEventListener('pointerdown', this.onPointerDown);
+    this.syncSize();
+    this.canvas.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
 
@@ -177,40 +61,9 @@ export class PreviewStage {
     this.rafId = window.requestAnimationFrame(this.animate);
   }
 
-  private readonly onPointerDown = (e: PointerEvent): void => {
-    this.dragging = true;
-    this.lastPointerX = e.clientX;
-    if (this.renderer) this.renderer.domElement.style.cursor = 'grabbing';
-  };
-
-  private readonly onPointerMove = (e: PointerEvent): void => {
-    if (!this.dragging) return;
-    const dx = e.clientX - this.lastPointerX;
-    this.lastPointerX = e.clientX;
-    this.yaw += dx * 0.014;
-  };
-
-  private readonly onPointerUp = (): void => {
-    this.dragging = false;
-    if (this.renderer) this.renderer.domElement.style.cursor = 'grab';
-  };
-
-  private readonly animate = (nowMs: number): void => {
-    if (this.disposed || !this.renderer) return;
-    this.rafId = window.requestAnimationFrame(this.animate);
-    const dt = Math.min(0.06, Math.max(0.001, (nowMs - this.lastMs) / 1000));
-    this.lastMs = nowMs;
-    this.elapsed += dt;
-
-    if (!this.dragging) {
-      this.yaw += dt * 0.36;
-    }
-    this.characterPivot.rotation.y = this.yaw;
-    this.characterRoot.position.y = Math.sin(this.elapsed * 2.0) * 0.018;
-    this.flyingSword.position.y = 0.72 + Math.sin(this.elapsed * 2.8) * 0.07;
-
-    this.renderer.render(this.scene, this.camera);
-  };
+  applyAppearance(appearance: AgentAppearance): void {
+    this.appearance = { ...appearance };
+  }
 
   dispose(): void {
     if (this.disposed) return;
@@ -219,27 +72,167 @@ export class PreviewStage {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
-    if (this.renderer) {
-      this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
+    if (this.canvas.parentElement === this.container) {
+      this.container.removeChild(this.canvas);
     }
+  }
 
-    disposeObject3D(this.pedestal, { skipSharedMaterials: new Set([this.matJade]) });
-    disposeObject3D(this.characterRoot);
-    disposeObject3D(this.flyingSword);
-    disposeMaterial(this.matJade);
-    this.hemiLight.dispose();
-    this.keyLight.dispose();
-    this.rimLight.dispose();
+  private syncSize(): void {
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.canvas.width = Math.round(w * dpr);
+    this.canvas.height = Math.round(h * dpr);
+  }
 
-    if (this.renderer) {
-      this.renderer.dispose();
-      const canvas = this.renderer.domElement;
-      if (canvas.parentElement === this.container) {
-        this.container.removeChild(canvas);
+  private readonly onPointerDown = (e: PointerEvent): void => {
+    this.dragging = true;
+    this.lastPointerX = e.clientX;
+    this.dragAccumX = 0;
+    this.canvas.style.cursor = 'grabbing';
+  };
+
+  private readonly onPointerMove = (e: PointerEvent): void => {
+    if (!this.dragging) return;
+    this.dragAccumX += e.clientX - this.lastPointerX;
+    this.lastPointerX = e.clientX;
+    if (Math.abs(this.dragAccumX) >= 36) {
+      const step = this.dragAccumX > 0 ? 1 : -1;
+      this.dirIndex = (this.dirIndex + step + 4) % 4;
+      this.dragAccumX = 0;
+      this.autoRotateTimer = 0;
+    }
+  };
+
+  private readonly onPointerUp = (): void => {
+    this.dragging = false;
+    this.canvas.style.cursor = 'grab';
+  };
+
+  private readonly animate = (nowMs: number): void => {
+    if (this.disposed) return;
+    this.rafId = window.requestAnimationFrame(this.animate);
+
+    const dt = Math.min(0.08, Math.max(0.001, (nowMs - this.lastMs) / 1000));
+    this.lastMs = nowMs;
+    this.walkPhase += dt * 5.2;
+
+    if (!this.dragging) {
+      this.autoRotateTimer += dt;
+      if (this.autoRotateTimer >= 2.6) {
+        this.autoRotateTimer = 0;
+        this.dirIndex = (this.dirIndex + 1) % 4;
       }
-      this.renderer = null;
     }
+
+    this.draw();
+  };
+
+  private draw(): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = this.canvas.width / dpr;
+    const h = this.canvas.height / dpr;
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, w, h);
+
+    // Cozy modern twilight pixel city backdrop
+    const bg = ctx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, '#132033');
+    bg.addColorStop(1, '#1e324a');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    const cx = Math.round(w * 0.5);
+    const cy = Math.round(h * 0.66);
+
+    // Mini isometric pixel city sidewalk tile plinth!
+    const tileW = 144;
+    const tileH = 72;
+    const imgPave = this.assets.get('t_pavement');
+    if (imgPave) {
+      ctx.drawImage(
+        imgPave,
+        Math.round(cx - tileW * 0.5),
+        Math.round(cy - tileH * 0.5),
+        tileW,
+        tileH,
+      );
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 36);
+      ctx.lineTo(cx + 72, cy);
+      ctx.lineTo(cx, cy + 36);
+      ctx.lineTo(cx - 72, cy);
+      ctx.closePath();
+      ctx.fillStyle = '#c9c1b2';
+      ctx.fill();
+    }
+
+    // Subtle colored outfit badge rim around sidewalk plinth
+    ctx.strokeStyle = this.appearance.outfitColor;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 37);
+    ctx.lineTo(cx + 74, cy);
+    ctx.lineTo(cx, cy + 37);
+    ctx.lineTo(cx - 74, cy);
+    ctx.closePath();
+    ctx.stroke();
+
+    // Cute tiny pixel streetlamp beside plinth
+    const lampX = cx + 52;
+    const lampY = cy - 6;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(lampX - 2, lampY - 46, 4, 46);
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(lampX - 6, lampY - 54, 12, 10);
+    const glow = ctx.createRadialGradient(lampX, lampY - 48, 2, lampX, lampY - 48, 38);
+    glow.addColorStop(0, 'rgba(253, 224, 71, 0.35)');
+    glow.addColorStop(1, 'rgba(253, 224, 71, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(lampX, lampY - 48, 38, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Elliptical pixel shadow beneath resident
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.38)';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 4, 24, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Draw selected AI-Town pixel resident at razor-sharp 4x integer magnification (128x128)!
+    const sheet = this.assets.get('char_folk');
+    const folkIdx = ACCENT_TO_FOLK[this.appearance.accentStyle] ?? 0;
+    const dir = DIRS[this.dirIndex]!;
+    const cycle: readonly (0 | 1 | 2)[] = [0, 1, 2, 1];
+    const frame = cycle[Math.floor(this.walkPhase) % 4]!;
+    const bob = -Math.abs(Math.sin(this.walkPhase * Math.PI * 0.5)) * 4;
+
+    if (sheet) {
+      const rect = getFolkSpriteRect(folkIdx, dir, frame);
+      const size = 112;
+      ctx.drawImage(
+        sheet,
+        rect.sx,
+        rect.sy,
+        rect.sw,
+        rect.sh,
+        Math.round(cx - size * 0.5),
+        Math.round(cy + 8 - size + bob),
+        size,
+        size,
+      );
+    }
+
+    ctx.restore();
   }
 }

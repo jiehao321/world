@@ -134,11 +134,11 @@ export function CreateAgentModal({
       brainMode,
       appearance,
       personality: {
-        archetype: archetype.trim() || '荒野行者',
+        archetype: archetype.trim() || '星城新居民',
         temperament: temperament.trim() || '沉着务实',
         traits: splitTagList(traitsText, 6, 20, ['谨慎']),
-        habits: splitTagList(habitsText, 5, 40, ['日落前生火']),
-        backstory: backstory.trim() || '独自踏入荒野，渴望建起属于自己的立足之地。',
+        habits: splitTagList(habitsText, 5, 40, ['喜欢在街角咖啡馆社交']),
+        backstory: backstory.trim() || '搬入像素星城的新居民，准备在这座现代都市开启全新生活。',
         rebelliousness,
         thinkIntervalSec,
       },
@@ -172,7 +172,7 @@ export function CreateAgentModal({
         <div className="modal-header">
           <h2>
             <UserPlus size={18} color="#e6a84c" />
-            {createdResult ? '公民降临荒野 · 妥善保存一次性凭证' : '创建我的荒野 Agent'}
+            {createdResult ? '居民已入住像素星城 · 妥善保存一次性凭证' : '创建我的星城居民'}
           </h2>
           <button type="button" className="btn btn-sm btn-icon" onClick={onClose}>
             <X size={15} />
@@ -184,7 +184,7 @@ export function CreateAgentModal({
             <div className="modal-body">
               <div className="section-card owner-card">
                 <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--accent-amber-bright)' }}>
-                  🎉 「{createdResult.agent.name}」已降临荒野！
+                  🎉 「{createdResult.agent.name}」已入住像素星城！
                 </div>
                 <p style={{ margin: 0, color: 'var(--text-secondary)' }}>
                   出生坐标 ({createdResult.agent.x.toFixed(1)}, {createdResult.agent.z.toFixed(1)})
@@ -337,7 +337,7 @@ export function CreateAgentModal({
                   </label>
 
                   <label className="field-label">
-                    <span>荒野背景故事（≤300 字）</span>
+                    <span>都市背景故事（≤300 字）</span>
                     <textarea
                       className="text-area"
                       maxLength={300}
@@ -379,7 +379,7 @@ export function CreateAgentModal({
                   <AgentPreview3D appearance={appearance} name={name} />
 
                   <div className="section-card">
-                    <div className="section-title">低模外观定制</div>
+                    <div className="section-title">像素形象定制</div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
                       <div className="field-label">
                         <span>肤色</span>
@@ -663,7 +663,7 @@ export function CreateAgentModal({
                 onClick={() => void handleSubmit()}
               >
                 <UserPlus size={14} />
-                {submitting ? '正在降临荒野...' : '确认创建并投放荒野'}
+                {submitting ? '正在办理入住...' : '确认入住像素星城'}
               </button>
             </div>
           </>
