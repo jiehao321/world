@@ -8,8 +8,9 @@ import { InspectorDrawer } from './components/InspectorDrawer.js';
 import { LiveFeedOverlay } from './components/LiveFeedOverlay.js';
 import { MarketPanel } from './components/MarketPanel.js';
 import { Minimap } from './components/Minimap.js';
+import { TacticalHudOverlay } from './components/TacticalHudOverlay.js';
 import { TopBar } from './components/TopBar.js';
-import { WorldScene } from './engine/WorldScene.js';
+import { WorldScene, type CameraMode, type CameraTelemetry } from './engine/WorldScene.js';
 import { getWorldOverview, type CreateAgentResponse } from './lib/api.js';
 import { ObserverWsClient, type WsConnectionStatus } from './lib/wsClient.js';
 import { loadOwnerSecrets, removeOwnerSecret, saveOwnerSecret } from './store/ownerSecrets.js';
@@ -21,6 +22,15 @@ import {
 
 type ActiveModal = 'none' | 'create' | 'external' | 'markets' | 'chronicles';
 
+const INITIAL_TELEMETRY: CameraTelemetry = {
+  mode: 'fps',
+  isFlying: false,
+  pointerLocked: false,
+  yawDeg: 0,
+  altitude: 2,
+  lookAt: null,
+};
+
 export function App() {
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<WorldScene | null>(null);
@@ -30,6 +40,7 @@ export function App() {
   const [worldState, setWorldState] = useState<WorldState>(() => createInitialWorldState());
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('connecting');
   const [webglFallback, setWebglFallback] = useState<string | null>(null);
+  const [telemetry, setTelemetry] = useState<CameraTelemetry>(INITIAL_TELEMETRY);
 
   const [selectedEntity, setSelectedEntity] = useState<SelectedEntity | null>(null);
   const [followAgentId, setFollowAgentId] = useState<string | null>(null);
@@ -42,6 +53,21 @@ export function App() {
 
   const ownedAgentIds = useMemo(() => new Set(Object.keys(ownerSecrets)), [ownerSecrets]);
 
+  const orderedQuickAgents = useMemo(() => {
+    const activeSpeakers = new Set(worldState.speeches.map((s) => s.agentId));
+    return Array.from(worldState.agents.values())
+      .sort((a, b) => {
+        const aOwned = ownedAgentIds.has(a.id) ? 1 : 0;
+        const bOwned = ownedAgentIds.has(b.id) ? 1 : 0;
+        if (aOwned !== bOwned) return bOwned - aOwned;
+        const aSpeak = activeSpeakers.has(a.id) ? 1 : 0;
+        const bSpeak = activeSpeakers.has(b.id) ? 1 : 0;
+        if (aSpeak !== bSpeak) return bSpeak - aSpeak;
+        return a.name.localeCompare(b.name, 'zh-CN');
+      })
+      .slice(0, 8);
+  }, [worldState.agents, worldState.speeches, ownedAgentIds]);
+
   const showToast = useCallback((message: string) => {
     setToast(message);
     if (toastTimerRef.current !== null) {
@@ -53,7 +79,7 @@ export function App() {
     }, 3400);
   }, []);
 
-  // Mount independent Three.js WorldScene + dual-speed ObserverWsClient
+  // Mount independent Three.js Xianxia WorldScene + ObserverWsClient
   useEffect(() => {
     const host = canvasHostRef.current;
     if (!host) return;
@@ -67,6 +93,9 @@ export function App() {
       },
       onFollowStopped: () => {
         setFollowAgentId(null);
+      },
+      onCameraTelemetry: (next) => {
+        setTelemetry(next);
       },
       onWebglFallback: (reason) => {
         setWebglFallback(reason);
@@ -102,7 +131,6 @@ export function App() {
     wsClientRef.current = wsClient;
     wsClient.start();
 
-    // REST fallback bootstrap if WS takes a moment to open (hydrated via wsClient single source of truth)
     let cancelled = false;
     void getWorldOverview()
       .then((overview) => {
@@ -142,6 +170,46 @@ export function App() {
     sceneRef.current?.setOwnedAgentIds(ownedAgentIds);
   }, [ownedAgentIds]);
 
+  const handleSpectateAgent = useCallback((agent: PublicAgentSummary) => {
+    setSelectedEntity({ kind: 'agent', id: agent.id });
+    setFollowAgentId(agent.id);
+    sceneRef.current?.setCameraMode('spectate_tps', agent.id);
+  }, []);
+
+  // PUBG-style [1-8] and [ / ] quick-switch between autonomous AI cultivators!
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target;
+      if (
+        t instanceof HTMLElement &&
+        (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      if (activeModal !== 'none') return;
+
+      if (e.key >= '1' && e.key <= '8') {
+        const target = orderedQuickAgents[Number(e.key) - 1];
+        if (target) {
+          handleSpectateAgent(target);
+        }
+      } else if (e.key === '[' || e.key === ']') {
+        if (orderedQuickAgents.length === 0) return;
+        const curIdx = orderedQuickAgents.findIndex((a) => a.id === followAgentId);
+        const step = e.key === ']' ? 1 : -1;
+        const nextIdx =
+          curIdx < 0 ? 0 : (curIdx + step + orderedQuickAgents.length) % orderedQuickAgents.length;
+        const nextAgent = orderedQuickAgents[nextIdx];
+        if (nextAgent) {
+          handleSpectateAgent(nextAgent);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeModal, followAgentId, orderedQuickAgents, handleSpectateAgent]);
+
   const handleFlyTo = useCallback((x: number, z: number) => {
     setFollowAgentId(null);
     sceneRef.current?.flyTo(x, z);
@@ -152,24 +220,29 @@ export function App() {
     sceneRef.current?.resetCamera();
   }, []);
 
-  const handleToggleFollow = useCallback(() => {
-    if (followAgentId !== null) {
-      setFollowAgentId(null);
-      return;
-    }
-    if (selectedEntity?.kind === 'agent') {
-      setFollowAgentId(selectedEntity.id);
-    }
-  }, [followAgentId, selectedEntity]);
+  const handleSetCameraMode = useCallback(
+    (mode: CameraMode) => {
+      if (mode === 'fps' || mode === 'overview') {
+        setFollowAgentId(null);
+        sceneRef.current?.setCameraMode(mode, null);
+      } else if (followAgentId) {
+        sceneRef.current?.setCameraMode(mode, followAgentId);
+      }
+    },
+    [followAgentId],
+  );
+
+  const handleToggleFlight = useCallback(() => {
+    setFollowAgentId(null);
+    sceneRef.current?.toggleFlight();
+  }, []);
+
+  const handleRequestPointerLock = useCallback(() => {
+    sceneRef.current?.requestPointerLock();
+  }, []);
 
   const handleToggleFollowSpecific = useCallback((agentId: string) => {
     setFollowAgentId((prev) => (prev === agentId ? null : agentId));
-  }, []);
-
-  const handleSelectAgentFromRoster = useCallback((agent: PublicAgentSummary) => {
-    setSelectedEntity({ kind: 'agent', id: agent.id });
-    setFollowAgentId(null);
-    sceneRef.current?.flyTo(agent.x, agent.z, 24);
   }, []);
 
   const handleUnlockOwnerSecret = useCallback(
@@ -195,7 +268,7 @@ export function App() {
       if (result.agentToken) {
         setPrefillExternalToken(result.agentToken);
       }
-      showToast(`公民「${result.agent.name}」已降临荒野！`);
+      showToast(`修士「${result.agent.name}」已降临太南仙坊！`);
     },
     [showToast],
   );
@@ -204,7 +277,7 @@ export function App() {
     setActiveModal('none');
     setSelectedEntity({ kind: 'agent', id: result.agent.id });
     setFollowAgentId(result.agent.id);
-    sceneRef.current?.flyTo(result.agent.x, result.agent.z, 22);
+    sceneRef.current?.setCameraMode('spectate_tps', result.agent.id);
   }, []);
 
   const handleOpenExternalWithToken = useCallback((token: string) => {
@@ -220,9 +293,13 @@ export function App() {
     setFollowAgentId((prev) => (prev === agentId ? null : prev));
   }, []);
 
+  const followAgentName = followAgentId
+    ? (worldState.agents.get(followAgentId)?.name ?? null)
+    : null;
+
   return (
     <div className="world-app">
-      {/* Full-bleed independent 3D WebGL viewport */}
+      {/* Full-bleed independent 3D WebGL Xianxia Open World */}
       <div ref={canvasHostRef} className="world-canvas-container" />
 
       {webglFallback && (
@@ -230,7 +307,7 @@ export function App() {
           <h3>当前环境无法启用 3D WebGL 渲染</h3>
           <p>
             已安全切换至观察者面板模式（原因：{webglFallback}
-            ）。您仍可使用顶部栏查看公民名录、全球行情、编年史、创建 Agent 与管理私密托梦。
+            ）。您仍可使用顶部栏查看修士名录、万宝楼行情、天道编年、降临新修与管理私密托梦。
           </p>
         </div>
       )}
@@ -238,16 +315,22 @@ export function App() {
       <TopBar
         worldState={worldState}
         wsStatus={wsStatus}
-        followAgentId={followAgentId}
-        selectedAgentId={selectedEntity?.kind === 'agent' ? selectedEntity.id : null}
         ownedAgentIds={ownedAgentIds}
-        onToggleFollow={handleToggleFollow}
         onResetCamera={handleResetCamera}
-        onSelectAgent={handleSelectAgentFromRoster}
+        onSelectAgent={handleSpectateAgent}
         onOpenCreateAgent={() => setActiveModal('create')}
         onOpenExternalConnect={() => setActiveModal('external')}
         onOpenMarkets={() => setActiveModal('markets')}
         onOpenChronicles={() => setActiveModal('chronicles')}
+      />
+
+      <TacticalHudOverlay
+        telemetry={telemetry}
+        worldState={worldState}
+        followAgentName={followAgentName}
+        onSetCameraMode={handleSetCameraMode}
+        onToggleFlight={handleToggleFlight}
+        onRequestPointerLock={handleRequestPointerLock}
       />
 
       <LiveFeedOverlay worldState={worldState} onFlyTo={handleFlyTo} />
@@ -264,7 +347,7 @@ export function App() {
         selectedEntity={selectedEntity}
         followAgentId={followAgentId}
         ownedAgentIds={ownedAgentIds}
-        onSelectAgent={handleSelectAgentFromRoster}
+        onSelectAgent={handleSpectateAgent}
       />
 
       <InspectorDrawer

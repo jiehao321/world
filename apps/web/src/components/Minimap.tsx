@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Compass } from 'lucide-react';
 import {
   BOUNDARY_RADIUS,
-  GRID_SIZE,
   TILE_SIZE,
   WORLD_HALF_EXTENT,
   WORLD_SIZE,
@@ -17,16 +16,16 @@ export interface MinimapProps {
   onFlyTo: (x: number, z: number) => void;
 }
 
-// Antique hand-tinted Renaissance parchment cartography palette
-const BIOME_PARCHMENT_COLORS: Record<BiomeType, string> = {
-  meadow: '#d6c69c',
-  forest: '#a4ae7d',
-  rockland: '#bfb49b',
-  river: '#4d7c94',
-  highland: '#c9c1ae',
+// Dark Ink-Jade Shan-Shui Tactical Radar Palette
+const BIOME_RADAR_COLORS: Record<BiomeType, string> = {
+  meadow: '#213836',
+  forest: '#18302b',
+  rockland: '#2c353d',
+  river: '#164d5c',
+  highland: '#344149',
 };
 
-const CANVAS_PX = 200;
+const CANVAS_PX = 148;
 
 function worldToCanvas(x: number, z: number): { cx: number; cy: number } {
   const cx = ((x + WORLD_HALF_EXTENT) / WORLD_SIZE) * CANVAS_PX;
@@ -49,7 +48,20 @@ export function Minimap({ worldState, selectedEntity, ownedAgentIds, onFlyTo }: 
   const terrainCacheRef = useRef<{ seed: number; canvas: HTMLCanvasElement } | null>(null);
   const draggingRef = useRef(false);
 
-  // Build cached hand-tinted antique cartography bitmap whenever terrain changes
+  // Hotkey [M] to collapse/expand tactical radar
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target;
+      if (t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+      if (e.key.toLowerCase() === 'm') {
+        setCollapsed((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   useEffect(() => {
     const terrain = worldState.terrain;
     if (!terrain) return;
@@ -61,8 +73,7 @@ export function Minimap({ worldState, selectedEntity, ownedAgentIds, onFlyTo }: 
     const ctx = offscreen.getContext('2d');
     if (!ctx) return;
 
-    // Surrounding cartographic sea tone
-    ctx.fillStyle = '#476e84';
+    ctx.fillStyle = '#0e242c';
     ctx.fillRect(0, 0, CANVAS_PX, CANVAS_PX);
 
     const cellPx = CANVAS_PX / terrain.gridSize;
@@ -72,19 +83,18 @@ export function Minimap({ worldState, selectedEntity, ownedAgentIds, onFlyTo }: 
       for (let gx = 0; gx < terrain.gridSize; gx += 1) {
         const edgeDist = Math.min(gx, gz, terrain.gridSize - 1 - gx, terrain.gridSize - 1 - gz);
         if (edgeDist < 2) {
-          ctx.fillStyle = '#5a8398';
+          ctx.fillStyle = '#102c36';
         } else {
           const idx = gz * terrain.gridSize + gx;
           const biome = terrain.biomes[idx] ?? 'meadow';
-          ctx.fillStyle = fordSet.has(`${gx},${gz}`) ? '#b6894b' : BIOME_PARCHMENT_COLORS[biome];
+          ctx.fillStyle = fordSet.has(`${gx},${gz}`) ? '#7d6b4a' : BIOME_RADAR_COLORS[biome];
         }
         ctx.fillRect(gx * cellPx, gz * cellPx, Math.ceil(cellPx), Math.ceil(cellPx));
       }
     }
 
-    // Subtle medieval rhumb/grid cartography lines
-    ctx.strokeStyle = 'rgba(78, 52, 26, 0.14)';
-    ctx.lineWidth = 0.75;
+    ctx.strokeStyle = 'rgba(123, 227, 207, 0.12)';
+    ctx.lineWidth = 0.7;
     for (let k = 1; k < 4; k += 1) {
       const p = (CANVAS_PX / 4) * k;
       ctx.beginPath();
@@ -95,24 +105,9 @@ export function Minimap({ worldState, selectedEntity, ownedAgentIds, onFlyTo }: 
       ctx.stroke();
     }
 
-    // Warm aged-vellum vignette around map edges
-    const vig = ctx.createRadialGradient(
-      CANVAS_PX * 0.5,
-      CANVAS_PX * 0.5,
-      CANVAS_PX * 0.25,
-      CANVAS_PX * 0.5,
-      CANVAS_PX * 0.5,
-      CANVAS_PX * 0.72,
-    );
-    vig.addColorStop(0, 'rgba(130, 92, 42, 0)');
-    vig.addColorStop(1, 'rgba(54, 34, 16, 0.36)');
-    ctx.fillStyle = vig;
-    ctx.fillRect(0, 0, CANVAS_PX, CANVAS_PX);
-
     terrainCacheRef.current = { seed: terrain.seed, canvas: offscreen };
   }, [worldState.terrain]);
 
-  // Draw live heraldic overlay
   useEffect(() => {
     if (collapsed) return;
     const canvas = canvasRef.current;
@@ -124,30 +119,30 @@ export function Minimap({ worldState, selectedEntity, ownedAgentIds, onFlyTo }: 
     if (terrainCacheRef.current) {
       ctx.drawImage(terrainCacheRef.current.canvas, 0, 0);
     } else {
-      ctx.fillStyle = '#d4c49a';
+      ctx.fillStyle = '#132428';
       ctx.fillRect(0, 0, CANVAS_PX, CANVAS_PX);
     }
 
-    // 1. Territory borders
+    // 1. Formation borders
     const territoryRadiusPx = ((BOUNDARY_RADIUS * TILE_SIZE) / WORLD_SIZE) * CANVAS_PX;
     for (const s of worldState.structures.values()) {
       if (s.blueprint !== 'boundary_stone') continue;
       const { cx, cy } = worldToCanvas(s.x, s.z);
       const tribeColor = s.tribeId
-        ? (worldState.tribes.get(s.tribeId)?.color ?? '#9b2c24')
-        : '#6e5840';
+        ? (worldState.tribes.get(s.tribeId)?.color ?? '#5eead4')
+        : '#5eead4';
       ctx.beginPath();
       ctx.arc(cx, cy, territoryRadiusPx, 0, Math.PI * 2);
-      ctx.fillStyle = `${tribeColor}24`;
+      ctx.fillStyle = `${tribeColor}22`;
       ctx.fill();
-      ctx.strokeStyle = `${tribeColor}cc`;
-      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = `${tribeColor}aa`;
+      ctx.lineWidth = 1.1;
       ctx.setLineDash([3, 2]);
       ctx.stroke();
       ctx.setLineDash([]);
     }
 
-    // 2. Architectural landmarks (gold squares for civic/finance, sepia stone for cottages)
+    // 2. Pavilions & structures
     for (const s of worldState.structures.values()) {
       const { cx, cy } = worldToCanvas(s.x, s.z);
       const isCivic =
@@ -155,69 +150,49 @@ export function Minimap({ worldState, selectedEntity, ownedAgentIds, onFlyTo }: 
         s.blueprint === 'bank' ||
         s.blueprint === 'treasury' ||
         s.blueprint === 'mint';
-      const isFire = s.blueprint === 'campfire' && s.lit && s.fuel > 0;
-      ctx.fillStyle = isCivic ? '#c4861e' : isFire ? '#c94a1c' : '#4a3724';
-      const size = isCivic ? 5 : 3.2;
+      ctx.fillStyle = isCivic ? '#f0c45e' : 'rgba(203, 213, 225, 0.55)';
+      const size = isCivic ? 4.2 : 2.4;
       ctx.fillRect(cx - size / 2, cy - size / 2, size, size);
-      if (isCivic) {
-        ctx.strokeStyle = '#fff3cf';
-        ctx.lineWidth = 0.8;
-        ctx.strokeRect(cx - size / 2, cy - size / 2, size, size);
-      }
     }
 
-    // 3. Autonomous citizens
+    // 3. Autonomous AI Cultivators
     for (const agent of worldState.agents.values()) {
       const { cx, cy } = worldToCanvas(agent.x, agent.z);
       const isSelected = selectedEntity?.kind === 'agent' && selectedEntity.id === agent.id;
       const isOwned = ownedAgentIds.has(agent.id);
 
       ctx.beginPath();
-      ctx.arc(cx, cy, isSelected ? 4.4 : isOwned ? 3.6 : 2.8, 0, Math.PI * 2);
-      if (agent.status === 'soul') {
-        ctx.fillStyle = '#2d7d96';
-      } else if (agent.aggressor) {
-        ctx.fillStyle = '#a8221c';
-      } else if (isOwned) {
-        ctx.fillStyle = '#d99622';
-      } else {
-        ctx.fillStyle = '#8e2822';
-      }
+      ctx.arc(cx, cy, isSelected ? 4 : isOwned ? 3.4 : 2.6, 0, Math.PI * 2);
+      ctx.fillStyle =
+        agent.status === 'soul'
+          ? '#38bdf8'
+          : agent.aggressor
+            ? '#f87171'
+            : isOwned
+              ? '#facc15'
+              : '#5eead4';
       ctx.fill();
-      ctx.strokeStyle = isSelected ? '#fff2b2' : '#f7ead0';
-      ctx.lineWidth = isSelected ? 1.8 : 1;
+      ctx.strokeStyle = isSelected ? '#ffffff' : '#0b141a';
+      ctx.lineWidth = isSelected ? 1.6 : 0.9;
       ctx.stroke();
     }
 
-    // 4. Merchant Caravan (gilded diamond)
+    // 4. Spirit-Caravans
     for (const caravan of worldState.caravans.values()) {
       const { cx, cy } = worldToCanvas(caravan.x, caravan.z);
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(Math.PI / 4);
-      ctx.fillStyle = '#e3b242';
-      ctx.strokeStyle = '#332010';
-      ctx.lineWidth = 1.2;
-      ctx.fillRect(-4, -4, 8, 8);
-      ctx.strokeRect(-4, -4, 8, 8);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(-3.2, -3.2, 6.4, 6.4);
       ctx.restore();
     }
 
-    // Cardinal compass rose letters
-    ctx.font = '700 9px "Cinzel", Georgia, serif';
-    ctx.fillStyle = 'rgba(46, 30, 14, 0.78)';
+    ctx.font = '600 9px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.68)';
     ctx.textAlign = 'center';
-    ctx.fillText('N', CANVAS_PX * 0.5, 11);
-    ctx.fillText('S', CANVAS_PX * 0.5, CANVAS_PX - 4);
-    ctx.textAlign = 'left';
-    ctx.fillText('W', 4, CANVAS_PX * 0.5 + 3);
-    ctx.textAlign = 'right';
-    ctx.fillText('E', CANVAS_PX - 4, CANVAS_PX * 0.5 + 3);
-
-    // Double sepia map frame border
-    ctx.strokeStyle = 'rgba(72, 46, 22, 0.65)';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(1, 1, CANVAS_PX - 2, CANVAS_PX - 2);
+    ctx.fillText('北', CANVAS_PX * 0.5, 10);
+    ctx.fillText('南', CANVAS_PX * 0.5, CANVAS_PX - 3);
   }, [collapsed, worldState, selectedEntity, ownedAgentIds]);
 
   const handleMapPointer = (clientX: number, clientY: number): void => {
@@ -228,62 +203,47 @@ export function Minimap({ worldState, selectedEntity, ownedAgentIds, onFlyTo }: 
   };
 
   return (
-    <aside className="minimap-shell imperial-frame">
+    <aside className="minimap-shell ink-bar">
       <div className="minimap-header">
         <span className="minimap-title">
-          <Compass size={13} color="#e5bc66" />
-          <span>
-            堪舆舆图 ({GRID_SIZE}×{GRID_SIZE})
-          </span>
+          <Compass size={11} color="#7be3cf" />
+          <span>舆图 [M]</span>
         </span>
         <button
           type="button"
           className="btn-brass-icon"
           onClick={() => setCollapsed((v) => !v)}
-          title={collapsed ? '展开舆图' : '收起舆图'}
+          title={collapsed ? '展开舆图 (M)' : '收起舆图 (M)'}
         >
-          {collapsed ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+          {collapsed ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
         </button>
       </div>
 
       {!collapsed && (
-        <>
-          <div className="minimap-canvas-frame">
-            <canvas
-              ref={canvasRef}
-              width={CANVAS_PX}
-              height={CANVAS_PX}
-              className="minimap-canvas"
-              title="点击或拖拽飞往大陆任意角落"
-              onPointerDown={(e) => {
-                draggingRef.current = true;
+        <div className="minimap-canvas-frame">
+          <canvas
+            ref={canvasRef}
+            width={CANVAS_PX}
+            height={CANVAS_PX}
+            className="minimap-canvas"
+            title="点击任意方位瞬移抵达"
+            onPointerDown={(e) => {
+              draggingRef.current = true;
+              handleMapPointer(e.clientX, e.clientY);
+            }}
+            onPointerMove={(e) => {
+              if (draggingRef.current) {
                 handleMapPointer(e.clientX, e.clientY);
-              }}
-              onPointerMove={(e) => {
-                if (draggingRef.current) {
-                  handleMapPointer(e.clientX, e.clientY);
-                }
-              }}
-              onPointerUp={() => {
-                draggingRef.current = false;
-              }}
-              onPointerLeave={() => {
-                draggingRef.current = false;
-              }}
-            />
-          </div>
-          <div className="minimap-legend">
-            <span>
-              <i style={{ background: '#8e2822' }} /> 市民
-            </span>
-            <span>
-              <i style={{ background: '#c4861e' }} /> 市集/钱庄
-            </span>
-            <span>
-              <i style={{ background: '#4a3724' }} /> 建筑
-            </span>
-          </div>
-        </>
+              }
+            }}
+            onPointerUp={() => {
+              draggingRef.current = false;
+            }}
+            onPointerLeave={() => {
+              draggingRef.current = false;
+            }}
+          />
+        </div>
       )}
     </aside>
   );
