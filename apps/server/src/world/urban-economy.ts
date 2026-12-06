@@ -14,8 +14,11 @@ import {
   type UrbanNewsArticle,
   type UrbanVenueInventoryItem,
 } from '@world/shared';
+import { getDistrictNameByCoords } from './cityPulse.js';
 import { type WorldEngine } from './engine.js';
 import { addSlotToInventory, countMatchingItems, takeMatchingItems } from './inventory.js';
+import { isTilePassableForAgent } from './pathfinding.js';
+import { applyMindImpulse } from './psychology.js';
 import { setAgentMoveDestination, stopAgentMovement } from './survival.js';
 import {
   type ServerAgentRecord,
@@ -54,6 +57,8 @@ interface SeedInstitutionSpec {
     hungerRestore: number;
     hpRestore: number;
     staminaRestore: number;
+    stressRelief?: number;
+    moodBoost?: number;
   }>;
 }
 
@@ -433,6 +438,233 @@ const URBAN_INSTITUTION_SPECS: readonly SeedInstitutionSpec[] = [
         hungerRestore: 20,
         hpRestore: 6,
         staminaRestore: 34,
+        stressRelief: 20,
+        moodBoost: 16,
+      },
+    ],
+  },
+  {
+    id: 'mp_dept_store',
+    buildingId: 'mp_dept_store',
+    name: '星城百货',
+    category: 'retail',
+    treasurySilver: 1800,
+    taxRateBps: 800,
+    dailySubsidySilver: 0,
+    jobs: [
+      {
+        id: 'job_dept_stylist',
+        roleTitle: '时尚买手与精品店长',
+        shiftWageSilver: 16,
+        shiftDurationTicks: 48,
+        outputItem: 'fashion_coat',
+        outputQty: 3,
+        maxHeadcount: 3,
+      },
+    ],
+    shelves: [
+      {
+        item: 'fashion_coat',
+        label: '都市高定防风羊绒大衣',
+        stockQty: 12,
+        maxStockQty: 45,
+        unitPriceSilver: 8,
+        hungerRestore: 0,
+        hpRestore: 8,
+        staminaRestore: 20,
+        stressRelief: 18,
+        moodBoost: 22,
+      },
+    ],
+  },
+  {
+    id: 'mp_cinema',
+    buildingId: 'mp_cinema',
+    name: '星城霓虹影院',
+    category: 'culture',
+    treasurySilver: 1400,
+    taxRateBps: 500,
+    dailySubsidySilver: 25,
+    jobs: [
+      {
+        id: 'job_cinema_curator',
+        roleTitle: '胶片巨幕排片策展师',
+        shiftWageSilver: 15,
+        shiftDurationTicks: 45,
+        outputItem: 'movie_ticket',
+        outputQty: 5,
+        maxHeadcount: 2,
+      },
+    ],
+    shelves: [
+      {
+        item: 'movie_ticket',
+        label: 'IMAX 巨幕电影票含焦糖爆米花',
+        stockQty: 20,
+        maxStockQty: 80,
+        unitPriceSilver: 4,
+        hungerRestore: 16,
+        hpRestore: 2,
+        staminaRestore: 22,
+        stressRelief: 28,
+        moodBoost: 22,
+      },
+    ],
+  },
+  {
+    id: 'mp_gym',
+    buildingId: 'mp_gym',
+    name: '星城健身会所',
+    category: 'fitness',
+    treasurySilver: 1300,
+    taxRateBps: 500,
+    dailySubsidySilver: 20,
+    jobs: [
+      {
+        id: 'job_gym_coach',
+        roleTitle: '全能体能私教',
+        shiftWageSilver: 15,
+        shiftDurationTicks: 45,
+        outputItem: 'gym_pass',
+        outputQty: 5,
+        maxHeadcount: 2,
+      },
+    ],
+    shelves: [
+      {
+        item: 'gym_pass',
+        label: '燃脂力量训练与蛋白饮套卡',
+        stockQty: 18,
+        maxStockQty: 70,
+        unitPriceSilver: 3,
+        hungerRestore: 14,
+        hpRestore: 12,
+        staminaRestore: 32,
+        stressRelief: 25,
+        moodBoost: 18,
+      },
+    ],
+  },
+  {
+    id: 'mp_bookstore',
+    buildingId: 'mp_bookstore',
+    name: '萤火书店',
+    category: 'culture',
+    treasurySilver: 1100,
+    taxRateBps: 500,
+    dailySubsidySilver: 20,
+    jobs: [
+      {
+        id: 'job_bookstore_curator',
+        roleTitle: '独立书店选书主理人',
+        shiftWageSilver: 14,
+        shiftDurationTicks: 45,
+        outputItem: 'art_book',
+        outputQty: 4,
+        maxHeadcount: 2,
+      },
+    ],
+    shelves: [
+      {
+        item: 'art_book',
+        label: '星城人文诗集与黑胶特辑',
+        stockQty: 16,
+        maxStockQty: 60,
+        unitPriceSilver: 3,
+        hungerRestore: 0,
+        hpRestore: 2,
+        staminaRestore: 18,
+        stressRelief: 26,
+        moodBoost: 18,
+      },
+    ],
+  },
+  {
+    id: 'mp_library',
+    buildingId: 'mp_library',
+    name: '星城图书馆',
+    category: 'culture',
+    treasurySilver: 1200,
+    taxRateBps: 0,
+    dailySubsidySilver: 55,
+    jobs: [
+      {
+        id: 'job_library_archivist',
+        roleTitle: '城市文献档案馆员',
+        shiftWageSilver: 14,
+        shiftDurationTicks: 45,
+        outputItem: null,
+        outputQty: 0,
+        maxHeadcount: 2,
+      },
+    ],
+    shelves: [],
+  },
+  {
+    id: 'mp_flower_shop',
+    buildingId: 'mp_flower_shop',
+    name: '花艺温室',
+    category: 'retail',
+    treasurySilver: 1100,
+    taxRateBps: 500,
+    dailySubsidySilver: 0,
+    jobs: [
+      {
+        id: 'job_florist_artist',
+        roleTitle: '镜湖温室花艺师',
+        shiftWageSilver: 14,
+        shiftDurationTicks: 45,
+        outputItem: 'flower_bouquet',
+        outputQty: 5,
+        maxHeadcount: 2,
+      },
+    ],
+    shelves: [
+      {
+        item: 'flower_bouquet',
+        label: '镜湖鲜切樱花迷迭香花束',
+        stockQty: 16,
+        maxStockQty: 60,
+        unitPriceSilver: 3,
+        hungerRestore: 0,
+        hpRestore: 4,
+        staminaRestore: 14,
+        stressRelief: 22,
+        moodBoost: 20,
+      },
+    ],
+  },
+  {
+    id: 'mp_hotel',
+    buildingId: 'mp_hotel',
+    name: '星城大酒店',
+    category: 'hospitality',
+    treasurySilver: 1700,
+    taxRateBps: 800,
+    dailySubsidySilver: 0,
+    jobs: [
+      {
+        id: 'job_hotel_concierge',
+        roleTitle: '星级行政酒廊礼宾官',
+        shiftWageSilver: 16,
+        shiftDurationTicks: 48,
+        outputItem: 'afternoon_tea',
+        outputQty: 4,
+        maxHeadcount: 2,
+      },
+    ],
+    shelves: [
+      {
+        item: 'afternoon_tea',
+        label: '水晶厅英式双层红茶点心架',
+        stockQty: 14,
+        maxStockQty: 50,
+        unitPriceSilver: 5,
+        hungerRestore: 36,
+        hpRestore: 6,
+        staminaRestore: 24,
+        stressRelief: 22,
+        moodBoost: 20,
       },
     ],
   },
@@ -460,61 +692,73 @@ function appendNewsArticle(state: WorldRuntimeState, article: UrbanNewsArticle):
  * `metrics.silver.genesisIssued` so monetary conservation (`silverDiff === 0`) holds strictly.
  */
 export function bootstrapUrbanEconomyIfMissing(state: WorldRuntimeState): void {
-  if (!state.config.urbanMode || state.institutions.size > 0) {
+  if (!state.config.urbanMode) {
     return;
   }
 
   let totalSeededSilver = 0;
   for (const spec of URBAN_INSTITUTION_SPECS) {
-    state.institutions.set(spec.id, {
-      id: spec.id,
-      buildingId: spec.buildingId,
-      name: spec.name,
-      category: spec.category,
-      treasurySilver: spec.treasurySilver,
-      taxRateBps: spec.taxRateBps,
-      dailySubsidySilver: spec.dailySubsidySilver,
-      ownerAgentId: null,
-      totalRevenueSilver: 0,
-      totalWagesPaidSilver: 0,
-    });
-    state.dirty.markUpsert('institutions', spec.id);
-    totalSeededSilver += spec.treasurySilver;
+    if (!state.institutions.has(spec.id)) {
+      state.institutions.set(spec.id, {
+        id: spec.id,
+        buildingId: spec.buildingId,
+        name: spec.name,
+        category: spec.category,
+        treasurySilver: spec.treasurySilver,
+        taxRateBps: spec.taxRateBps,
+        dailySubsidySilver: spec.dailySubsidySilver,
+        ownerAgentId: null,
+        totalRevenueSilver: 0,
+        totalWagesPaidSilver: 0,
+      });
+      state.dirty.markUpsert('institutions', spec.id);
+      totalSeededSilver += spec.treasurySilver;
+    }
 
     for (const job of spec.jobs) {
-      const record: UrbanJobPosition = {
-        id: job.id,
-        institutionId: spec.id,
-        buildingId: spec.buildingId,
-        institutionName: spec.name,
-        roleTitle: job.roleTitle,
-        shiftWageSilver: job.shiftWageSilver,
-        shiftDurationTicks: job.shiftDurationTicks,
-        outputItem: job.outputItem,
-        outputQty: job.outputQty,
-        maxHeadcount: job.maxHeadcount,
-        activeAgentIds: [],
-      };
-      state.jobPositions.set(record.id, record);
-      state.dirty.markUpsert('jobPositions', record.id);
+      if (!state.jobPositions.has(job.id)) {
+        const record: UrbanJobPosition = {
+          id: job.id,
+          institutionId: spec.id,
+          buildingId: spec.buildingId,
+          institutionName: spec.name,
+          roleTitle: job.roleTitle,
+          shiftWageSilver: job.shiftWageSilver,
+          shiftDurationTicks: job.shiftDurationTicks,
+          outputItem: job.outputItem,
+          outputQty: job.outputQty,
+          maxHeadcount: job.maxHeadcount,
+          activeAgentIds: [],
+        };
+        state.jobPositions.set(record.id, record);
+        state.dirty.markUpsert('jobPositions', record.id);
+      }
     }
 
     for (const shelf of spec.shelves) {
       const key = `${spec.id}:${shelf.item}`;
-      const inv: UrbanVenueInventoryItem = {
-        institutionId: spec.id,
-        buildingId: spec.buildingId,
-        item: shelf.item,
-        label: shelf.label,
-        stockQty: shelf.stockQty,
-        maxStockQty: shelf.maxStockQty,
-        unitPriceSilver: shelf.unitPriceSilver,
-        hungerRestore: shelf.hungerRestore,
-        hpRestore: shelf.hpRestore,
-        staminaRestore: shelf.staminaRestore,
-      };
-      state.venueInventories.set(key, inv);
-      state.dirty.markUpsert('venueInventories', key);
+      const existingShelf = state.venueInventories.get(key);
+      if (!existingShelf) {
+        const inv: UrbanVenueInventoryItem = {
+          institutionId: spec.id,
+          buildingId: spec.buildingId,
+          item: shelf.item,
+          label: shelf.label,
+          stockQty: shelf.stockQty,
+          maxStockQty: shelf.maxStockQty,
+          unitPriceSilver: shelf.unitPriceSilver,
+          hungerRestore: shelf.hungerRestore,
+          hpRestore: shelf.hpRestore,
+          staminaRestore: shelf.staminaRestore,
+          ...(shelf.stressRelief !== undefined ? { stressRelief: shelf.stressRelief } : {}),
+          ...(shelf.moodBoost !== undefined ? { moodBoost: shelf.moodBoost } : {}),
+        };
+        state.venueInventories.set(key, inv);
+        state.dirty.markUpsert('venueInventories', key);
+      } else {
+        if (shelf.stressRelief !== undefined) existingShelf.stressRelief = shelf.stressRelief;
+        if (shelf.moodBoost !== undefined) existingShelf.moodBoost = shelf.moodBoost;
+      }
     }
   }
 
@@ -577,6 +821,7 @@ export function buildUrbanEconomySnapshot(state: WorldRuntimeState): UrbanEconom
     jobs,
     recentLedger: state.recentLedgerEntries.slice(-40).reverse(),
     recentArticles: state.recentNewsArticles.slice(-20).reverse(),
+    recentMoments: state.recentCitizenMoments.slice(-30).reverse(),
   };
 }
 
@@ -645,6 +890,11 @@ export function completeWorkShiftChannel(
   agent.shiftsCompleted += 1;
   agent.lastShiftTick = state.tick;
   agent.currentAction = `在${inst.name}完成排班 (+${netWage}银币)`;
+  applyMindImpulse(agent, {
+    mood: agent.personality.spendingStyle === 'ambitious' ? 9 : 5,
+    stress: 7,
+    emotion: '充实',
+  });
   ctx.adjustReputation(agent, 1);
   state.dirty.markUpsert('agents', agent.id);
 
@@ -1045,6 +1295,11 @@ export function installUrbanEconomySubsystem(engine: WorldEngine): void {
     agent.foodWarmthBonus = 4;
     agent.foodWarmthUntilTick = state.tick + Math.max(1, Math.round(90 / state.dt));
     agent.lastEatTick = state.tick;
+    applyMindImpulse(agent, {
+      mood: (shelf.moodBoost ?? 9) * action.qty,
+      stress: -((shelf.stressRelief ?? 10) * action.qty),
+      emotion: '满足',
+    });
     agent.currentAction = `在${inst.name}享用${shelf.label}`;
     state.dirty.markUpsert('agents', agent.id);
 
@@ -1287,5 +1542,279 @@ export function installUrbanEconomySubsystem(engine: WorldEngine): void {
         ctx.state.dirty.markUpsert('jobPositions', job.id);
       }
     }
+  });
+
+  // 8. Star City Ring Metro & Rapid Bus Transit (`take_transit`)
+  engine.registerActionHandler('take_transit', (ctx, agent, action) => {
+    if (action.type !== 'take_transit') {
+      return { ok: false, code: ERROR_CODES.INVALID_PAYLOAD, message: '动作类型错误' };
+    }
+    const { state, worldTime } = ctx;
+    bootstrapUrbanEconomyIfMissing(state);
+
+    const destB = getCityBuildingById(action.stationBuildingId);
+    if (!destB) {
+      return {
+        ok: false,
+        code: ERROR_CODES.INVALID_TARGET,
+        message: `未找到星环快线目标站点或建筑 ${action.stationBuildingId}。`,
+        serverTick: state.tick,
+      };
+    }
+
+    let landGx = destB.doorTile.gx;
+    let landGz = destB.doorTile.gz;
+    if (
+      !isTilePassableForAgent(
+        landGx,
+        landGz,
+        agent.id,
+        agent.tribeId,
+        state.terrain,
+        state.structureByTile,
+        state.structures,
+        state.config.urbanMode,
+      )
+    ) {
+      for (let r = 1; r <= 3; r += 1) {
+        let found = false;
+        for (let dz = -r; dz <= r && !found; dz += 1) {
+          for (let dx = -r; dx <= r && !found; dx += 1) {
+            const nx = destB.doorTile.gx + dx;
+            const nz = destB.doorTile.gz + dz;
+            if (
+              isTilePassableForAgent(
+                nx,
+                nz,
+                agent.id,
+                agent.tribeId,
+                state.terrain,
+                state.structureByTile,
+                state.structures,
+                state.config.urbanMode,
+              )
+            ) {
+              landGx = nx;
+              landGz = nz;
+              found = true;
+            }
+          }
+        }
+        if (found) break;
+      }
+    }
+
+    const fare = 1;
+    const cityHall = state.institutions.get('mp_city_hall') ?? null;
+    const wallet = countMatchingItems(agent.inventory, {
+      item: 'silver_coin',
+      allowBoundGenesis: true,
+    });
+    let paidFare = 0;
+    if (cityHall && wallet >= 2) {
+      takeMatchingItems(agent.inventory, { item: 'silver_coin', allowBoundGenesis: true }, fare);
+      cityHall.treasurySilver += fare;
+      cityHall.totalRevenueSilver += fare;
+      paidFare = fare;
+      state.dirty.markUpsert('institutions', cityHall.id);
+      appendLedgerEntry(state, {
+        id: state.idGen.next('ldg'),
+        tick: state.tick,
+        day: worldTime.day,
+        debitAccount: agent.name,
+        creditAccount: cityHall.name,
+        amountSilver: fare,
+        taxSilver: 0,
+        entryType: 'transit',
+        memo: `${agent.name} 刷卡搭乘星环地铁快线直达「${destB.name}」，支付车资 ${fare} 银币`,
+      });
+    }
+
+    const pos = gridToWorld(landGx, landGz);
+    agent.activeTask = null;
+    agent.x = pos.x;
+    agent.z = pos.z;
+    agent.targetX = pos.x;
+    agent.targetZ = pos.z;
+    agent.path = [];
+    agent.insideBuildingId = destB.id;
+    agent.currentAction = `乘星环地铁抵达${destB.name}`;
+    state.dirty.markUpsert('agents', agent.id);
+
+    return {
+      ok: true,
+      code: ERROR_CODES.OK,
+      message: `已搭乘星环地铁快线抵达「${destB.name}」${paidFare > 0 ? `（扣减公交卡 ${paidFare} 银币）` : '（市政便民免票通行）'}。`,
+      serverTick: state.tick,
+    };
+  });
+
+  // 9. Modern Urban Recreation & Stress Relief (`urban_leisure`)
+  engine.registerActionHandler('urban_leisure', (ctx, agent, action) => {
+    if (action.type !== 'urban_leisure') {
+      return { ok: false, code: ERROR_CODES.INVALID_PAYLOAD, message: '动作类型错误' };
+    }
+    const { state } = ctx;
+    const defaultBuildingByActivity: Record<string, string> = {
+      workout: 'mp_gym',
+      watch_movie: 'mp_cinema',
+      read_book: 'mp_bookstore',
+      park_stroll: 'mp_gazebo_lake',
+      lake_tea: 'mp_gazebo_lake',
+      night_lounge: 'mp_night_bar',
+    };
+    const targetBId =
+      action.buildingId ??
+      defaultBuildingByActivity[action.activity] ??
+      agent.insideBuildingId ??
+      'mp_gazebo_lake';
+    const b = getCityBuildingById(targetBId);
+    if (!b) {
+      return {
+        ok: false,
+        code: ERROR_CODES.INVALID_TARGET,
+        message: `未找到休闲场所 ${targetBId}。`,
+        serverTick: state.tick,
+      };
+    }
+
+    const curGrid = worldToGrid(agent.x, agent.z);
+    const doorDist = Math.hypot(curGrid.gx - b.doorTile.gx, curGrid.gz - b.doorTile.gz);
+    if (agent.insideBuildingId !== b.id && doorDist > 3.2) {
+      const doorWorld = gridToWorld(b.doorTile.gx, b.doorTile.gz);
+      if (setAgentMoveDestination(state, agent, doorWorld.x, doorWorld.z)) {
+        agent.currentAction = `前往${b.name}休闲放松`;
+        state.dirty.markUpsert('agents', agent.id);
+        return {
+          ok: true,
+          code: ERROR_CODES.OK,
+          message: `正在沿街前往「${b.name}」放松身心。`,
+          serverTick: state.tick,
+        };
+      }
+    }
+
+    stopAgentMovement(agent);
+    agent.insideBuildingId = b.id;
+    const socialStyle = agent.personality.socialStyle ?? 'ambivert';
+    const activityLabels: Record<
+      string,
+      { actionLabel: string; stress: number; mood: number; social: number; emotion: string }
+    > = {
+      workout: {
+        actionLabel: `在${b.name}挥汗训练减压`,
+        stress: -24,
+        mood: 16,
+        social: 6,
+        emotion: '畅快',
+      },
+      watch_movie: {
+        actionLabel: `在${b.name}沉浸观影`,
+        stress: -26,
+        mood: 20,
+        social: socialStyle === 'introvert' ? 12 : 10,
+        emotion: '触动',
+      },
+      read_book: {
+        actionLabel: `在${b.name}静心翻阅书籍`,
+        stress: -24,
+        mood: 16,
+        social: socialStyle === 'introvert' ? 22 : 8,
+        emotion: '宁静',
+      },
+      park_stroll: {
+        actionLabel: `在${b.name}吹风漫步`,
+        stress: -18,
+        mood: 14,
+        social: 10,
+        emotion: '舒展',
+      },
+      lake_tea: {
+        actionLabel: `在${b.name}临湖品茗`,
+        stress: -22,
+        mood: 17,
+        social: 14,
+        emotion: '惬意',
+      },
+      night_lounge: {
+        actionLabel: `在${b.name}听爵士放松`,
+        stress: -22,
+        mood: 18,
+        social: socialStyle === 'extrovert' ? 22 : 8,
+        emotion: '微醺',
+      },
+    };
+    const fx = activityLabels[action.activity] ?? activityLabels.park_stroll!;
+    agent.stamina = Math.min(100, agent.stamina + 18);
+    applyMindImpulse(agent, {
+      mood: fx.mood,
+      stress: fx.stress,
+      socialBattery: fx.social,
+      emotion: fx.emotion,
+    });
+    agent.currentAction = fx.actionLabel;
+    state.dirty.markUpsert('agents', agent.id);
+
+    ctx.addMemory(agent, {
+      kind: 'reflection',
+      importance: 5,
+      summary: `在「${b.name}」享受都市休闲时光（${fx.actionLabel}），压力消解，心情变得${fx.emotion}。`,
+    });
+
+    return {
+      ok: true,
+      code: ERROR_CODES.OK,
+      message: `${fx.actionLabel}完成！当前压力降至 ${agent.mind.stress}/100，心情「${agent.mind.moodLabel}」。`,
+      serverTick: state.tick,
+    };
+  });
+
+  // 10. Star City Moments Social Feed (`post_moment`)
+  engine.registerActionHandler('post_moment', (ctx, agent, action) => {
+    if (action.type !== 'post_moment') {
+      return { ok: false, code: ERROR_CODES.INVALID_PAYLOAD, message: '动作类型错误' };
+    }
+    const { state, worldTime } = ctx;
+    const cleanContent = sanitizeWorldText(action.content, 140);
+    const cleanMood = sanitizeWorldText(
+      action.moodTag || agent.mind.currentEmotion || '都市日常',
+      16,
+    );
+    if (cleanContent.length < 4) {
+      return {
+        ok: false,
+        code: ERROR_CODES.INVALID_PAYLOAD,
+        message: '生活圈动态内容过短。',
+        serverTick: state.tick,
+      };
+    }
+
+    const district = getDistrictNameByCoords(agent.x, agent.z);
+    state.recentCitizenMoments.push({
+      id: state.idGen.next('mmt'),
+      agentId: agent.id,
+      agentName: agent.name,
+      occupation: agent.occupation || agent.personality.archetype,
+      content: cleanContent,
+      moodTag: cleanMood,
+      districtName: district.name,
+      tick: state.tick,
+      day: worldTime.day,
+      hour: worldTime.hour,
+    });
+    if (state.recentCitizenMoments.length > 60) {
+      state.recentCitizenMoments.splice(0, state.recentCitizenMoments.length - 60);
+    }
+    applyMindImpulse(agent, { mood: 6, stress: -4, emotion: cleanMood });
+    agent.currentAction = `发布星城生活圈动态`;
+    state.dirty.markUpsert('agents', agent.id);
+    state.dirty.markMeta();
+
+    return {
+      ok: true,
+      code: ERROR_CODES.OK,
+      message: `已发布至《星城生活圈》：「${cleanContent.slice(0, 36)}」`,
+      serverTick: state.tick,
+    };
   });
 }

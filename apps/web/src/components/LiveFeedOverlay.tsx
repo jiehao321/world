@@ -9,7 +9,7 @@ export interface LiveFeedOverlayProps {
 
 interface FeedItem {
   id: string;
-  kind: 'speech' | 'chronicle';
+  kind: 'speech' | 'thought' | 'chronicle';
   tag: string;
   title: string;
   x: number | null;
@@ -28,26 +28,47 @@ export function LiveFeedOverlay({ worldState, onFlyTo }: LiveFeedOverlayProps) {
       out.push({
         id: `sp_${s.agentId}_${s.tick}_${i}`,
         kind: 'speech',
-        tag: speaker?.name ?? s.agentName ?? '居民',
+        tag: `${speaker?.name ?? s.agentName ?? '居民'}${speaker?.dossier?.personality.mbti ? ` · ${speaker.dossier.personality.mbti}` : ''}`,
         title: `“${s.text}”`,
         x: speaker ? speaker.x : null,
         z: speaker ? speaker.z : null,
       });
     }
 
-    const recentChronicles = worldState.chronicles.slice(-3).reverse();
+    // Surface live inner thoughts of awake citizens so observers feel each agent's unique mind!
+    const thoughtCandidates = Array.from(worldState.agents.values())
+      .filter((a) => a.status === 'awake' && a.dossier?.lastThought)
+      .sort(
+        (a, b) =>
+          (b.dossier?.recentThoughts.slice(-1)[0]?.tick ?? 0) -
+          (a.dossier?.recentThoughts.slice(-1)[0]?.tick ?? 0),
+      );
+    for (const ag of thoughtCandidates.slice(0, 2)) {
+      if (out.length >= 4) break;
+      if (out.some((x) => x.id.includes(ag.id))) continue;
+      out.push({
+        id: `th_${ag.id}_${ag.dossier?.recentThoughts.slice(-1)[0]?.tick ?? 0}`,
+        kind: 'thought',
+        tag: `💭 ${ag.name} · ${ag.dossier?.mind.moodLabel ?? '思考中'}`,
+        title: ag.dossier!.lastThought,
+        x: ag.x,
+        z: ag.z,
+      });
+    }
+
+    const recentChronicles = worldState.chronicles.slice(-2).reverse();
     for (const c of recentChronicles) {
-      if (out.length >= 3) break;
+      if (out.length >= 4) break;
       out.push({
         id: `ch_${c.id}`,
         kind: 'chronicle',
-        tag: `第${c.day}日`,
+        tag: `第${c.day}日 · 都市快讯`,
         title: c.title,
         x: c.x ?? null,
         z: c.z ?? null,
       });
     }
-    return out.slice(0, 3);
+    return out.slice(0, 4);
   }, [worldState.speeches, worldState.chronicles, worldState.agents]);
 
   if (items.length === 0) return null;

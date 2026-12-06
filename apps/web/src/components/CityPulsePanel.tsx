@@ -9,6 +9,7 @@ import {
   FileText,
   Flame,
   MapPin,
+  MessageCircle,
   Newspaper,
   RefreshCw,
   Share2,
@@ -38,7 +39,8 @@ import {
 } from '../store/observerExtras.js';
 import { formatWorldClock } from '../store/worldStore.js';
 
-export type CityPulseTab = 'overview' | 'economy' | 'newspaper' | 'relations' | 'election';
+export type CityPulseTab =
+  'overview' | 'economy' | 'moments' | 'newspaper' | 'relations' | 'election';
 
 export interface CityPulsePanelProps {
   initialPulse: CityPulseSnapshot | null;
@@ -238,6 +240,17 @@ export function CityPulsePanel({
               <span className="pulse-tab-pill mono">
                 {pulse.urbanEconomy.recentLedger.length}笔
               </span>
+            )}
+          </button>
+          <button
+            type="button"
+            className={`pulse-tab-btn ${activeTab === 'moments' ? 'active' : ''}`}
+            onClick={() => setActiveTab('moments')}
+          >
+            <MessageCircle size={13} />
+            <span>星城生活圈</span>
+            {pulse?.recentMoments && (
+              <span className="pulse-tab-pill mono">{pulse.recentMoments.length}</span>
             )}
           </button>
           <button
@@ -496,7 +509,10 @@ export function CityPulsePanel({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div className="pulse-section-head">
                 <Store size={13} color="#34d399" />
-                <span>星城 12 大现代机构运营金库、在岗编制与门店实时货架</span>
+                <span>
+                  星城 {pulse.urbanEconomy.institutions.length}{' '}
+                  大现代机构运营金库、在岗编制与门店实时货架
+                </span>
               </div>
               <div
                 style={{
@@ -587,6 +603,109 @@ export function CityPulsePanel({
                   ))
                 )}
               </div>
+            </div>
+          )}
+
+          {/* TAB 1C: Star City Moments — Real-Time Citizen Personal Social Feed */}
+          {pulse && activeTab === 'moments' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="pulse-section-head">
+                <MessageCircle size={13} color="#38bdf8" />
+                <span>星城生活圈 · 居民第一视角心情随笔与下班日常</span>
+              </div>
+              {!pulse.recentMoments || pulse.recentMoments.length === 0 ? (
+                <div
+                  style={{
+                    padding: 22,
+                    borderRadius: 10,
+                    background: 'rgba(15, 23, 42, 0.65)',
+                    border: '1px solid rgba(148, 163, 184, 0.2)',
+                    color: '#94a3b8',
+                    fontSize: 12.5,
+                    textAlign: 'center',
+                  }}
+                >
+                  居民们正在各自岗位执勤、喝手冲或逛书店，稍后将陆续发布个人生活圈动态…
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {pulse.recentMoments.map((m) => (
+                    <div
+                      key={m.id}
+                      style={{
+                        display: 'flex',
+                        gap: 12,
+                        padding: '12px 14px',
+                        borderRadius: 10,
+                        background: 'rgba(15, 23, 42, 0.78)',
+                        border: '1px solid rgba(56, 189, 248, 0.24)',
+                      }}
+                    >
+                      <img
+                        src={getAgentPortraitUrl(m.agentName, m.agentId)}
+                        alt={m.agentName}
+                        style={{
+                          width: 42,
+                          height: 42,
+                          borderRadius: 8,
+                          imageRendering: 'pixelated',
+                          border: '1px solid rgba(56, 189, 248, 0.45)',
+                          flexShrink: 0,
+                        }}
+                      />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 8,
+                            marginBottom: 5,
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 6,
+                              flexWrap: 'wrap',
+                            }}
+                          >
+                            <strong style={{ fontSize: 13, color: '#f8fafc' }}>
+                              {m.agentName}
+                            </strong>
+                            <span className="badge badge-cyan">{m.occupation}</span>
+                            <span className="badge badge-amber">#{m.moodTag}</span>
+                          </div>
+                          <span className="mono" style={{ fontSize: 11, color: '#94a3b8' }}>
+                            第{m.day}日 {formatWorldClock(m.hour)} · {m.districtName}
+                          </span>
+                        </div>
+                        <p
+                          style={{
+                            margin: '0 0 8px',
+                            fontSize: 12.5,
+                            color: '#e2e8f0',
+                            lineHeight: 1.55,
+                          }}
+                        >
+                          {m.content}
+                        </p>
+                        <button
+                          type="button"
+                          className="btn-imperial"
+                          onClick={() => {
+                            onSelectAgentById(m.agentId);
+                            onClose();
+                          }}
+                        >
+                          <span>查看TA的心智档案</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

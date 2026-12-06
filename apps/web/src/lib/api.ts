@@ -13,6 +13,7 @@ import {
   type SkillId,
   type TestLlmRequest,
   type TribeEntity,
+  type UrbanEconomySnapshot,
   type VisitorChatRequest,
   type VisitorChatResponse,
   type WorldInitPayload,
@@ -96,6 +97,12 @@ export interface RulesResponse {
 export interface CityPulseResponse {
   ok: true;
   pulse: CityPulseSnapshot;
+}
+
+export interface CityEconomyResponse {
+  ok: true;
+  economy: UrbanEconomySnapshot;
+  cacheHit?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -270,6 +277,10 @@ export function getRules(): Promise<RulesResponse> {
 
 export function getCityPulse(): Promise<CityPulseResponse> {
   return requestJson<CityPulseResponse>('/api/v1/city/pulse');
+}
+
+export function getCityEconomy(): Promise<CityEconomyResponse> {
+  return requestJson<CityEconomyResponse>('/api/v1/city/economy');
 }
 
 export function sendVisitorChat(payload: VisitorChatRequest): Promise<VisitorChatResponse> {

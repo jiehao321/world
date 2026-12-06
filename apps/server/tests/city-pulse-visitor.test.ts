@@ -43,12 +43,12 @@ describe('Star City Urban Metropolis — Zero Hardcoding, Civic Pulse, Urban Eco
     }
   });
 
-  it('boots with ZERO hardcoded NPCs, 12 seeded urban institutions, exact coin conservation, and serves redacted GET /api/v1/city/pulse', async () => {
+  it('boots with ZERO hardcoded NPCs, 19 seeded urban institutions, exact coin conservation, and serves redacted GET /api/v1/city/pulse', async () => {
     const engine = new WorldEngine({
       config: { seed: 20261206, urbanMode: true, seedInitialCitizens: false },
     });
     expect(engine.state.agents.size).toBe(0);
-    expect(engine.state.institutions.size).toBe(12);
+    expect(engine.state.institutions.size).toBe(19);
     expect(engine.state.structures.size).toBeGreaterThanOrEqual(10);
     expect(engine.assertMonetaryConservation().ok).toBe(true);
 
@@ -119,7 +119,7 @@ describe('Star City Urban Metropolis — Zero Hardcoding, Civic Pulse, Urban Eco
     expect(body.pulse.leaderboard.length).toBe(4);
     expect(body.pulse.districts.length).toBe(5);
     expect(body.pulse.totals.activeCitizens).toBe(4);
-    expect(body.pulse.urbanEconomy.institutions.length).toBe(12);
+    expect(body.pulse.urbanEconomy.institutions.length).toBe(19);
     expect(body.pulse.urbanEconomy.totalEmployedCitizens).toBe(4);
 
     // Strict privacy/redaction guarantee: ZERO private wallet/secret fields leaked in leaderboard!

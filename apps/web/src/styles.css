@@ -666,6 +666,10 @@ input[type='range']::-webkit-slider-thumb {
 .live-feed-item.speech {
   border-right-color: var(--gold-soft);
 }
+.live-feed-item.thought {
+  border-right-color: #a78bfa;
+  background: linear-gradient(90deg, rgba(15, 23, 42, 0.76), rgba(30, 27, 75, 0.52));
+}
 .live-feed-item:hover:not(:disabled) {
   background: rgba(16, 36, 44, 0.78);
 }
@@ -679,6 +683,9 @@ input[type='range']::-webkit-slider-thumb {
 }
 .live-feed-item.speech .live-feed-tag {
   color: var(--gold-soft);
+}
+.live-feed-item.thought .live-feed-tag {
+  color: #c4b5fd;
 }
 .live-feed-title {
   font-size: 11px;

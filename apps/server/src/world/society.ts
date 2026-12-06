@@ -53,6 +53,7 @@ import {
   syncEquippedPointers,
   takeMatchingItems,
 } from './inventory.js';
+import { applyMindImpulse } from './psychology.js';
 import { computeAgentVisionRadius } from './survival.js';
 import {
   type ServerAgentRecord,
@@ -65,7 +66,7 @@ const MEMORY_KIND_QUOTA: Partial<Record<MemoryKind, number>> = {
   observation: 15,
   social: 15,
 };
-const SPEECH_BUBBLE_DURATION_SEC = 5;
+const SPEECH_BUBBLE_DURATION_SEC = 7.5;
 const TRIBE_COLORS = [
   '#c0392b',
   '#2980b9',
@@ -1584,6 +1585,12 @@ export function executeSpeakAction(
 
   speaker.lastSpeakTick = state.tick;
   speaker.currentAction = '交谈中';
+  const speakerSocial = speaker.personality.socialStyle ?? 'ambivert';
+  applyMindImpulse(speaker, {
+    mood: 3,
+    stress: -2,
+    socialBattery: speakerSocial === 'extrovert' ? 6 : speakerSocial === 'introvert' ? -3 : 2,
+  });
   state.dirty.markUpsert('agents', speaker.id);
 
   state.speeches.push({
@@ -1603,12 +1610,27 @@ export function executeSpeakAction(
     if ((speaker.dailySocialPairs[listener.id] ?? 0) !== ctx.worldTime.day) {
       speaker.dailySocialPairs[listener.id] = ctx.worldTime.day;
       listener.dailySocialPairs[speaker.id] = ctx.worldTime.day;
-      const curAff = speaker.relationships.get(listener.id)?.affinity ?? 0;
+      const prevSpeakerRel = speaker.relationships.get(listener.id);
+      const prevListenerRel = listener.relationships.get(speaker.id);
+      const curAff = prevSpeakerRel?.affinity ?? 0;
       const delta = curAff <= -25 ? -2 : isDirected ? 4 : 2;
-      const note =
-        curAff <= -25 ? '街头言语交锋' : speaker.insideBuildingId ? '室内同场热聊' : '街区偶遇寒暄';
-      ctx.adjustRelationship(speaker, listener.id, listener.name, delta, note);
-      ctx.adjustRelationship(listener, speaker.id, speaker.name, delta, note);
+      const topicSnippet = `聊起「${clean.slice(0, 28)}」`;
+      const isGenericNote = (n?: string): boolean =>
+        !n || n === '室内同场热聊' || n === '街区偶遇寒暄' || n.startsWith('聊起「');
+      const speakerNote =
+        curAff <= -25
+          ? '言语观点激烈交锋'
+          : !isGenericNote(prevSpeakerRel?.note)
+            ? prevSpeakerRel!.note
+            : topicSnippet;
+      const listenerNote =
+        curAff <= -25
+          ? '言语观点激烈交锋'
+          : !isGenericNote(prevListenerRel?.note)
+            ? prevListenerRel!.note
+            : topicSnippet;
+      ctx.adjustRelationship(speaker, listener.id, listener.name, delta, speakerNote);
+      ctx.adjustRelationship(listener, speaker.id, speaker.name, delta, listenerNote);
     }
 
     ctx.pushEvent(

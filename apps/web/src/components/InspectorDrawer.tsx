@@ -4,23 +4,23 @@ import {
   Backpack,
   Brain,
   Briefcase,
-  Building2,
+  Calendar,
   Coins,
   Crosshair,
   DoorOpen,
   Flame,
+  Heart,
   Home,
   KeyRound,
   Lock,
   MapPin,
+  MessageCircle,
   Moon,
   ScrollText,
   Send,
-  Shield,
   Sparkles,
   Store,
   Sun,
-  Swords,
   Trash2,
   Unlock,
   X,
@@ -71,7 +71,27 @@ export interface InspectorDrawerProps {
   onToast: (message: string) => void;
 }
 
+type CitizenDossierTab = 'mind' | 'persona' | 'social' | 'memories';
 type OwnerTab = 'thoughts' | 'wallet' | 'skills' | 'memories';
+
+const CHRONOTYPE_BADGES: Record<string, string> = {
+  early_bird: '🌅 早起鸟',
+  day_active: '☀️ 白昼派',
+  night_owl: '🌙 夜猫子',
+};
+
+const SOCIAL_STYLE_BADGES: Record<string, string> = {
+  introvert: '🧘 内向独处充电',
+  ambivert: '⚖️ 双向社交自如',
+  extrovert: '🥂 外向聚会热忱',
+};
+
+const SPENDING_STYLE_BADGES: Record<string, string> = {
+  frugal: '💰 精打细算储蓄派',
+  balanced: '⚖️ 理性均衡消费',
+  hedonist: '✨ 品质生活享乐派',
+  ambitious: '🚀 进取事业投资派',
+};
 
 function itemLabel(itemId: keyof typeof ITEM_META): string {
   return ITEM_META[itemId]?.name ?? itemId;
@@ -99,6 +119,8 @@ export function InspectorDrawer({
   onEnterBuilding,
   onToast,
 }: InspectorDrawerProps) {
+  const [dossierTab, setDossierTab] = useState<CitizenDossierTab>('mind');
+  const [ownerConsoleOpen, setOwnerConsoleOpen] = useState(false);
   const [ownerTab, setOwnerTab] = useState<OwnerTab>('thoughts');
   const [secretInput, setSecretInput] = useState('');
   const [unlockError, setUnlockError] = useState<string | null>(null);
@@ -356,70 +378,9 @@ export function InspectorDrawer({
             </button>
           </div>
 
-          {/* Public Profile */}
-          <div className="section-card">
-            <div className="section-title">
-              <span>公开状态</span>
-              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>
-                声誉 {agent.reputation >= 0 ? `+${agent.reputation}` : agent.reputation}
-              </span>
-            </div>
-
-            <div className="stat-bar-row">
-              <div className="stat-bar-label">
-                <span>生命值 HP</span>
-                <span style={{ fontFamily: 'var(--font-mono)' }}>
-                  {Math.round(agent.hp)} / {agent.maxHp}
-                </span>
-              </div>
-              <div className="stat-bar-track">
-                <div
-                  className="stat-bar-fill"
-                  style={{
-                    width: `${Math.max(0, Math.min(100, (agent.hp / Math.max(1, agent.maxHp)) * 100))}%`,
-                    background:
-                      agent.hp > 55
-                        ? 'var(--accent-emerald)'
-                        : agent.hp > 25
-                          ? '#f59e0b'
-                          : 'var(--accent-crimson)',
-                  }}
-                />
-              </div>
-            </div>
-
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-              当前行为：
-              <strong style={{ color: 'var(--text-parchment)' }}>
-                {agent.currentAction || '漫步星城'}
-              </strong>
-            </div>
-
-            <div className="badge-row">
-              <span className="badge">
-                <Swords size={11} /> 武器：
-                {agent.equippedWeapon ? itemLabel(agent.equippedWeapon) : '徒手'}
-              </span>
-              <span className="badge">
-                <Shield size={11} /> 护甲：
-                {agent.equippedArmor ? itemLabel(agent.equippedArmor) : '无'}
-              </span>
-              {agent.equippedTool && (
-                <span className="badge">工具：{itemLabel(agent.equippedTool)}</span>
-              )}
-              <span className="badge badge-muted">
-                击杀 {agent.kills} / 阵亡 {agent.deaths}
-              </span>
-              {agent.respawnSecondsLeft > 0 && (
-                <span className="badge badge-amber">
-                  复活倒计时 {agent.respawnSecondsLeft.toFixed(0)}s
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Urban Society Identity Card (Career, Workplace, Residence & Live Indoor Entry!) */}
+          {/* Public Modern Citizen Dossier (100% Open Transparency for Urban AI Simulation!) */}
           {(() => {
+            const dossier = agent.dossier;
             const workB = agent.workBuildingId
               ? getCityBuildingById(agent.workBuildingId)
               : undefined;
@@ -439,125 +400,561 @@ export function InspectorDrawer({
               insideStatic ??
               (insideDynStruct ? synthesizeLiveStructureBuildingSpec(insideDynStruct) : undefined);
 
-            if (!agent.occupation && !workB && !homeB && !insideB) return null;
+            const mind = dossier?.mind;
+            const p = dossier?.personality;
+            const moodPct = mind ? Math.round(((mind.moodScore + 100) / 200) * 100) : 60;
+
             return (
-              <div className="section-card">
-                <div className="section-title">
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    <Building2 size={12} color="#38bdf8" /> 都市社会身份档案
-                  </span>
-                  {insideB && onEnterBuilding && (
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={() => onEnterBuilding(insideB.id, insideDynId)}
-                    >
-                      <DoorOpen size={11} /> 推门进屋找TA
-                    </button>
-                  )}
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-                  {agent.occupation && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <Briefcase size={12} color="#fde047" />
-                      <span style={{ color: 'var(--text-secondary)' }}>社会职业：</span>
-                      <strong>{agent.occupation}</strong>
+              <>
+                {/* Live Action & Indoor Presence Banner */}
+                <div className="section-card" style={{ gap: 8 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ fontSize: 12 }}>
+                      <span style={{ color: 'var(--text-muted)' }}>实时动态：</span>
+                      <strong style={{ color: '#f8fafc' }}>
+                        {agent.currentAction || '漫步像素星城'}
+                      </strong>
                     </div>
-                  )}
-                  {workB && (
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 6,
-                      }}
-                    >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                        <Building2 size={12} color="#60a5fa" />
-                        <span style={{ color: 'var(--text-secondary)' }}>工作单位：</span>
-                        <strong>{workB.name}</strong>
+                    {insideB && onEnterBuilding && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => onEnterBuilding(insideB.id, insideDynId)}
+                      >
+                        <DoorOpen size={11} /> 推门进屋找TA
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="badge-row">
+                    {p?.mbti && <span className="badge badge-cyan">MBTI · {p.mbti}</span>}
+                    {p?.chronotype && (
+                      <span className="badge">
+                        {CHRONOTYPE_BADGES[p.chronotype] ?? p.chronotype}
                       </span>
-                      {onEnterBuilding && (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => onEnterBuilding(workB.id, null)}
-                        >
-                          进单位
-                        </button>
-                      )}
-                    </div>
-                  )}
-                  {homeB && (
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 6,
-                      }}
-                    >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                        <Home size={12} color="#fbbf24" />
-                        <span style={{ color: 'var(--text-secondary)' }}>登记住宅：</span>
-                        <strong>{homeB.name}</strong>
+                    )}
+                    {mind && (
+                      <span
+                        className={`badge ${mind.stress >= 60 ? 'badge-crimson' : mind.moodScore >= 20 ? 'badge-emerald' : 'badge-amber'}`}
+                      >
+                        心境 · {mind.moodLabel}
                       </span>
-                      {onEnterBuilding && (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => onEnterBuilding(homeB.id, null)}
-                        >
-                          去TA家
-                        </button>
-                      )}
-                    </div>
-                  )}
+                    )}
+                    <span className="badge badge-amber">
+                      <Coins size={10} /> {dossier?.walletSilver ?? 0} 星元
+                    </span>
+                  </div>
+
                   {insideB && (
                     <div style={{ fontSize: 11.5, color: '#86efac' }}>
-                      📍 当前正在「<strong>{insideB.name}</strong>」室内活动
+                      📍 当前正在「<strong>{insideB.name}</strong>」室内空间
                     </div>
                   )}
                 </div>
-              </div>
+
+                {/* 4-Tab Modern Citizen Mind & Life Dossier */}
+                <div className="tab-bar">
+                  <button
+                    type="button"
+                    className={`tab-btn ${dossierTab === 'mind' ? 'active' : ''}`}
+                    onClick={() => setDossierTab('mind')}
+                  >
+                    思维心境
+                  </button>
+                  <button
+                    type="button"
+                    className={`tab-btn ${dossierTab === 'persona' ? 'active' : ''}`}
+                    onClick={() => setDossierTab('persona')}
+                  >
+                    性格事业
+                  </button>
+                  <button
+                    type="button"
+                    className={`tab-btn ${dossierTab === 'social' ? 'active' : ''}`}
+                    onClick={() => setDossierTab('social')}
+                  >
+                    人际 ({dossier?.topRelationships.length ?? 0})
+                  </button>
+                  <button
+                    type="button"
+                    className={`tab-btn ${dossierTab === 'memories' ? 'active' : ''}`}
+                    onClick={() => setDossierTab('memories')}
+                  >
+                    记忆 ({dossier?.recentMemories.length ?? 0})
+                  </button>
+                </div>
+
+                {/* DOSSIER TAB 1: Mind, Mood, Stress, Schedule & Live Inner Monologue */}
+                {dossierTab === 'mind' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    {mind && (
+                      <div className="section-card">
+                        <div className="section-title">
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                            <Brain size={12} color="#38bdf8" /> 心理状态与生理体征
+                          </span>
+                          <span className="mono" style={{ fontSize: 11, color: '#fde047' }}>
+                            情绪：{mind.currentEmotion}
+                          </span>
+                        </div>
+
+                        <div className="stat-grid">
+                          <div className="stat-bar-row">
+                            <div className="stat-bar-label">
+                              <span>心情指数</span>
+                              <span className="mono">
+                                {mind.moodScore >= 0 ? `+${mind.moodScore}` : mind.moodScore}
+                              </span>
+                            </div>
+                            <div className="stat-bar-track">
+                              <div
+                                className="stat-bar-fill"
+                                style={{
+                                  width: `${Math.max(6, Math.min(100, moodPct))}%`,
+                                  background:
+                                    mind.moodScore >= 20
+                                      ? '#4ade80'
+                                      : mind.moodScore >= -10
+                                        ? '#38bdf8'
+                                        : '#f87171',
+                                }}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="stat-bar-row">
+                            <div className="stat-bar-label">
+                              <span>都市压力</span>
+                              <span className="mono">{mind.stress}%</span>
+                            </div>
+                            <div className="stat-bar-track">
+                              <div
+                                className="stat-bar-fill"
+                                style={{
+                                  width: `${Math.max(4, Math.min(100, mind.stress))}%`,
+                                  background:
+                                    mind.stress >= 65
+                                      ? '#f87171'
+                                      : mind.stress >= 40
+                                        ? '#fbbf24'
+                                        : '#a78bfa',
+                                }}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="stat-bar-row">
+                            <div className="stat-bar-label">
+                              <span>社交电量</span>
+                              <span className="mono">{mind.socialBattery}%</span>
+                            </div>
+                            <div className="stat-bar-track">
+                              <div
+                                className="stat-bar-fill"
+                                style={{
+                                  width: `${Math.max(4, Math.min(100, mind.socialBattery))}%`,
+                                  background: '#38bdf8',
+                                }}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="stat-bar-row">
+                            <div className="stat-bar-label">
+                              <span>生活幸福感</span>
+                              <span className="mono">{mind.satisfaction}%</span>
+                            </div>
+                            <div className="stat-bar-track">
+                              <div
+                                className="stat-bar-fill"
+                                style={{
+                                  width: `${Math.max(4, Math.min(100, mind.satisfaction))}%`,
+                                  background: '#fbbf24',
+                                }}
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="badge-row" style={{ marginTop: 4 }}>
+                          <span className="badge">饱腹度 {Math.round(dossier?.hunger ?? 80)}%</span>
+                          <span className="badge">精力 {Math.round(dossier?.stamina ?? 80)}%</span>
+                          <span className="badge">
+                            体温 {(dossier?.temperature ?? 37).toFixed(1)}°C
+                          </span>
+                          <span className="badge">
+                            城市声望{' '}
+                            {agent.reputation >= 0 ? `+${agent.reputation}` : agent.reputation}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {dossier?.dailyPlan && (
+                      <div className="section-card">
+                        <div className="section-title">
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                            <Calendar size={12} color="#fbbf24" /> 今日个人生活日程
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 12, color: '#f1f5f9', lineHeight: 1.55 }}>
+                          {dossier.dailyPlan}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="section-card">
+                      <div className="section-title">
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                          <MessageCircle size={12} color="#a78bfa" /> 实时第一人称内心独白
+                        </span>
+                      </div>
+                      {!dossier || (dossier.recentThoughts.length === 0 && !dossier.lastThought) ? (
+                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                          正在观察周围街区环境，酝酿下一步想法…
+                        </div>
+                      ) : dossier.recentThoughts.length > 0 ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {dossier.recentThoughts
+                            .slice()
+                            .reverse()
+                            .map((entry, idx) => (
+                              <div key={`${entry.tick}-${idx}`} className="thought-item">
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    fontSize: 10,
+                                    color: 'var(--text-muted)',
+                                    marginBottom: 2,
+                                  }}
+                                >
+                                  <span>第 {entry.day} 日</span>
+                                  <span className="mono" style={{ color: '#38bdf8' }}>
+                                    {entry.actionType}
+                                  </span>
+                                </div>
+                                <div style={{ fontSize: 12, color: '#f1f5f9', lineHeight: 1.5 }}>
+                                  “{entry.thought}”
+                                </div>
+                              </div>
+                            ))}
+                        </div>
+                      ) : (
+                        <div className="thought-item" style={{ fontSize: 12, color: '#f1f5f9' }}>
+                          “{dossier.lastThought}”
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* DOSSIER TAB 2: Distinct Personality, Speaking Style, Career & Apartment */}
+                {dossierTab === 'persona' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div className="section-card">
+                      <div className="section-title">
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                          <Briefcase size={12} color="#fde047" /> 现代都市事业与居所
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 7,
+                          fontSize: 12,
+                        }}
+                      >
+                        <div>
+                          <span style={{ color: 'var(--text-secondary)' }}>当前身份：</span>
+                          <strong>{agent.occupation || p?.archetype || '自由市民'}</strong>
+                        </div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 6,
+                          }}
+                        >
+                          <span>
+                            <span style={{ color: 'var(--text-secondary)' }}>就职单位：</span>
+                            <strong>{workB ? workB.name : '自由择业中'}</strong>
+                            {dossier && dossier.shiftWageSilver > 0 && (
+                              <span style={{ color: '#4ade80', marginLeft: 6, fontSize: 11 }}>
+                                ({dossier.shiftWageSilver} 星元/班 · 已执勤{' '}
+                                {dossier.shiftsCompleted} 班)
+                              </span>
+                            )}
+                          </span>
+                          {workB && onEnterBuilding && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => onEnterBuilding(workB.id, null)}
+                            >
+                              进单位
+                            </button>
+                          )}
+                        </div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 6,
+                          }}
+                        >
+                          <span>
+                            <Home
+                              size={11}
+                              color="#fbbf24"
+                              style={{ verticalAlign: 'middle', marginRight: 4 }}
+                            />
+                            <span style={{ color: 'var(--text-secondary)' }}>签约住宅：</span>
+                            <strong>{homeB ? homeB.name : '暂未租房（物色公寓中）'}</strong>
+                          </span>
+                          {homeB && onEnterBuilding && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => onEnterBuilding(homeB.id, null)}
+                            >
+                              去TA家
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {p && (
+                      <div className="section-card">
+                        <div className="section-title">
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                            <Sparkles size={12} color="#38bdf8" /> 独立人格与生活风格
+                          </span>
+                        </div>
+                        <div className="badge-row">
+                          {p.socialStyle && (
+                            <span className="badge badge-cyan">
+                              {SOCIAL_STYLE_BADGES[p.socialStyle] ?? p.socialStyle}
+                            </span>
+                          )}
+                          {p.spendingStyle && (
+                            <span className="badge badge-amber">
+                              {SPENDING_STYLE_BADGES[p.spendingStyle] ?? p.spendingStyle}
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 12,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 6,
+                          }}
+                        >
+                          <div>
+                            <span style={{ color: 'var(--text-muted)' }}>性情底色：</span>
+                            <span>{p.temperament}</span>
+                          </div>
+                          {p.speechStyle && (
+                            <div>
+                              <span style={{ color: 'var(--text-muted)' }}>说话口吻：</span>
+                              <span style={{ color: '#bae6fd' }}>{p.speechStyle}</span>
+                            </div>
+                          )}
+                          {p.coreValue && (
+                            <div>
+                              <span style={{ color: 'var(--text-muted)' }}>人生信条：</span>
+                              <span style={{ color: '#fde68a' }}>{p.coreValue}</span>
+                            </div>
+                          )}
+                          <div>
+                            <span style={{ color: 'var(--text-muted)' }}>性格标签：</span>
+                            <span>{p.traits.join(' · ')}</span>
+                          </div>
+                          <div>
+                            <span style={{ color: 'var(--text-muted)' }}>生活习惯：</span>
+                            <span>{p.habits.join('；')}</span>
+                          </div>
+                          <div
+                            style={{
+                              marginTop: 2,
+                              padding: '7px 9px',
+                              borderRadius: 6,
+                              background: 'rgba(12, 19, 32, 0.65)',
+                              color: 'var(--text-secondary)',
+                              lineHeight: 1.55,
+                            }}
+                          >
+                            {p.backstory}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* DOSSIER TAB 3: Subjective Interpersonal Impressions */}
+                {dossierTab === 'social' && (
+                  <div className="section-card">
+                    <div className="section-title">
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        <Heart size={12} color="#f472b6" /> 对城内其他居民的主观印象
+                      </span>
+                    </div>
+                    {!dossier || dossier.topRelationships.length === 0 ? (
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                        刚来到星城不久，还在咖啡馆和工作单位结识新朋友。
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                        {dossier.topRelationships.map((rel) => (
+                          <div
+                            key={rel.targetAgentId}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                              padding: '7px 9px',
+                              borderRadius: 8,
+                              background: 'rgba(12, 19, 32, 0.68)',
+                              border: '1px solid rgba(148, 163, 184, 0.16)',
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <img
+                                src={getAgentPortraitUrl(rel.targetName, rel.targetAgentId)}
+                                alt={rel.targetName}
+                                style={{
+                                  width: 30,
+                                  height: 30,
+                                  borderRadius: 6,
+                                  imageRendering: 'pixelated',
+                                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                                }}
+                              />
+                              <div>
+                                <div style={{ fontWeight: 700, fontSize: 12 }}>
+                                  {rel.targetName}
+                                </div>
+                                <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                                  {rel.note || '街区相识'}
+                                </div>
+                              </div>
+                            </div>
+                            <span
+                              className={`badge mono ${
+                                rel.affinity >= 12
+                                  ? 'badge-emerald'
+                                  : rel.affinity <= -10
+                                    ? 'badge-crimson'
+                                    : 'badge-cyan'
+                              }`}
+                            >
+                              {rel.affinity >= 0 ? `+${rel.affinity}` : rel.affinity}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* DOSSIER TAB 4: pgvector Long-Term Memories & Reflections */}
+                {dossierTab === 'memories' && (
+                  <div className="section-card">
+                    <div className="section-title">
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        <ScrollText size={12} color="#c084fc" /> 向量长期记忆与人生反思
+                      </span>
+                    </div>
+                    {!dossier || dossier.recentMemories.length === 0 ? (
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                        尚在积累第一批星城都市记忆…
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {dossier.recentMemories.map((mem) => (
+                          <div key={mem.id} className={`memory-item kind-${mem.kind}`}>
+                            <div
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                fontSize: 10,
+                                color: 'var(--text-muted)',
+                              }}
+                            >
+                              <span>
+                                [{MEMORY_KIND_LABELS[mem.kind]}] 第 {mem.day} 日
+                              </span>
+                              <span>重要度 {mem.importance}/10</span>
+                            </div>
+                            <div style={{ fontSize: 11.5, marginTop: 3, lineHeight: 1.5 }}>
+                              {mem.summary}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
             );
           })()}
 
-          {/* Owner Private Panel Gate / Content */}
+          {/* Collapsible Optional Owner Console (for human-created / external agents with ownerSecret) */}
           {!savedSecret || !ownerDetail ? (
-            <div className="section-card owner-card">
-              <div className="section-title">
+            <div className="section-card" style={{ padding: '8px 10px' }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ width: '100%', justifyContent: 'space-between' }}
+                onClick={() => setOwnerConsoleOpen((v) => !v)}
+              >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <KeyRound size={12} /> 主人私密面板（脱敏保护中）
+                  <KeyRound size={11} color="#fbbf24" /> 创作者潜意识控制（持有 ownerSecret 可选）
                 </span>
-              </div>
-              <p style={{ margin: 0, fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                背包、银币钱包、八大技能、长期记忆与实时内心独白仅对持有 <code>ownerSecret</code>{' '}
-                的主人开放。
-              </p>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <input
-                  type="password"
-                  className="text-input"
-                  placeholder="输入该公民的 ownerSecret..."
-                  value={secretInput}
-                  onChange={(e) => setSecretInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') void handleUnlock();
-                  }}
-                />
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={unlockLoading}
-                  onClick={() => void handleUnlock()}
-                >
-                  {unlockLoading ? '校验中...' : '解锁'}
-                </button>
-              </div>
-              {unlockError && (
-                <div style={{ color: 'var(--accent-crimson)', fontSize: 11 }}>{unlockError}</div>
+                <span>{ownerConsoleOpen ? '收起' : '展开'}</span>
+              </button>
+              {ownerConsoleOpen && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      type="password"
+                      className="text-input"
+                      placeholder="输入自建/外接居民的 ownerSecret..."
+                      value={secretInput}
+                      onChange={(e) => setSecretInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void handleUnlock();
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={unlockLoading}
+                      onClick={() => void handleUnlock()}
+                    >
+                      {unlockLoading ? '校验中...' : '解锁'}
+                    </button>
+                  </div>
+                  {unlockError && (
+                    <div style={{ color: 'var(--accent-crimson)', fontSize: 11 }}>
+                      {unlockError}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           ) : (

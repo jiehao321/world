@@ -6,6 +6,7 @@ import {
   Landmark,
   MapPin,
   RefreshCw,
+  ShoppingBag,
   TrendingUp,
   X,
 } from 'lucide-react';
@@ -14,8 +15,9 @@ import {
   ITEM_META,
   type CurrencyCoinId,
   type PublicMarketTick,
+  type UrbanEconomySnapshot,
 } from '@world/shared';
-import { getMarkets } from '../lib/api.js';
+import { getCityEconomy, getMarkets } from '../lib/api.js';
 import {
   aggregateMarketSeries,
   mergeMarketTicks,
@@ -115,15 +117,19 @@ export function MarketPanel({ worldState, onClose, onFlyTo }: MarketPanelProps) 
   const [currency, setCurrency] = useState<CurrencyCoinId>('silver_coin');
   const [selectedMarketId, setSelectedMarketId] = useState<string>('all');
   const [fetchedTicks, setFetchedTicks] = useState<PublicMarketTick[]>([]);
+  const [urbanEconomy, setUrbanEconomy] = useState<UrbanEconomySnapshot | null>(null);
   const [delaySec, setDelaySec] = useState<number>(worldState.marketDelaySec);
   const [loading, setLoading] = useState(false);
 
   const loadMarkets = async (): Promise<void> => {
     setLoading(true);
     try {
-      const res = await getMarkets();
+      const [res, ecoRes] = await Promise.all([getMarkets(), getCityEconomy().catch(() => null)]);
       setFetchedTicks(res.marketTicks);
       setDelaySec(res.delaySec);
+      if (ecoRes?.economy) {
+        setUrbanEconomy(ecoRes.economy);
+      }
     } catch (err: unknown) {
       console.warn('[MarketPanel] Failed to fetch /api/v1/markets:', err);
     } finally {
@@ -176,8 +182,8 @@ export function MarketPanel({ worldState, onClose, onFlyTo }: MarketPanelProps) 
       <div className="modal-window modal-wide" onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>
-            <TrendingUp size={18} color="#e6a84c" />
-            全球市场行情与金融总览
+            <TrendingUp size={18} color="#38bdf8" />
+            星城商业物价指数、门店货架与金融交易所
           </h2>
           <div style={{ display: 'flex', gap: 6 }}>
             <button
@@ -209,11 +215,11 @@ export function MarketPanel({ worldState, onClose, onFlyTo }: MarketPanelProps) 
               <Clock size={16} color="#e6a84c" />
               <div>
                 <div style={{ fontWeight: 700, fontSize: 12.5 }}>
-                  市场公开延迟机制（MARKET_PUBLIC_DELAY_SEC = {delaySec}s · 约 {delayDays} 游戏日）
+                  星城交易所公开行情延迟机制（{delaySec}s · 约 {delayDays} 游戏日）
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                  实时订单簿与日内价差仅对物理抵达交易所 / 行情牌 8
-                  格内的荒野公民开放，保护跨城行商套利空间。
+                  实时限价订单簿对物理抵达星城商品交易所 / 公交行情屏 8
+                  格内的都市居民开放；下方同步公示全城民生零售实时货架价目表。
                 </div>
               </div>
             </div>
@@ -252,6 +258,75 @@ export function MarketPanel({ worldState, onClose, onFlyTo }: MarketPanelProps) 
             </div>
           </div>
 
+          {/* Real-Time Urban Retail Shelf Price & Inventory Board */}
+          {urbanEconomy && (
+            <div>
+              <div className="section-title" style={{ marginBottom: 8 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <ShoppingBag size={12} color="#38bdf8" /> 全城商业门店实时消费物价与库存
+                </span>
+                <span className="mono">
+                  累计消费营收 {urbanEconomy.totalConsumptionVolumeSilver} 星元 · 累计发薪{' '}
+                  {urbanEconomy.totalWageVolumeSilver} 星元
+                </span>
+              </div>
+              <div className="market-grid">
+                {urbanEconomy.institutions
+                  .flatMap((inst) =>
+                    inst.inventory.map((item) => ({
+                      instName: inst.name,
+                      ...item,
+                    })),
+                  )
+                  .map((shelf) => (
+                    <div
+                      key={`${shelf.institutionId}:${shelf.item}`}
+                      className="market-card"
+                      style={{ padding: '10px 12px' }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'baseline',
+                          gap: 6,
+                        }}
+                      >
+                        <div>
+                          <strong style={{ fontSize: 13 }}>{shelf.label}</strong>
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                            {shelf.instName} · 在架库存{' '}
+                            <strong style={{ color: '#4ade80' }}>{shelf.stockQty}</strong>/
+                            {shelf.maxStockQty}
+                          </div>
+                        </div>
+                        <div
+                          className="mono"
+                          style={{ fontSize: 14, fontWeight: 700, color: 'var(--accent-gold)' }}
+                        >
+                          {shelf.unitPriceSilver} 星元
+                        </div>
+                      </div>
+                      <div className="badge-row" style={{ marginTop: 6 }}>
+                        {shelf.hungerRestore > 0 && (
+                          <span className="badge">饱腹 +{shelf.hungerRestore}</span>
+                        )}
+                        {shelf.staminaRestore > 0 && (
+                          <span className="badge">精力 +{shelf.staminaRestore}</span>
+                        )}
+                        {shelf.stressRelief && shelf.stressRelief > 0 && (
+                          <span className="badge badge-cyan">减压 -{shelf.stressRelief}</span>
+                        )}
+                        {shelf.moodBoost && shelf.moodBoost > 0 && (
+                          <span className="badge badge-emerald">心情 +{shelf.moodBoost}</span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          )}
+
           {/* Commodity Price Trend Sparklines */}
           <div>
             <div className="section-title" style={{ marginBottom: 8 }}>
@@ -266,10 +341,10 @@ export function MarketPanel({ worldState, onClose, onFlyTo }: MarketPanelProps) 
                 className="section-card"
                 style={{ textAlign: 'center', padding: 24, color: 'var(--text-muted)' }}
               >
-                当前计价币种暂无超过延迟窗口的公开交易所成交记录。
+                当前计价币种暂无超过公开延迟窗口的大宗商品撮合成交记录。
                 {marketHalls.length === 0
-                  ? '荒野中尚未建成城市交易所（market_hall），公民目前主要依赖面对面交易、个人商铺与荒野商队。'
-                  : '待交易所撮合成交经过延迟窗口后，此处将自动绘制日均价走势图。'}
+                  ? '居民当前主要在全城 19 家现代商业门店与服务机构消费结算。'
+                  : '待星城商品交易所撮合成交经过延迟窗口后，此处将自动绘制日均价走势图。'}
               </div>
             ) : (
               <div className="market-grid">
@@ -345,19 +420,19 @@ export function MarketPanel({ worldState, onClose, onFlyTo }: MarketPanelProps) 
             <div className="section-card">
               <div className="section-title">
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <Landmark size={12} /> 荒野钱庄信用榜 ({banks.length})
+                  <Landmark size={12} /> 商业银行准备金信用榜 ({banks.length})
                 </span>
               </div>
               {banks.length === 0 ? (
                 <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  大陆尚未建成钱庄（bank）。
+                  暂无商业银行网点登记。
                 </div>
               ) : (
                 <table className="compact-table">
                   <thead>
                     <tr>
-                      <th>钱庄</th>
-                      <th>东家</th>
+                      <th>银行机构</th>
+                      <th>运营主体</th>
                       <th>信用状态</th>
                       <th />
                     </tr>
@@ -365,7 +440,7 @@ export function MarketPanel({ worldState, onClose, onFlyTo }: MarketPanelProps) 
                   <tbody>
                     {banks.map((bank) => (
                       <tr key={bank.id}>
-                        <td style={{ fontWeight: 600 }}>{bank.bankName || '无名钱庄'}</td>
+                        <td style={{ fontWeight: 600 }}>{bank.bankName || '星城商业银行'}</td>
                         <td>{bank.ownerName}</td>
                         <td>
                           {bank.insolvent ? (
@@ -384,7 +459,7 @@ export function MarketPanel({ worldState, onClose, onFlyTo }: MarketPanelProps) 
                               onFlyTo(bank.x, bank.z);
                               onClose();
                             }}
-                            title="飞往该钱庄"
+                            title="飞往该银行"
                           >
                             <MapPin size={11} />
                           </button>
@@ -397,10 +472,10 @@ export function MarketPanel({ worldState, onClose, onFlyTo }: MarketPanelProps) 
             </div>
 
             <div className="section-card">
-              <div className="section-title">活跃部落与财政税率 ({worldState.tribes.size})</div>
+              <div className="section-title">活跃都市商会与税率 ({worldState.tribes.size})</div>
               {worldState.tribes.size === 0 ? (
                 <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  荒野尚未形成部落政权。
+                  当前全城商业税收由星城市政厅统一征收与拨付，暂无民间独立商会。
                 </div>
               ) : (
                 <table className="compact-table">

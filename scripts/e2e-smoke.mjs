@@ -460,7 +460,7 @@ async function runMcpBridgeSmoke({ wsUrl, token, expectedAgentId }) {
     assert.equal(rulesPayload.items?.length, 25);
     assert.equal(rulesPayload.recipes?.length, 12);
     assert.equal(rulesPayload.skills?.length, 8);
-    assert.equal(rulesPayload.actionTypes?.length, 53);
+    assert.equal(rulesPayload.actionTypes?.length, 56);
     assert.equal(rulesPayload.worldConstants?.skillTotalLevelCap, 32);
 
     const observeResp = await rpcCall(4, 'tools/call', {

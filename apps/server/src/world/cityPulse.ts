@@ -480,9 +480,9 @@ export function buildCityPulseSnapshot(
       commerceStructures,
       influenceScore,
       wanted,
-      occupation: agent.occupation || civic.occupation,
-      workBuildingId: agent.workBuildingId ?? civic.workBuildingId,
-      homeBuildingId: agent.homeBuildingId ?? civic.homeBuildingId,
+      occupation: agent.occupation || agent.personality.archetype || civic.occupation,
+      workBuildingId: agent.workBuildingId,
+      homeBuildingId: agent.homeBuildingId,
       insideBuildingId: agent.insideBuildingId,
     });
   }
@@ -576,6 +576,7 @@ export function buildCityPulseSnapshot(
     election,
     economyStats,
     urbanEconomy: buildUrbanEconomySnapshot(state),
+    recentMoments: state.recentCitizenMoments.slice(-30).reverse(),
     totals: {
       activeCitizens: state.agents.size,
       structures: state.structures.size,

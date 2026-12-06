@@ -80,6 +80,7 @@ import {
   wearEquippedGear,
 } from './inventory.js';
 import { findAgentPath, isTilePassableForAgent } from './pathfinding.js';
+import { applyMindImpulse, stepAgentMind } from './psychology.js';
 import { findSafeSpawn } from './terrain.js';
 import {
   type ServerAgentRecord,
@@ -196,8 +197,13 @@ export function computeEffectiveAmbientTemp(
     const poiWarmth = poi && poi.urbanWarmthBonus > 0 ? poi.urbanWarmthBonus : 0;
     const bSpec = agent.insideBuildingId ? getCityBuildingById(agent.insideBuildingId) : undefined;
     const dynWarmth =
-      agent.insideBuildingId && parseDynamicStructureId(agent.insideBuildingId) ? 10 : 0;
-    const bldWarmth = bSpec ? bSpec.interior.warmthBonus : dynWarmth;
+      agent.insideBuildingId && parseDynamicStructureId(agent.insideBuildingId)
+        ? SHELTER_WARMTH_BONUS
+        : 0;
+    // Modern roofed buildings in Star City have central HVAC heating (+34°C bonus -> >= +20°C indoors even in -14°C blizzard)
+    const bldWarmth = bSpec
+      ? Math.max(SHELTER_WARMTH_BONUS + 6, bSpec.interior.warmthBonus)
+      : dynWarmth;
     effectiveAmbient += Math.max(poiWarmth, bldWarmth);
   }
   effectiveAmbient += getEquippedArmorColdResistance(agent);
@@ -450,6 +456,17 @@ export function stepAgentMovement(state: WorldRuntimeState, agent: ServerAgentRe
   const stepDist = Math.min(dist, agent.moveSpeed * speedScale * state.dt);
   const nextX = agent.x + (dx / dist) * stepDist;
   const nextZ = agent.z + (dz / dist) * stepDist;
+  const curGrid = worldToGrid(agent.x, agent.z);
+  const currentTilePassable = isTilePassableForAgent(
+    curGrid.gx,
+    curGrid.gz,
+    agent.id,
+    agent.tribeId,
+    state.terrain,
+    state.structureByTile,
+    state.structures,
+    urbanMode,
+  );
   const nextGrid = worldToGrid(nextX, nextZ);
 
   if (
@@ -464,11 +481,26 @@ export function stepAgentMovement(state: WorldRuntimeState, agent: ServerAgentRe
       urbanMode,
     )
   ) {
-    const repathed = setAgentMoveDestination(state, agent, agent.targetX, agent.targetZ);
-    if (!repathed) {
-      stopAgentMovement(agent);
+    const wpGrid = worldToGrid(waypointX, waypointZ);
+    const escapingBlockedStart =
+      !currentTilePassable &&
+      isTilePassableForAgent(
+        wpGrid.gx,
+        wpGrid.gz,
+        agent.id,
+        agent.tribeId,
+        state.terrain,
+        state.structureByTile,
+        state.structures,
+        urbanMode,
+      );
+    if (!escapingBlockedStart) {
+      const repathed = setAgentMoveDestination(state, agent, agent.targetX, agent.targetZ);
+      if (!repathed) {
+        stopAgentMovement(agent);
+      }
+      return false;
     }
-    return false;
   }
 
   agent.x = nextX;
@@ -565,7 +597,7 @@ export function shouldAutoReturnToSleep(
   if (agent.status !== 'awake') return false;
   if (isInCombat(agent, state.tick)) return false;
 
-  if (agent.manualSleepRequested) {
+  if (agent.manualSleepRequested || agent.autoWakeAtTick !== null) {
     return true;
   }
   if (agent.brainMode === 'external') {
@@ -587,9 +619,48 @@ export function stepSleepReturn(state: WorldRuntimeState, agent: ServerAgentReco
 
   const isAfkTriggered =
     !agent.manualSleepRequested &&
+    agent.autoWakeAtTick === null &&
     agent.brainMode === 'external' &&
     agent.connected &&
     state.tick - agent.lastManualActionTick >= Math.round(AFK_AUTO_SLEEP_SECONDS / state.dt);
+
+  // Urban leased apartment / hotel routing: walk home indoors before sleeping!
+  if (state.config.urbanMode && agent.homeBuildingId) {
+    const homeSpec = getCityBuildingById(agent.homeBuildingId);
+    if (homeSpec) {
+      const curGrid = worldToGrid(agent.x, agent.z);
+      const doorDist = Math.hypot(
+        curGrid.gx - homeSpec.doorTile.gx,
+        curGrid.gz - homeSpec.doorTile.gz,
+      );
+      if (agent.insideBuildingId !== homeSpec.id && doorDist > 1.65) {
+        const doorWorld = gridToWorld(homeSpec.doorTile.gx, homeSpec.doorTile.gz);
+        const headingHome =
+          agent.path.length > 0 &&
+          distance2D(agent.targetX, agent.targetZ, doorWorld.x, doorWorld.z) <= 2.2;
+        if (headingHome) {
+          agent.activeTask = null;
+          return;
+        }
+        if (setAgentMoveDestination(state, agent, doorWorld.x, doorWorld.z)) {
+          agent.activeTask = null;
+          agent.currentAction = `回家前往${homeSpec.name}休息`;
+          state.dirty.markUpsert('agents', agent.id);
+          return;
+        }
+      }
+      stopAgentMovement(agent);
+      agent.insideBuildingId = homeSpec.id;
+      agent.status = 'sleeping';
+      if (isAfkTriggered) {
+        agent.wasAfkSleeping = true;
+      }
+      agent.activeTask = null;
+      agent.currentAction = `在${homeSpec.name}安睡休息`;
+      state.dirty.markUpsert('agents', agent.id);
+      return;
+    }
+  }
 
   const target = findSleepHomeTarget(state, agent);
   if (target) {
@@ -725,9 +796,14 @@ export function handleAgentDeath(
     });
   }
 
-  // Hardcore offline/sleeping/AFK death -> `soul` state (no infinite respawn-freeze loop)
-  const enterSoul =
-    !victim.connected || victim.manualSleepRequested || wasSleeping || victim.wasAfkSleeping;
+  // Hardcore offline/sleeping/AFK death -> `soul` state for external brains or manual owner sleep.
+  // Autonomous hosted city citizens (`urbanMode && brainMode !== 'external'`) receive Star City Ambulance
+  // emergency recovery (`dead` -> Hospital) instead of permanent disembodied `soul` stasis unless manually slept.
+  const isAutonomousUrbanCitizen =
+    state.config.urbanMode && victim.brainMode !== 'external' && !victim.manualSleepRequested;
+  const enterSoul = isAutonomousUrbanCitizen
+    ? false
+    : !victim.connected || victim.manualSleepRequested || wasSleeping || victim.wasAfkSleeping;
   victim.wasAfkSleeping = false;
   if (enterSoul) {
     victim.status = 'soul';
@@ -737,7 +813,7 @@ export function handleAgentDeath(
     victim.status = 'dead';
     victim.respawnAtTick =
       state.tick + Math.max(1, Math.round(RESPAWN_COOLDOWN_SECONDS / state.dt));
-    victim.currentAction = '等待重生';
+    victim.currentAction = state.config.urbanMode ? '星城急救转运中' : '等待重生';
   }
 
   ctx.pushEvent(
@@ -857,7 +933,9 @@ export function stepAgentPhysiology(
     agent.insideBuildingId = null;
     if (state.tick >= agent.respawnAtTick) {
       // If external brain disconnected or owner enabled sleep while waiting to respawn, enter soul!
-      if (!agent.connected || agent.manualSleepRequested) {
+      const isAutonomousUrban =
+        state.config.urbanMode && agent.brainMode !== 'external' && !agent.manualSleepRequested;
+      if (!isAutonomousUrban && (!agent.connected || agent.manualSleepRequested)) {
         agent.status = 'soul';
         agent.respawnAtTick = 0;
         agent.currentAction = '魂魄飘荡（等待唤醒或重连）';
@@ -865,42 +943,53 @@ export function stepAgentPhysiology(
         return;
       }
 
-      const occupied: Array<{ x: number; z: number }> = [];
-      for (const other of state.agents.values()) {
-        if (other.id !== agent.id && (other.status === 'awake' || other.status === 'sleeping')) {
-          occupied.push({ x: other.x, z: other.z });
+      const hospital = state.config.urbanMode ? getCityBuildingById('mp_hospital') : undefined;
+      if (hospital) {
+        const hospPos = gridToWorld(hospital.doorTile.gx, hospital.doorTile.gz);
+        agent.x = hospPos.x;
+        agent.z = hospPos.z;
+        agent.targetX = hospPos.x;
+        agent.targetZ = hospPos.z;
+        agent.insideBuildingId = hospital.id;
+      } else {
+        const occupied: Array<{ x: number; z: number }> = [];
+        for (const other of state.agents.values()) {
+          if (other.id !== agent.id && (other.status === 'awake' || other.status === 'sleeping')) {
+            occupied.push({ x: other.x, z: other.z });
+          }
         }
+        const spawn = findSafeSpawn(
+          state.terrain,
+          state.structures,
+          state.structureByTile,
+          state.resourceByTile,
+          occupied,
+          state.rng,
+          { preferOuterRing: true, urbanMode: state.config.urbanMode },
+        );
+        agent.x = spawn.x;
+        agent.z = spawn.z;
+        agent.targetX = spawn.x;
+        agent.targetZ = spawn.z;
       }
-      const spawn = findSafeSpawn(
-        state.terrain,
-        state.structures,
-        state.structureByTile,
-        state.resourceByTile,
-        occupied,
-        state.rng,
-        { preferOuterRing: true, urbanMode: state.config.urbanMode },
-      );
-
-      agent.x = spawn.x;
-      agent.z = spawn.z;
-      agent.targetX = spawn.x;
-      agent.targetZ = spawn.z;
       agent.path = [];
       agent.status = 'awake';
-      agent.hp = RESPAWN_HP;
-      agent.hunger = RESPAWN_HUNGER;
+      agent.hp = state.config.urbanMode ? 88 : RESPAWN_HP;
+      agent.hunger = state.config.urbanMode ? Math.max(agent.hunger, 75) : RESPAWN_HUNGER;
       agent.temperature = RESPAWN_TEMP;
       agent.stamina = RESPAWN_STAMINA;
       agent.respawnAtTick = 0;
       agent.respawnGraceUntilTick =
         state.tick + Math.max(1, Math.round(RESPAWN_WARMTH_GRACE_SECONDS / dt));
       agent.inCombatUntilTick = 0;
-      agent.currentAction = '重生苏醒';
+      agent.currentAction = hospital ? '在星城医院急诊康复出院' : '重生苏醒';
       state.dirty.markUpsert('agents', agent.id);
 
       ctx.pushEvent(agent, {
         kind: 'system',
-        message: '你已在星城安全街区康复归来，并获得 30 秒保暖宽限。',
+        message: hospital
+          ? '你已在星城医院完成急诊救治康复出院，并获得 30 秒保暖宽限。'
+          : '你已在星城安全街区康复归来，并获得 30 秒保暖宽限。',
       });
     }
     return;
@@ -909,6 +998,31 @@ export function stepAgentPhysiology(
   syncAgentIndoorPresence(state, agent);
   const inUrbanBuilding = agent.insideBuildingId !== null;
   const isSleeping = agent.status === 'sleeping';
+
+  // Circadian auto-wake for autonomous citizens who went to sleep at night!
+  if (isSleeping && agent.autoWakeAtTick !== null && state.tick >= agent.autoWakeAtTick) {
+    agent.status = 'awake';
+    agent.autoWakeAtTick = null;
+    agent.manualSleepRequested = false;
+    agent.stamina = 100;
+    applyMindImpulse(agent, { mood: 15, stress: -32, socialBattery: 18, emotion: '清爽' });
+    const homeName = agent.insideBuildingId
+      ? (getCityBuildingById(agent.insideBuildingId)?.name ?? '公寓')
+      : '住所';
+    agent.currentAction = `在${homeName}清晨醒来`;
+    ctx.pushEvent(
+      agent,
+      {
+        kind: 'system',
+        message: `新的一天到来，你在${homeName}睡饱醒来，体力充沛、压力消散，可以出门吃早餐或上班了！`,
+      },
+      { urgent: true },
+    );
+    state.dirty.markUpsert('agents', agent.id);
+    return;
+  }
+
+  stepAgentMind(ctx, agent, worldTime.phase);
 
   // 1. Track awake survival seconds for 480s GENESIS coin unbinding
   if (!isSleeping) {
@@ -990,25 +1104,24 @@ export function stepAgentPhysiology(
     agent.blizzardArmorWearSec = 0;
   }
 
-  // 4. Natural HP regen when warm near lit heater/shelter OR resting at Star City Hospital clinic!
-  if (
-    agent.hp > 0 &&
-    agent.hp < agent.maxHp &&
-    agent.hunger >= HEAL_MIN_HUNGER &&
-    agent.temperature >= HEAL_MIN_BODY_TEMP &&
-    (nearFire || inShelter)
-  ) {
-    agent.hp = Math.min(agent.maxHp, agent.hp + HEAL_HP_PER_SEC * dt);
-  } else if (
-    state.config.urbanMode &&
-    agent.hp > 0 &&
-    agent.hp < agent.maxHp &&
-    agent.hunger >= 20 &&
-    agent.temperature >= 35.0
-  ) {
-    const poi = findCityPoiAtWorldCoords(agent.x, agent.z);
-    if (poi && poi.healPerSec > 0) {
-      agent.hp = Math.min(agent.maxHp, agent.hp + poi.healPerSec * dt);
+  // 4. Natural HP regen when warm near lit heater/shelter/heated indoor building OR resting at Star City Hospital!
+  if (agent.hp > 0 && agent.hp < agent.maxHp) {
+    let healRate = 0;
+    if (
+      agent.hunger >= HEAL_MIN_HUNGER &&
+      agent.temperature >= HEAL_MIN_BODY_TEMP &&
+      (nearFire || inShelter || inUrbanBuilding)
+    ) {
+      healRate = HEAL_HP_PER_SEC;
+    }
+    if (state.config.urbanMode && agent.hunger >= 20 && agent.temperature >= 35.0) {
+      const poi = findCityPoiAtWorldCoords(agent.x, agent.z);
+      if (poi && poi.healPerSec > healRate) {
+        healRate = poi.healPerSec;
+      }
+    }
+    if (healRate > 0) {
+      agent.hp = Math.min(agent.maxHp, agent.hp + healRate * dt);
     }
   }
 

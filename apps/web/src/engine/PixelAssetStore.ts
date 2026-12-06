@@ -187,21 +187,89 @@ const EMISSIVE_KEYS: readonly PixelAssetKey[] = [
 
 export const VISITOR_PORTRAIT_URL = '/assets/modern/portraits/visitor.png';
 
-const PORTRAIT_FALLBACK_POOL: readonly string[] = [
-  '/assets/modern/portraits/lin_zhiyuan.png',
-  '/assets/modern/portraits/su_qinghe.png',
-  '/assets/modern/portraits/lu_chenzhou.png',
-  '/assets/modern/portraits/zhou_mingxuan.png',
-  '/assets/modern/portraits/lei_zhenyue.png',
-  '/assets/modern/portraits/chiya_k.png',
-  '/assets/modern/portraits/shi_yanchuan.png',
-  '/assets/modern/portraits/gu_yinghuo.png',
+const MODERN_STUDIO_PALETTES: ReadonlyArray<readonly [string, string, string]> = [
+  ['#0f2942', '#1d4ed8', '#38bdf8'],
+  ['#1f2937', '#334155', '#facc15'],
+  ['#133a32', '#0d9488', '#5eead4'],
+  ['#2b193d', '#6d28d9', '#c4b5fd'],
+  ['#3b1d2a', '#be185d', '#f9a8d4'],
+  ['#3a2512', '#b45309', '#fcd34d'],
+  ['#172554', '#0369a1', '#7dd3fc'],
+  ['#1e293b', '#0f766e', '#34d399'],
 ];
 
-/** Returns the HD-2D pixel portrait URL dynamically hashed for any Star City citizen (zero hardcoded NPC names). */
+const AVATAR_DATA_URL_CACHE = new Map<string, string>();
+
+function buildSvgFallbackAvatar(name: string, paletteIdx: number): string {
+  const [bg0, bg1, ring] =
+    MODERN_STUDIO_PALETTES[paletteIdx % MODERN_STUDIO_PALETTES.length] ??
+    MODERN_STUDIO_PALETTES[0]!;
+  const ch = Array.from(name.trim())[0] ?? '星';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bg0}"/><stop offset="100%" stop-color="${bg1}"/></linearGradient></defs><rect width="64" height="64" rx="10" fill="url(#g)"/><rect x="2" y="2" width="60" height="60" rx="8" fill="none" stroke="${ring}" stroke-opacity="0.55" stroke-width="2"/><text x="32" y="39" font-family="sans-serif" font-size="24" font-weight="700" fill="#f8fafc" text-anchor="middle">${ch}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+/**
+ * Generates a razor-sharp 64x64 modern pixel bust portrait cropped directly from the citizen's
+ * live `folk_32x32.png` urban character sprite (`imageSmoothingEnabled = false`), eliminating
+ * legacy medieval portraits while keeping 1:1 visual identity between street sprites and UI cards.
+ */
 export function getAgentPortraitUrl(name: string, agentId?: string): string {
-  const idx = hashAgentToFolkIndex(agentId && agentId.length > 0 ? agentId : name.trim());
-  return PORTRAIT_FALLBACK_POOL[idx % PORTRAIT_FALLBACK_POOL.length] ?? VISITOR_PORTRAIT_URL;
+  const keySeed = agentId && agentId.length > 0 ? agentId : name.trim();
+  const folkIdx = hashAgentToFolkIndex(keySeed);
+  let paletteHash = 0;
+  for (let i = 0; i < keySeed.length; i += 1) {
+    paletteHash = (paletteHash * 31 + keySeed.charCodeAt(i)) >>> 0;
+  }
+  const paletteIdx = paletteHash % MODERN_STUDIO_PALETTES.length;
+  const cacheKey = `${folkIdx}:${paletteIdx}`;
+  const cached = AVATAR_DATA_URL_CACHE.get(cacheKey);
+  if (cached) return cached;
+
+  if (typeof document === 'undefined') {
+    return buildSvgFallbackAvatar(name, paletteIdx);
+  }
+
+  const folkImg = sharedStore?.get('char_folk') ?? null;
+  if (!folkImg) {
+    // Trigger shared asset preload if not started yet; return crisp SVG until folk_32x32 decodes
+    getSharedPixelAssets();
+    return buildSvgFallbackAvatar(name, paletteIdx);
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return buildSvgFallbackAvatar(name, paletteIdx);
+  }
+
+  const [bg0, bg1, accent] = MODERN_STUDIO_PALETTES[paletteIdx] ?? MODERN_STUDIO_PALETTES[0]!;
+  const grad = ctx.createLinearGradient(0, 0, 64, 64);
+  grad.addColorStop(0, bg0);
+  grad.addColorStop(1, bg1);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 64);
+
+  // Subtle modern skyline grid accent behind bust
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+  ctx.fillRect(6, 42, 52, 2);
+  ctx.fillStyle = accent;
+  ctx.globalAlpha = 0.22;
+  ctx.beginPath();
+  ctx.arc(32, 36, 22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  ctx.imageSmoothingEnabled = false;
+  const rect = getFolkSpriteRect(folkIdx, 'down', 1);
+  // Crop head & upper torso (sy+1 .. sy+25) and upscale crisp 2.3x centered in frame
+  ctx.drawImage(folkImg, rect.sx + 2, rect.sy + 1, 28, 25, 4, 6, 56, 54);
+
+  const dataUrl = canvas.toDataURL('image/png');
+  AVATAR_DATA_URL_CACHE.set(cacheKey, dataUrl);
+  return dataUrl;
 }
 
 const ASSET_URLS: Record<PixelAssetKey, string> = {

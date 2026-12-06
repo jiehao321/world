@@ -6,6 +6,7 @@ import {
   createInitialSkills,
   normalizeNameForUniqueness,
   type AgentAppearance,
+  type AgentMindState,
   type AgentPersonality,
   type AgentSkills,
   type AgentStatus,
@@ -66,6 +67,7 @@ import {
   type WorldPersister,
   type WorldRuntimeState,
 } from '../world/types.js';
+import { createInitialMindState, enrichCitizenPersonality } from '../world/psychology.js';
 
 const CURRENT_SCHEMA_VERSION = 1;
 
@@ -76,6 +78,7 @@ interface PersistedAgentStateJson {
   foodWarmthUntilTick: number;
   blizzardArmorWearSec: number;
   wasAfkSleeping: boolean;
+  autoWakeAtTick?: number | null;
   sleepStructureId: string | null;
   lastManualActionTick: number;
   offlineSinceTick: number | null;
@@ -102,6 +105,7 @@ interface PersistedAgentStateJson {
   lastShiftTick?: number;
   shiftsCompleted?: number;
   dailyPlan?: string;
+  mind?: AgentMindState;
   equippedWeaponSlotId: string | null;
   equippedWeapon: ItemId | null;
   equippedArmorSlotId: string | null;
@@ -966,6 +970,7 @@ export class SqliteWorldStorage implements WorldPersister {
       orderEscrow: Object.fromEntries(state.orderEscrow.entries()),
       marketClaims: Object.fromEntries(state.marketClaims.entries()),
       contractEscrow: Object.fromEntries(state.contractEscrow.entries()),
+      recentMoments: state.recentCitizenMoments,
     };
     this.stmts.upsertMeta.run(
       continentId,
@@ -989,6 +994,7 @@ export class SqliteWorldStorage implements WorldPersister {
       foodWarmthUntilTick: agent.foodWarmthUntilTick,
       blizzardArmorWearSec: agent.blizzardArmorWearSec,
       wasAfkSleeping: agent.wasAfkSleeping,
+      autoWakeAtTick: agent.autoWakeAtTick,
       sleepStructureId: agent.sleepStructureId,
       lastManualActionTick: agent.lastManualActionTick,
       offlineSinceTick: agent.offlineSinceTick,
@@ -1015,6 +1021,7 @@ export class SqliteWorldStorage implements WorldPersister {
       lastShiftTick: agent.lastShiftTick,
       shiftsCompleted: agent.shiftsCompleted,
       dailyPlan: agent.dailyPlan,
+      mind: { ...agent.mind },
       equippedWeaponSlotId: agent.equippedWeaponSlotId,
       equippedWeapon: agent.equippedWeapon,
       equippedArmorSlotId: agent.equippedArmorSlotId,
@@ -1731,6 +1738,7 @@ export class SqliteWorldStorage implements WorldPersister {
         respawnAtTick: asNumber(row.respawn_at_tick, 0),
         respawnGraceUntilTick: asNumber(row.respawn_grace_until_tick, 0),
         manualSleepRequested: asNumber(row.manual_sleep_requested) === 1,
+        autoWakeAtTick: st.autoWakeAtTick ?? null,
         wasAfkSleeping: st.wasAfkSleeping ?? false,
         sleepStructureId: st.sleepStructureId ?? null,
         lastManualActionTick: st.lastManualActionTick ?? 0,
@@ -1789,15 +1797,20 @@ export class SqliteWorldStorage implements WorldPersister {
           cloakColor: '#8c3b2b',
           accentStyle: 'scarf',
         }),
-        personality: parseJson<AgentPersonality>(row.personality_json, {
-          archetype: '开拓者',
-          temperament: '沉着',
-          traits: ['谨慎'],
-          habits: ['日落生火'],
-          backstory: '荒野行者',
-          rebelliousness: 0.35,
-          thinkIntervalSec: 15,
-        }),
+        personality: enrichCitizenPersonality(
+          id,
+          name,
+          parseJson<AgentPersonality>(row.personality_json, {
+            archetype: '星城居民',
+            temperament: '沉着务实',
+            traits: ['谨慎'],
+            habits: ['关注街区动态'],
+            backstory: '星城居民',
+            rebelliousness: 0.35,
+            thinkIntervalSec: 15,
+          }),
+        ),
+        mind: st.mind ?? createInitialMindState(),
         lastThought: st.lastThought ?? '',
         recentThoughts: st.recentThoughts ?? [],
         memories: memoriesByAgent.get(id) ?? [],
