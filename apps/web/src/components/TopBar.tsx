@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
 import {
   BookOpen,
+  Building2,
   Cloud,
   CloudRain,
   CloudSnow,
-  Compass,
   KeyRound,
   Landmark,
   Moon,
@@ -90,11 +90,11 @@ export function TopBar({
       <div className="hud-island ink-bar">
         <div className="brand-mark">
           <div className="brand-crest">
-            <Compass size={13} />
+            <Building2 size={13} />
           </div>
           <div>
-            <div className="brand-title">WORLD 荒野纪元</div>
-            <div className="brand-subtitle">太南仙坊 · 凡人修仙开放界</div>
+            <div className="brand-title">WORLD · 像素星城</div>
+            <div className="brand-subtitle">PIXEL TOWN · 2.5D 现代都市 AI 小镇</div>
           </div>
         </div>
 
@@ -116,25 +116,25 @@ export function TopBar({
             type="button"
             className={`brass-readout brass-readout-btn ${rosterOpen ? 'active' : ''}`}
             onClick={() => setRosterOpen((v) => !v)}
-            title="展开诸天修士名册"
+            title="展开星城居民名录"
           >
-            <Users size={12} color="#7be3cf" />
+            <Users size={12} color="#38bdf8" />
             <span>
               公民 {counts.total}（清醒 {counts.awake}
-              {counts.sleeping > 0 ? ` / 打坐 ${counts.sleeping}` : ''}
-              {counts.soul > 0 ? ` / 元神 ${counts.soul}` : ''}）
+              {counts.sleeping > 0 ? ` / 休息 ${counts.sleeping}` : ''}
+              {counts.soul > 0 ? ` / 离线 ${counts.soul}` : ''}）
             </span>
           </button>
 
           {rosterOpen && (
             <div className="roster-dropdown ink-panel">
               <div className="roster-dropdown-head">
-                <span>诸天修士名录 ({sortedAgents.length})</span>
-                <span>点选附体观战</span>
+                <span>星城居民名录 ({sortedAgents.length})</span>
+                <span>点选跟随漫步</span>
               </div>
               {sortedAgents.length === 0 ? (
                 <div style={{ padding: 12, textAlign: 'center', color: 'var(--text-muted)' }}>
-                  暂无修士记录
+                  暂无居民记录
                 </div>
               ) : (
                 sortedAgents.map((agent) => {
@@ -173,7 +173,7 @@ export function TopBar({
                                 : 'badge-muted'
                         }`}
                       >
-                        气血 {Math.round(agent.hp)}
+                        活力 {Math.round(agent.hp)}
                       </span>
                     </button>
                   );
@@ -189,36 +189,36 @@ export function TopBar({
         </span>
       </div>
 
-      {/* Ultra-Slim Right World Action Strip */}
+      {/* Ultra-Slim Right City Action Strip */}
       <div className="hud-island ink-bar">
         <button
           type="button"
           className="btn-imperial"
           onClick={onResetCamera}
-          title="回到太南仙坊山门第一视角"
+          title="回到像素星城市中心"
         >
           <RotateCcw size={12} />
-          <span>山门</span>
+          <span>市中心</span>
         </button>
 
         <button type="button" className="btn-imperial" onClick={onOpenMarkets}>
           <Landmark size={12} />
-          <span>万宝楼</span>
+          <span>交易所</span>
         </button>
 
         <button type="button" className="btn-imperial" onClick={onOpenChronicles}>
           <BookOpen size={12} />
-          <span>天道志</span>
+          <span>城市志</span>
         </button>
 
         <button type="button" className="btn-imperial" onClick={onOpenExternalConnect}>
           <Plug size={12} />
-          <span>外接灵枢</span>
+          <span>外接 Agent</span>
         </button>
 
         <button type="button" className="btn-imperial-gold" onClick={onOpenCreateAgent}>
           <UserPlus size={12} />
-          <span>降临新修</span>
+          <span>新建居民</span>
         </button>
       </div>
     </header>

@@ -30,10 +30,10 @@ export function AgentPreview3D({ appearance, name }: AgentPreview3DProps) {
 
   return (
     <div className="preview-stage-card">
-      <div className="preview-stage-viewport" ref={hostRef} aria-label="3D 角色外观实时预览" />
+      <div className="preview-stage-viewport" ref={hostRef} aria-label="2.5D 像素角色外观预览" />
       <div className="preview-drag-hint">
         <RotateCw size={11} />
-        拖拽 360° 旋转
+        左右拖拽切换四向像素朝向
       </div>
       <div className="preview-stage-caption">
         <div className="preview-stage-name">{name.trim() || '未命名公民'}</div>
