@@ -131,7 +131,7 @@ const MCP_TOOLS = [
   {
     name: 'world_rules',
     description:
-      'Query World catalog & rulebooks: 16 blueprints, 25 items, 12 crafting recipes, 8 skills, 46 action types, error codes, and Standing Orders defaults.',
+      'Query World catalog & rulebooks: 16 blueprints, 25 items, 12 crafting recipes, 8 skills, 53 action types (including urban career, commute, work_shift, buy_urban_item, lease_home, publish_news), error codes, and Standing Orders defaults.',
     inputSchema: {
       type: 'object',
       properties: {

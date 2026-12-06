@@ -449,7 +449,7 @@ function buildGreetingMessage(
     return `${target.name}，正想找你做个简短街访呢——你对这届星城市长施政有什么看法？`;
   }
   if (flags.isRogue) {
-    return `${target.name}，晚上有空来赤鸦爵士酒馆喝一杯，城里的风声我这儿最灵通。`;
+    return `${target.name}，晚上有空来蓝调地下清吧喝一杯，城里的行业风声咱们好好聊聊。`;
   }
   if (flags.isFarmer) {
     return `${target.name}，早上好！晨光烘焙坊新出炉的黄油可颂特别香，记得趁热来尝尝呀。`;

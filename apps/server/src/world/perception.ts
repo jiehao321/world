@@ -335,6 +335,16 @@ export function buildAgentPerception(
       activeTask: self.activeTask ? { ...self.activeTask } : null,
       standingOrders: { ...self.standingOrders },
       currentAction: self.currentAction,
+      occupation:
+        self.occupation ||
+        resolveCitizenCivicProfile(self.name, self.id, self.personality.archetype).occupation,
+      homeBuildingId: self.homeBuildingId,
+      workBuildingId: self.workBuildingId,
+      insideBuildingId: self.insideBuildingId,
+      institutionId: self.institutionId,
+      jobId: self.jobId,
+      shiftWageSilver: self.shiftWageSilver,
+      dailyPlan: self.dailyPlan,
     },
     nearbyAgents,
     nearbyResources,
@@ -392,9 +402,9 @@ export function toPublicAgentSummary(
     ...(() => {
       const civic = resolveCitizenCivicProfile(agent.name, agent.id, agent.personality.archetype);
       return {
-        occupation: civic.occupation,
-        workBuildingId: civic.workBuildingId,
-        homeBuildingId: civic.homeBuildingId,
+        occupation: agent.occupation || civic.occupation,
+        workBuildingId: agent.workBuildingId ?? civic.workBuildingId,
+        homeBuildingId: agent.homeBuildingId ?? civic.homeBuildingId,
         insideBuildingId: agent.insideBuildingId,
       };
     })(),
@@ -510,6 +520,11 @@ export function toOwnerAgentDetail(
       .map((c) => ({ ...c })),
     pendingWhispersCount: agent.whispers.filter((w) => !w.delivered).length,
     whisperCooldownLeftSec: Number((whisperLeftTicks * state.dt).toFixed(1)),
+    institutionId: agent.institutionId,
+    jobId: agent.jobId,
+    shiftWageSilver: agent.shiftWageSilver,
+    shiftsCompleted: agent.shiftsCompleted,
+    dailyPlan: agent.dailyPlan,
     llmConfigured: agent.llmConfig !== null,
     ...(agent.llmConfig ? { llmModel: agent.llmConfig.model } : {}),
     circuitBreakerActive: agent.circuitBreakerActive,

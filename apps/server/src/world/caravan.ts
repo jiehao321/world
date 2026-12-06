@@ -63,7 +63,7 @@ export function spawnWildernessCaravan(
 
   // Prefer parking Express Caravan in the dedicated Downtown Express Bay (clear of newsstands & bus stops!)
   let downtownSlot: { gx: number; gz: number; x: number; z: number } | undefined;
-  if (!posOverride && state.config.seedInitialCitizens) {
+  if (!posOverride && state.config.urbanMode) {
     const candidates: ReadonlyArray<[number, number]> = [
       [27, 35],
       [28, 35],
@@ -90,7 +90,7 @@ export function spawnWildernessCaravan(
       state.resourceByTile,
       occupied,
       state.rng,
-      { preferOuterRing: false, urbanMode: state.config.seedInitialCitizens },
+      { preferOuterRing: false, urbanMode: state.config.urbanMode },
     );
 
   const id = state.idGen.next('crv');

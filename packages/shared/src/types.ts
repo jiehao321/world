@@ -82,7 +82,7 @@ export interface InventorySlot {
 }
 
 export type ChannelingActionKind =
-  'gather' | 'craft' | 'mint_coins' | 'build' | 'repair' | 'demolish';
+  'gather' | 'craft' | 'mint_coins' | 'build' | 'repair' | 'demolish' | 'work_shift';
 
 export interface ChannelingActionState {
   kind: ChannelingActionKind;
@@ -620,6 +620,11 @@ export interface OwnerAgentDetail extends PublicAgentSummary {
   activeContracts: ContractEntity[];
   pendingWhispersCount: number;
   whisperCooldownLeftSec: number;
+  institutionId?: string | null;
+  jobId?: string | null;
+  shiftWageSilver?: number;
+  shiftsCompleted?: number;
+  dailyPlan?: string;
   llmConfigured: boolean;
   llmModel?: string;
   circuitBreakerActive: boolean;
@@ -785,6 +790,14 @@ export interface PerceptionPacket {
     activeTask: ChannelingActionState | null;
     standingOrders: StandingOrders;
     currentAction: string;
+    occupation?: string;
+    homeBuildingId?: string | null;
+    workBuildingId?: string | null;
+    insideBuildingId?: string | null;
+    institutionId?: string | null;
+    jobId?: string | null;
+    shiftWageSilver?: number;
+    dailyPlan?: string;
   };
   nearbyAgents: NearbyAgentView[];
   nearbyResources: NearbyResourceView[];
@@ -1003,6 +1016,97 @@ export interface CityEconomyStats {
   downtownPresencePct: number;
 }
 
+export type UrbanInstitutionCategory =
+  'municipal' | 'finance' | 'healthcare' | 'security' | 'media' | 'food_retail' | 'corporate';
+
+export type UrbanItemCode =
+  | 'croissant'
+  | 'coffee'
+  | 'ramen'
+  | 'steak_meal'
+  | 'bento'
+  | 'energy_drink'
+  | 'craft_drink'
+  | 'medicine_kit';
+
+export interface UrbanVenueInventoryItem {
+  institutionId: string;
+  buildingId: string;
+  item: UrbanItemCode;
+  label: string;
+  stockQty: number;
+  maxStockQty: number;
+  unitPriceSilver: number;
+  hungerRestore: number;
+  hpRestore: number;
+  staminaRestore: number;
+}
+
+export interface UrbanInstitutionSummary {
+  id: string;
+  buildingId: string;
+  name: string;
+  category: UrbanInstitutionCategory;
+  treasurySilver: number;
+  taxRateBps: number;
+  dailySubsidySilver: number;
+  ownerAgentId: string | null;
+  totalRevenueSilver: number;
+  totalWagesPaidSilver: number;
+  inventory: UrbanVenueInventoryItem[];
+}
+
+export interface UrbanJobPosition {
+  id: string;
+  institutionId: string;
+  buildingId: string;
+  institutionName: string;
+  roleTitle: string;
+  shiftWageSilver: number;
+  shiftDurationTicks: number;
+  outputItem: UrbanItemCode | null;
+  outputQty: number;
+  maxHeadcount: number;
+  activeAgentIds: string[];
+}
+
+export interface UrbanLedgerEntry {
+  id: string;
+  tick: number;
+  day: number;
+  debitAccount: string;
+  creditAccount: string;
+  amountSilver: number;
+  taxSilver: number;
+  entryType: 'wage' | 'purchase' | 'rent' | 'tax_transfer' | 'press_fee' | 'stipend';
+  memo: string;
+}
+
+export interface UrbanNewsArticle {
+  id: string;
+  tick: number;
+  day: number;
+  authorAgentId: string;
+  authorName: string;
+  headline: string;
+  body: string;
+  category: 'headline' | 'economy' | 'politics' | 'social' | 'security';
+}
+
+export interface UrbanEconomySnapshot {
+  treasurySilver: number;
+  totalInstitutionalSilver: number;
+  totalEmployedCitizens: number;
+  openJobSlots: number;
+  totalWageVolumeSilver: number;
+  totalConsumptionVolumeSilver: number;
+  totalTaxCollectedSilver: number;
+  institutions: UrbanInstitutionSummary[];
+  jobs: UrbanJobPosition[];
+  recentLedger: UrbanLedgerEntry[];
+  recentArticles: UrbanNewsArticle[];
+}
+
 export interface CityPulseSnapshot {
   day: number;
   hour: number;
@@ -1023,6 +1127,7 @@ export interface CityPulseSnapshot {
   newspaper: DailyNewspaperEdition;
   election: MayorElectionState;
   economyStats: CityEconomyStats;
+  urbanEconomy?: UrbanEconomySnapshot;
   totals: {
     activeCitizens: number;
     structures: number;

@@ -63,6 +63,17 @@ export const TribeRoleSchema = z.enum(TRIBE_ROLES);
 export const ContractKindSchema = z.enum(CONTRACT_KINDS);
 export const CrimeKindSchema = z.enum(CRIME_KINDS);
 export const OnAttackedModeSchema = z.enum(ON_ATTACKED_MODES);
+export const URBAN_ITEM_CODES = [
+  'croissant',
+  'coffee',
+  'ramen',
+  'steak_meal',
+  'bento',
+  'energy_drink',
+  'craft_drink',
+  'medicine_kit',
+] as const;
+export const UrbanItemCodeSchema = z.enum(URBAN_ITEM_CODES);
 
 const IdStringSchema = z.string().trim().min(1).max(64);
 const OwnerSecretSchema = z.string().trim().min(8).max(256);
@@ -343,6 +354,14 @@ export const DeleteAgentRequestSchema = z.object({
   ownerSecret: OwnerSecretSchema,
 });
 export type DeleteAgentRequest = z.infer<typeof DeleteAgentRequestSchema>;
+
+export const RegisterExternalAgentRequestSchema = z.object({
+  name: z.string().trim().min(2, '名字至少 2 个字').max(20, '名字最多 20 个字'),
+  appearance: AgentAppearanceSchema.optional(),
+  personality: AgentPersonalitySchema.optional(),
+  standingOrders: StandingOrdersSchema.optional(),
+});
+export type RegisterExternalAgentRequest = z.infer<typeof RegisterExternalAgentRequestSchema>;
 
 export const ChroniclesQuerySchema = z.object({
   cursor: z.string().trim().min(1).max(64).optional(),
@@ -640,6 +659,39 @@ const AgentActionUnionSchema = z.discriminatedUnion('type', [
     structureId: IdStringSchema,
     title: z.string().trim().min(2).max(LAW_TITLE_MAX_LENGTH),
     text: z.string().trim().min(4).max(LAW_TEXT_MAX_LENGTH),
+  }),
+
+  // 8. Modern Urban Metropolis Career, Commute, Consumption, Housing & Media (7)
+  z.object({
+    type: z.literal('commute_building'),
+    buildingId: IdStringSchema,
+  }),
+  z.object({
+    type: z.literal('leave_building'),
+  }),
+  z.object({
+    type: z.literal('apply_job'),
+    institutionId: IdStringSchema,
+    roleTitle: z.string().trim().min(1).max(40).optional(),
+  }),
+  z.object({
+    type: z.literal('work_shift'),
+  }),
+  z.object({
+    type: z.literal('buy_urban_item'),
+    buildingId: IdStringSchema.optional(),
+    item: UrbanItemCodeSchema,
+    qty: z.number().int().min(1).max(20).default(1),
+  }),
+  z.object({
+    type: z.literal('lease_home'),
+    buildingId: IdStringSchema,
+  }),
+  z.object({
+    type: z.literal('publish_news'),
+    headline: z.string().trim().min(4).max(60),
+    body: z.string().trim().min(8).max(280),
+    category: z.enum(['headline', 'economy', 'politics', 'social', 'security']).default('social'),
   }),
 ]);
 

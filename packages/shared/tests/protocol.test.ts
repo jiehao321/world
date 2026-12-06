@@ -199,11 +199,24 @@ const VALID_ACTION_FIXTURES: Record<AgentActionType, AgentAction> = {
     title: '铁炉第一法典',
     text: '城内交易统一按 5% 纳税归入部落金库。',
   },
+  // 8. Modern Urban Metropolis Career, Commute, Consumption, Housing & Media (7)
+  commute_building: { type: 'commute_building', buildingId: 'mp_cafe' },
+  leave_building: { type: 'leave_building' },
+  apply_job: { type: 'apply_job', institutionId: 'mp_cafe', roleTitle: '首席咖啡师' },
+  work_shift: { type: 'work_shift' },
+  buy_urban_item: { type: 'buy_urban_item', buildingId: 'mp_cafe', item: 'coffee', qty: 1 },
+  lease_home: { type: 'lease_home', buildingId: 'mp_apt_tan_sw' },
+  publish_news: {
+    type: 'publish_news',
+    headline: '星城早盘快讯：商业街咖啡与现烤可颂热销',
+    body: '今日晨间多位新入住市民前往手冲咖啡馆与烘焙工坊打卡消费，城市内需稳步升温。',
+    category: 'economy',
+  },
 };
 
-describe('shared v2 protocol schemas: all 46 actions & WS/REST frames', () => {
-  it('validates all 46 canonical AgentAction variants', () => {
-    expect(Object.keys(VALID_ACTION_FIXTURES)).toHaveLength(46);
+describe('shared v2 protocol schemas: all 53 actions & WS/REST frames', () => {
+  it('validates all 53 canonical AgentAction variants', () => {
+    expect(Object.keys(VALID_ACTION_FIXTURES)).toHaveLength(53);
     for (const actionType of AGENT_ACTION_TYPES) {
       const fixture = VALID_ACTION_FIXTURES[actionType];
       const parsed = AgentActionSchema.safeParse(fixture);

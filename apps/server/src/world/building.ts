@@ -140,7 +140,7 @@ function validateBuildPreconditions(
     };
   }
 
-  if (state.config.seedInitialCitizens && isUrbanNoBuildZone(gx, gz, blueprint)) {
+  if (state.config.urbanMode && isUrbanNoBuildZone(gx, gz, blueprint)) {
     return {
       ok: false,
       code: ERROR_CODES.BUILD_FORBIDDEN,
