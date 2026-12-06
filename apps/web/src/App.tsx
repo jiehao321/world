@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type OwnerAgentDetail, type PublicAgentSummary } from '@world/shared';
 import { ChroniclePanel } from './components/ChroniclePanel.js';
+import { CitizenDock } from './components/CitizenDock.js';
 import { CreateAgentModal } from './components/CreateAgentModal.js';
 import { ExternalConnectModal } from './components/ExternalConnectModal.js';
 import { InspectorDrawer } from './components/InspectorDrawer.js';
+import { LiveFeedOverlay } from './components/LiveFeedOverlay.js';
 import { MarketPanel } from './components/MarketPanel.js';
 import { Minimap } from './components/Minimap.js';
 import { TopBar } from './components/TopBar.js';
@@ -248,6 +250,8 @@ export function App() {
         onOpenChronicles={() => setActiveModal('chronicles')}
       />
 
+      <LiveFeedOverlay worldState={worldState} onFlyTo={handleFlyTo} />
+
       <Minimap
         worldState={worldState}
         selectedEntity={selectedEntity}
@@ -255,9 +259,13 @@ export function App() {
         onFlyTo={handleFlyTo}
       />
 
-      <div className="controls-hint glass-panel">
-        左键拖拽旋转 · 右键平移 · 滚轮缩放 · WASD / 方向键漫游 · 点击 3D 公民/建筑/商队查看详情
-      </div>
+      <CitizenDock
+        worldState={worldState}
+        selectedEntity={selectedEntity}
+        followAgentId={followAgentId}
+        ownedAgentIds={ownedAgentIds}
+        onSelectAgent={handleSelectAgentFromRoster}
+      />
 
       <InspectorDrawer
         worldState={worldState}

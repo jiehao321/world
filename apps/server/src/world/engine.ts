@@ -1,10 +1,12 @@
 import {
   AgentActionSchema,
+  CAMPFIRE_INITIAL_FUEL,
   DEFAULT_STANDING_ORDERS,
   ERROR_CODES,
   GENESIS_BIND_ACTIVE_SECONDS,
   GENESIS_MINT_MARK,
   GENESIS_STIPEND_SILVER,
+  GRID_SIZE,
   INTERACT_RADIUS,
   ITEM_META,
   LOOT_TTL_SECONDS,
@@ -14,6 +16,7 @@ import {
   MAX_STAMINA,
   NORMAL_BODY_TEMP,
   OBSERVER_BROADCAST_MS,
+  SPAWN_NO_BUILD_RADIUS,
   STALE_TICK_MAX_COMBAT,
   STALE_TICK_MAX_NON_COMBAT,
   THOUGHT_MAX_LENGTH,
@@ -23,12 +26,15 @@ import {
   createInitialSkills,
   createUlidGenerator,
   distance2D,
+  getBlueprint,
+  gridToWorld,
   normalizeNameForUniqueness,
   sanitizeWorldText,
   type ActionResult,
   type AgentAction,
   type AgentAppearance,
   type AgentPersonality,
+  type BlueprintId,
   type BrainMode,
   type CaravanEntity,
   type ChronicleEntry,
@@ -437,8 +443,9 @@ export class WorldEngine {
     this.flushSafe();
 
     if (this.state.config.seedInitialCitizens) {
+      const seededAgents: ServerAgentRecord[] = [];
       for (const spec of SEED_CITIZENS) {
-        this.createAgent({
+        const created = this.createAgent({
           name: spec.name,
           brainMode: 'hosted_heuristic',
           appearance: spec.appearance,
@@ -446,7 +453,203 @@ export class WorldEngine {
           standingOrders: spec.standingOrders,
           starterItems: spec.starterItems,
         });
+        seededAgents.push(created.agent);
       }
+      this.seedStarterCityState(seededAgents);
+      this.flushSafe();
+    }
+  }
+
+  /**
+   * Establishes the historic riverside medieval starter settlement ("河津自由城邦") beside the
+   * central stone river crossing so autonomous pioneers begin inside a living city-state
+   * (zero minted coins added — exact monetary conservation preserved).
+   */
+  private seedStarterCityState(seededAgents: readonly ServerAgentRecord[]): void {
+    const terrain = this.state.terrain;
+    const fords = terrain.summary.fords;
+    if (fords.length === 0 || seededAgents.length === 0) return;
+
+    const midFord = fords[Math.floor(fords.length / 2)]!;
+    const isBuildableLand = (gx: number, gz: number): boolean => {
+      if (gx < 6 || gx > GRID_SIZE - 7 || gz < 6 || gz > GRID_SIZE - 7) return false;
+      if (terrain.getBiome(gx, gz) === 'river' || terrain.isFord(gx, gz)) return false;
+      if (this.state.structureByTile.has(tileKey(gx, gz))) return false;
+      const wp = gridToWorld(gx, gz);
+      if (
+        distance2D(wp.x, wp.z, terrain.spawnAnchor.x, terrain.spawnAnchor.z) < SPAWN_NO_BUILD_RADIUS
+      ) {
+        return false;
+      }
+      return true;
+    };
+
+    // Locate spacious bank plaza beside central bridge (preferring west bank, fallback east)
+    let hubGx = midFord.gx - 5;
+    let hubGz = midFord.gz;
+    let bestHubScore = -1;
+    for (const side of [-5, 5, -6, 6] as const) {
+      for (const dz of [0, -3, 3, -5, 5] as const) {
+        const cx = midFord.gx + side;
+        const cz = midFord.gz + dz;
+        let landCount = 0;
+        for (let oz = -3; oz <= 3; oz += 1) {
+          for (let ox = -3; ox <= 3; ox += 1) {
+            if (isBuildableLand(cx + ox, cz + oz)) landCount += 1;
+          }
+        }
+        if (landCount > bestHubScore) {
+          bestHubScore = landCount;
+          hubGx = cx;
+          hubGz = cz;
+        }
+      }
+    }
+
+    const byName = (name: string): ServerAgentRecord =>
+      seededAgents.find((a) => a.name === name) ?? seededAgents[0]!;
+    const smith = byName('铁砧·林');
+    const farmer = byName('青禾');
+    const hunter = byName('孤狼·朔');
+    const merchant = byName('算盘·周');
+    const warden = byName('霜盾·雷');
+
+    const findSlotNear = (
+      targetGx: number,
+      targetGz: number,
+    ): { gx: number; gz: number } | null => {
+      for (let r = 0; r <= 4; r += 1) {
+        for (let dz = -r; dz <= r; dz += 1) {
+          for (let dx = -r; dx <= r; dx += 1) {
+            if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+            const gx = targetGx + dx;
+            const gz = targetGz + dz;
+            if (isBuildableLand(gx, gz)) return { gx, gz };
+          }
+        }
+      }
+      return null;
+    };
+
+    const plan: ReadonlyArray<{
+      blueprint: BlueprintId;
+      dx: number;
+      dz: number;
+      owner: ServerAgentRecord;
+      bankName?: string;
+    }> = [
+      { blueprint: 'market_hall', dx: 0, dz: -2, owner: merchant },
+      { blueprint: 'bank', dx: 3, dz: 0, owner: merchant, bankName: '河津通商钱庄' },
+      { blueprint: 'treasury', dx: -3, dz: 1, owner: warden },
+      { blueprint: 'watchtower', dx: 3, dz: 2, owner: warden },
+      { blueprint: 'mint', dx: -3, dz: -3, owner: smith },
+      { blueprint: 'workbench', dx: -1, dz: -4, owner: smith },
+      { blueprint: 'shop_stall', dx: -2, dz: -1, owner: merchant },
+      { blueprint: 'price_board', dx: 2, dz: -1, owner: merchant },
+      { blueprint: 'campfire', dx: 0, dz: 0, owner: farmer },
+      { blueprint: 'law_stele', dx: 0, dz: 2, owner: warden },
+      { blueprint: 'shelter', dx: -3, dz: 3, owner: farmer },
+      { blueprint: 'shelter', dx: 2, dz: -4, owner: smith },
+      { blueprint: 'shelter', dx: -4, dz: -1, owner: hunter },
+      { blueprint: 'farm_plot', dx: -2, dz: 4, owner: farmer },
+      { blueprint: 'farm_plot', dx: 1, dz: 4, owner: farmer },
+    ];
+
+    let marketHallId: string | null = null;
+    const worldTime = this.getWorldTime();
+
+    for (const item of plan) {
+      const slot = findSlotNear(hubGx + item.dx, hubGz + item.dz);
+      if (!slot) continue;
+      const key = tileKey(slot.gx, slot.gz);
+
+      // Clear any natural resource sitting directly under the civic building footprint
+      const resId = this.state.resourceByTile.get(key);
+      if (resId) {
+        this.state.resources.delete(resId);
+        this.state.resourceByTile.delete(key);
+        this.state.dirty.markDelete('resources', resId);
+      }
+
+      const bp = getBlueprint(item.blueprint);
+      const pos = gridToWorld(slot.gx, slot.gz);
+      const structId = this.state.idGen.next('str');
+      if (item.blueprint === 'market_hall') {
+        marketHallId = structId;
+      }
+
+      const structure: StructureEntity = {
+        id: structId,
+        blueprint: item.blueprint,
+        gx: slot.gx,
+        gz: slot.gz,
+        x: pos.x,
+        z: pos.z,
+        hp: bp.maxHp,
+        maxHp: bp.maxHp,
+        ownerId: item.owner.id,
+        ownerName: item.owner.name,
+        tribeId: item.owner.tribeId,
+        locked: false,
+        gateOpen: false,
+        lit: item.blueprint === 'campfire',
+        fuel: item.blueprint === 'campfire' ? CAMPFIRE_INITIAL_FUEL : 0,
+        inventory: [],
+        ...(item.blueprint === 'shop_stall' ? { shopListings: [] } : {}),
+        ...(item.blueprint === 'bank'
+          ? {
+              bankState: {
+                bankId: structId,
+                name: item.bankName ?? `${item.owner.name}钱庄`,
+                ownerId: item.owner.id,
+                tribeId: item.owner.tribeId,
+                issuedSilverNotes: 0,
+                issuedGoldNotes: 0,
+                insolvent: false,
+                defaultedAtTick: null,
+              },
+            }
+          : {}),
+        linkedMarketId: item.blueprint === 'price_board' ? marketHallId : null,
+        lienContractId: null,
+        lawId: null,
+        createdDay: worldTime.day,
+        lastDecayDay: worldTime.day,
+      };
+
+      this.state.structures.set(structId, structure);
+      this.state.structureByTile.set(key, structId);
+      this.state.structureExtra.set(structId, {
+        campfireBurnSec: 0,
+        farmGrowSec: 0,
+        lastTowerFireTick: -1000,
+      });
+      this.state.dirty.markUpsert('structures', structId);
+    }
+
+    // Gather pioneer citizens onto open cobblestone lanes & plaza squares around the settlement
+    const streetOffsets: ReadonlyArray<[number, number]> = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [1, -1],
+      [-1, 1],
+      [2, 1],
+      [-2, 2],
+      [0, -1],
+    ];
+    for (let i = 0; i < seededAgents.length; i += 1) {
+      const agent = seededAgents[i]!;
+      const [ox, oz] = streetOffsets[i % streetOffsets.length]!;
+      const openTile = findSlotNear(hubGx + ox, hubGz + oz);
+      if (!openTile) continue;
+      const wp = gridToWorld(openTile.gx, openTile.gz);
+      agent.x = wp.x;
+      agent.z = wp.z;
+      agent.targetX = wp.x;
+      agent.targetZ = wp.z;
+      agent.path = [];
+      this.state.dirty.markUpsert('agents', agent.id);
     }
   }
 

@@ -12,6 +12,7 @@ import { type SelectedEntity, type WorldState } from '../store/worldStore.js';
 import { AgentRenderer } from './AgentRenderer.js';
 import { disposeMaterial } from './dispose.js';
 import { InputPicker } from './InputPicker.js';
+import { createMedievalTexturePack, type MedievalTexturePack } from './MedievalTextures.js';
 import { StructureRenderer } from './StructureRenderer.js';
 import { TerrainMesh } from './TerrainMesh.js';
 
@@ -31,7 +32,8 @@ interface FlyToAnimation {
 }
 
 interface AtmospherePreset {
-  sky: THREE.Color;
+  skyZenith: THREE.Color;
+  skyHorizon: THREE.Color;
   fog: THREE.Color;
   fogDensity: number;
   hemiSky: THREE.Color;
@@ -40,60 +42,116 @@ interface AtmospherePreset {
   sunColor: THREE.Color;
   sunIntensity: number;
   starOpacity: number;
+  cloudTint: THREE.Color;
+  nightMix: number;
 }
 
 const ATMOSPHERE_BY_PHASE: Record<DayPhase, AtmospherePreset> = {
   dawn: {
-    sky: new THREE.Color(0x3a2d46),
-    fog: new THREE.Color(0x70515e),
-    fogDensity: 0.0055,
-    hemiSky: new THREE.Color(0xffb88c),
-    hemiGround: new THREE.Color(0x342c3b),
-    hemiIntensity: 0.78,
-    sunColor: new THREE.Color(0xffaa66),
-    sunIntensity: 1.55,
-    starOpacity: 0.22,
+    skyZenith: new THREE.Color(0x4a6b94),
+    skyHorizon: new THREE.Color(0xf6be8c),
+    fog: new THREE.Color(0xe3bfa0),
+    fogDensity: 0.0034,
+    hemiSky: new THREE.Color(0xffe1c2),
+    hemiGround: new THREE.Color(0x635743),
+    hemiIntensity: 1.08,
+    sunColor: new THREE.Color(0xffc982),
+    sunIntensity: 2.15,
+    starOpacity: 0.1,
+    cloudTint: new THREE.Color(0xffead4),
+    nightMix: 0.14,
   },
   day: {
-    sky: new THREE.Color(0x6ba5cc),
-    fog: new THREE.Color(0x8bbad4),
-    fogDensity: 0.0036,
-    hemiSky: new THREE.Color(0xdaf0ff),
-    hemiGround: new THREE.Color(0x4a5b44),
-    hemiIntensity: 0.92,
-    sunColor: new THREE.Color(0xfff4dd),
-    sunIntensity: 1.95,
+    skyZenith: new THREE.Color(0x3a73ad),
+    skyHorizon: new THREE.Color(0xdbe5e2),
+    fog: new THREE.Color(0xcfd9d6),
+    fogDensity: 0.0028,
+    hemiSky: new THREE.Color(0xf0f6fa),
+    hemiGround: new THREE.Color(0x6c6348),
+    hemiIntensity: 1.15,
+    sunColor: new THREE.Color(0xfff0cc),
+    sunIntensity: 2.3,
     starOpacity: 0,
+    cloudTint: new THREE.Color(0xfcf9f2),
+    nightMix: 0,
   },
   dusk: {
-    sky: new THREE.Color(0x31263c),
-    fog: new THREE.Color(0x884f44),
-    fogDensity: 0.0058,
-    hemiSky: new THREE.Color(0xff9466),
-    hemiGround: new THREE.Color(0x2d2431),
-    hemiIntensity: 0.72,
-    sunColor: new THREE.Color(0xff7a42),
-    sunIntensity: 1.45,
-    starOpacity: 0.35,
+    skyZenith: new THREE.Color(0x323f68),
+    skyHorizon: new THREE.Color(0xea9158),
+    fog: new THREE.Color(0xc98b6c),
+    fogDensity: 0.0038,
+    hemiSky: new THREE.Color(0xffbd8a),
+    hemiGround: new THREE.Color(0x4e3f3c),
+    hemiIntensity: 0.98,
+    sunColor: new THREE.Color(0xff9b54),
+    sunIntensity: 1.95,
+    starOpacity: 0.22,
+    cloudTint: new THREE.Color(0xffcdb0),
+    nightMix: 0.28,
   },
   night: {
-    sky: new THREE.Color(0x0c1424),
-    fog: new THREE.Color(0x111b2e),
-    fogDensity: 0.0068,
-    hemiSky: new THREE.Color(0x496699),
-    hemiGround: new THREE.Color(0x121926),
-    hemiIntensity: 0.56,
-    sunColor: new THREE.Color(0x9ec5ff),
-    sunIntensity: 0.78,
+    skyZenith: new THREE.Color(0x13233d),
+    skyHorizon: new THREE.Color(0x2d4869),
+    fog: new THREE.Color(0x233b57),
+    fogDensity: 0.0042,
+    hemiSky: new THREE.Color(0x8eb8e8),
+    hemiGround: new THREE.Color(0x303e4d),
+    hemiIntensity: 0.94,
+    sunColor: new THREE.Color(0xc8e0ff),
+    sunIntensity: 1.28,
     starOpacity: 0.9,
+    cloudTint: new THREE.Color(0x6b82a1),
+    nightMix: 0.64,
   },
 };
 
-const BLIZZARD_FOG_COLOR = new THREE.Color(0xaec4d9);
-const RAIN_FOG_COLOR = new THREE.Color(0x3f5368);
+const BLIZZARD_FOG_COLOR = new THREE.Color(0xc5d8e8);
+const RAIN_FOG_COLOR = new THREE.Color(0x546b82);
 const SNOW_PARTICLE_COUNT = 1400;
-const RAIN_STREAK_COUNT = 700;
-const STAR_COUNT = 360;
+const RAIN_STREAK_COUNT = 650;
+const STAR_COUNT = 380;
+const CLOUD_COUNT = 16;
+
+const SKY_VERTEX_SHADER = /* glsl */ `
+  varying vec3 vWorldDirection;
+  void main() {
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldDirection = normalize(wp.xyz);
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const SKY_FRAGMENT_SHADER = /* glsl */ `
+  uniform vec3 uZenithColor;
+  uniform vec3 uHorizonColor;
+  uniform vec3 uSunDir;
+  uniform vec3 uSunGlowColor;
+  varying vec3 vWorldDirection;
+
+  void main() {
+    float h = clamp(vWorldDirection.y, 0.0, 1.0);
+    float grad = sqrt(h);
+    vec3 col = mix(uHorizonColor, uZenithColor, grad);
+    float sunAmt = max(dot(normalize(vWorldDirection), normalize(uSunDir)), 0.0);
+    float s2 = sunAmt * sunAmt;
+    float s4 = s2 * s2;
+    float s16 = s4 * s4 * s4 * s4;
+    col += uSunGlowColor * (s16 * 0.42 + s16 * s16 * s16 * 0.65);
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
+
+function isSoftwareWebGL(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
+  try {
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const rendererStr = String(
+      ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+    );
+    return /swiftshader|llvmpipe|software|mesa offscreen|lavapipe/i.test(rendererStr);
+  } catch {
+    return false;
+  }
+}
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -101,10 +159,28 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
+interface CloudPuffInstance {
+  cloudIdx: number;
+  offsetX: number;
+  offsetY: number;
+  offsetZ: number;
+  scaleX: number;
+  scaleY: number;
+  scaleZ: number;
+}
+
+interface CloudEntry {
+  x: number;
+  z: number;
+  speed: number;
+  baseY: number;
+  phase: number;
+}
+
 /**
  * Independent 60fps Three.js wilderness renderer (ZERO React imports).
- * Manages WebGLRenderer, OrbitControls + WASD + fly-to + follow mode, dynamic Day/Night & Weather
- * particles, TerrainMesh, StructureRenderer, AgentRenderer, InputPicker, and strict `.dispose()`.
+ * Features painterly atmospheric sky dome, drifting low-poly clouds, warm cinematic lighting,
+ * OrbitControls + WASD + smooth focus/follow camera, weather particles, and strict `.dispose()`.
  */
 export class WorldScene {
   private readonly container: HTMLElement;
@@ -120,11 +196,21 @@ export class WorldScene {
   private readonly terrainMesh = new TerrainMesh();
   private readonly structureRenderer = new StructureRenderer();
   private readonly agentRenderer = new AgentRenderer();
+  private texPack: MedievalTexturePack | null = null;
 
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly sunLight: THREE.DirectionalLight;
   private readonly fog: THREE.FogExp2;
-  private readonly skyColor = new THREE.Color(0x6ba5cc);
+  private readonly skyDome: THREE.Mesh;
+  private readonly skyMat: THREE.ShaderMaterial;
+  private readonly skyZenith = new THREE.Color(0x2f82cc);
+  private readonly skyHorizon = new THREE.Color(0xccebfa);
+  private readonly cloudInstanced: THREE.InstancedMesh;
+  private readonly cloudMat: THREE.MeshLambertMaterial;
+  private readonly clouds: CloudEntry[] = [];
+  private readonly cloudPuffs: CloudPuffInstance[] = [];
+  private readonly cloudDummy = new THREE.Object3D();
+  private softwareMode = false;
 
   private readonly starPoints: THREE.Points;
   private readonly starMat: THREE.PointsMaterial;
@@ -140,17 +226,24 @@ export class WorldScene {
   private currentWorldTime: WorldTimeState = {
     tick: 0,
     day: 1,
-    hour: 9,
+    hour: 10,
     phase: 'day',
     weather: 'clear',
     ambientTemp: 18,
   };
+  private currentNightMix = 0;
+  private hasInitialFramed = false;
+  private defaultFocusX = -2;
+  private defaultFocusZ = 2;
 
   private readonly pressedKeys = new Set<string>();
   private flyAnim: FlyToAnimation | null = null;
   private followAgentId: string | null = null;
   private rafId: number | null = null;
+  private softwareTimerId: number | null = null;
+  private softwareFrameCounter = 0;
   private lastFrameMs = 0;
+  private elapsedSec = 0;
   private disposed = false;
 
   private readonly tmpForward = new THREE.Vector3();
@@ -159,54 +252,114 @@ export class WorldScene {
   private readonly tmpFollowPos = new THREE.Vector3();
   private readonly tmpFollowTarget = new THREE.Vector3();
   private readonly tmpFollowDelta = new THREE.Vector3();
-  private readonly tmpTargetSky = new THREE.Color();
+  private readonly tmpTargetZenith = new THREE.Color();
+  private readonly tmpTargetHorizon = new THREE.Color();
   private readonly tmpTargetFog = new THREE.Color();
+  private readonly tmpSunDir = new THREE.Vector3(0.5, 0.7, 0.3);
 
   constructor(container: HTMLElement, callbacks: WorldSceneCallbacks = {}) {
     this.container = container;
     this.callbacks = callbacks;
 
     this.scene = new THREE.Scene();
-    this.scene.background = this.skyColor;
-    this.fog = new THREE.FogExp2(0x8bbad4, 0.0036);
+    this.fog = new THREE.FogExp2(0xbcdcec, 0.0028);
     this.scene.fog = this.fog;
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(46, width / height, 0.5, 420);
-    this.camera.position.set(-22, 34, 42);
+    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.5, 580);
+    this.camera.position.set(-16, 22, 30);
 
-    this.hemiLight = new THREE.HemisphereLight(0xdaf0ff, 0x4a5b44, 0.92);
+    // Gradient sky dome
+    this.skyMat = new THREE.ShaderMaterial({
+      vertexShader: SKY_VERTEX_SHADER,
+      fragmentShader: SKY_FRAGMENT_SHADER,
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        uZenithColor: { value: this.skyZenith },
+        uHorizonColor: { value: this.skyHorizon },
+        uSunDir: { value: this.tmpSunDir },
+        uSunGlowColor: { value: new THREE.Color(0xffe8b6) },
+      },
+    });
+    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(320, 20, 12), this.skyMat);
+    this.skyDome.frustumCulled = false;
+    this.scene.add(this.skyDome);
+
+    // Warm painterly wilderness lighting
+    this.hemiLight = new THREE.HemisphereLight(0xecf8ff, 0x617a4f, 1.18);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff4dd, 1.9);
-    this.sunLight.position.set(42, 65, 28);
+    this.sunLight = new THREE.DirectionalLight(0xfff6dc, 2.25);
+    this.sunLight.position.set(52, 62, 34);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 220;
-    this.sunLight.shadow.camera.left = -74;
-    this.sunLight.shadow.camera.right = 74;
-    this.sunLight.shadow.camera.top = 74;
-    this.sunLight.shadow.camera.bottom = -74;
+    this.sunLight.shadow.camera.left = -72;
+    this.sunLight.shadow.camera.right = 72;
+    this.sunLight.shadow.camera.top = 72;
+    this.sunLight.shadow.camera.bottom = -72;
     this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.03;
     this.scene.add(this.sunLight);
+
+    // Drifting low-poly clouds (all puffs batched into 1 InstancedMesh draw call)
+    this.cloudMat = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      flatShading: true,
+    });
+    for (let i = 0; i < CLOUD_COUNT; i += 1) {
+      const x = ((i * 37) % 240) - 120;
+      const z = ((i * 53) % 220) - 110;
+      const y = 30 + (i % 5) * 4.2;
+      this.clouds.push({
+        x,
+        z,
+        speed: 0.75 + (i % 4) * 0.35,
+        baseY: y,
+        phase: i * 1.3,
+      });
+      const puffs = 3 + (i % 3);
+      for (let p = 0; p < puffs; p += 1) {
+        const s = 2.4 + ((i * 7 + p * 3) % 5) * 0.55;
+        this.cloudPuffs.push({
+          cloudIdx: i,
+          offsetX: (p - (puffs - 1) * 0.5) * 2.8,
+          offsetY: (p % 2) * 0.55,
+          offsetZ: (((p * 3) % 3) - 1) * 0.9,
+          scaleX: s * 1.4,
+          scaleY: s * 0.62,
+          scaleZ: s,
+        });
+      }
+    }
+    const puffGeo = new THREE.DodecahedronGeometry(1, 0);
+    this.cloudInstanced = new THREE.InstancedMesh(puffGeo, this.cloudMat, this.cloudPuffs.length);
+    this.cloudInstanced.castShadow = false;
+    this.cloudInstanced.receiveShadow = false;
+    this.cloudInstanced.frustumCulled = false;
+    this.cloudInstanced.raycast = () => {};
+    this.updateCloudMatrices();
+    this.scene.add(this.cloudInstanced);
 
     // Night starfield
     const starPositions = new Float32Array(STAR_COUNT * 3);
     for (let i = 0; i < STAR_COUNT; i += 1) {
       const theta = (i * 2.3999632) % (Math.PI * 2);
-      const phi = Math.acos(0.18 + ((i * 0.6180339) % 0.78));
-      const r = 185;
+      const phi = Math.acos(0.16 + ((i * 0.6180339) % 0.8));
+      const r = 270;
       starPositions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
-      starPositions[i * 3 + 1] = r * Math.cos(phi) + 12;
+      starPositions[i * 3 + 1] = r * Math.cos(phi) + 14;
       starPositions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
     }
     const starGeo = new THREE.BufferGeometry();
     starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
     this.starMat = new THREE.PointsMaterial({
-      color: 0xe6f0ff,
-      size: 1.5,
+      color: 0xeef5ff,
+      size: 1.8,
       transparent: true,
       opacity: 0,
       depthWrite: false,
@@ -219,20 +372,20 @@ export class WorldScene {
     this.snowPositions = new Float32Array(SNOW_PARTICLE_COUNT * 3);
     this.snowVelocities = new Float32Array(SNOW_PARTICLE_COUNT * 3);
     for (let i = 0; i < SNOW_PARTICLE_COUNT; i += 1) {
-      this.snowPositions[i * 3] = (Math.random() - 0.5) * 140;
-      this.snowPositions[i * 3 + 1] = Math.random() * 44;
-      this.snowPositions[i * 3 + 2] = (Math.random() - 0.5) * 140;
-      this.snowVelocities[i * 3] = 8 + Math.random() * 5;
+      this.snowPositions[i * 3] = (Math.random() - 0.5) * 145;
+      this.snowPositions[i * 3 + 1] = Math.random() * 46;
+      this.snowPositions[i * 3 + 2] = (Math.random() - 0.5) * 145;
+      this.snowVelocities[i * 3] = 8.5 + Math.random() * 5;
       this.snowVelocities[i * 3 + 1] = -(7 + Math.random() * 4.5);
       this.snowVelocities[i * 3 + 2] = 3 + Math.random() * 4;
     }
     const snowGeo = new THREE.BufferGeometry();
     snowGeo.setAttribute('position', new THREE.BufferAttribute(this.snowPositions, 3));
     this.snowMat = new THREE.PointsMaterial({
-      color: 0xf1f7ff,
-      size: 0.52,
+      color: 0xf4f9ff,
+      size: 0.56,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.9,
       depthWrite: false,
     });
     this.snowPoints = new THREE.Points(snowGeo, this.snowMat);
@@ -244,9 +397,9 @@ export class WorldScene {
     this.rainPositions = new Float32Array(RAIN_STREAK_COUNT * 6);
     this.rainSpeeds = new Float32Array(RAIN_STREAK_COUNT);
     for (let i = 0; i < RAIN_STREAK_COUNT; i += 1) {
-      const rx = (Math.random() - 0.5) * 135;
-      const ry = Math.random() * 42;
-      const rz = (Math.random() - 0.5) * 135;
+      const rx = (Math.random() - 0.5) * 140;
+      const ry = Math.random() * 44;
+      const rz = (Math.random() - 0.5) * 140;
       this.rainPositions[i * 6] = rx;
       this.rainPositions[i * 6 + 1] = ry;
       this.rainPositions[i * 6 + 2] = rz;
@@ -258,9 +411,9 @@ export class WorldScene {
     const rainGeo = new THREE.BufferGeometry();
     rainGeo.setAttribute('position', new THREE.BufferAttribute(this.rainPositions, 3));
     this.rainMat = new THREE.LineBasicMaterial({
-      color: 0x93c5fd,
+      color: 0xbae6fd,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.45,
       depthWrite: false,
     });
     this.rainLines = new THREE.LineSegments(rainGeo, this.rainMat);
@@ -294,12 +447,18 @@ export class WorldScene {
 
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
-    webgl.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.softwareMode = isSoftwareWebGL(webgl.getContext());
+    webgl.setPixelRatio(this.softwareMode ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     webgl.setSize(width, height);
     webgl.shadowMap.enabled = true;
     webgl.shadowMap.type = THREE.PCFSoftShadowMap;
+    if (this.softwareMode) {
+      // Keep silky PCFSoft shadows on software WebGL while updating shadow map periodically
+      webgl.shadowMap.autoUpdate = false;
+      webgl.shadowMap.needsUpdate = true;
+    }
     webgl.toneMapping = THREE.ACESFilmicToneMapping;
-    webgl.toneMappingExposure = 1.08;
+    webgl.toneMappingExposure = 1.22;
     webgl.outputColorSpace = THREE.SRGBColorSpace;
     webgl.domElement.style.display = 'block';
     webgl.domElement.style.width = '100%';
@@ -311,11 +470,11 @@ export class WorldScene {
     const controls = new OrbitControls(this.camera, webgl.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.minPolarAngle = 0.22;
-    controls.maxPolarAngle = 1.38;
-    controls.minDistance = 11;
-    controls.maxDistance = 118;
-    controls.target.set(-14, 0.5, 0);
+    controls.minPolarAngle = 0.28;
+    controls.maxPolarAngle = 1.32;
+    controls.minDistance = 9;
+    controls.maxDistance = 110;
+    controls.target.set(-2, 0.8, 2);
     controls.update();
     this.controls = controls;
 
@@ -348,13 +507,33 @@ export class WorldScene {
     }
 
     this.lastFrameMs = performance.now();
-    this.rafId = window.requestAnimationFrame(this.animate);
+    if (this.softwareMode) {
+      // Let initial React HUD mount & paint cleanly before software WebGL shader compilation
+      this.softwareTimerId = window.setTimeout(() => {
+        this.softwareTimerId = null;
+        if (!this.disposed) {
+          this.rafId = window.requestAnimationFrame(this.animate);
+        }
+      }, 120);
+    } else {
+      this.rafId = window.requestAnimationFrame(this.animate);
+    }
   }
 
   applyWorldInit(payload: WorldInitPayload, state: WorldState): void {
     this.currentWorldTime = { ...payload.worldTime };
     if (!this.renderer) return;
-    this.terrainMesh.build(payload.terrain, state.resources.values());
+    if (!this.texPack) {
+      this.texPack = createMedievalTexturePack(this.softwareMode ? 1 : 4);
+      this.structureRenderer.setTexturePack(this.texPack, !this.softwareMode);
+    }
+    this.terrainMesh.build(
+      payload.terrain,
+      state.resources.values(),
+      state.structures.values(),
+      this.texPack,
+      this.softwareMode,
+    );
 
     const samplerFn = (x: number, z: number): number => this.terrainMesh.sampleHeight(x, z);
     this.structureRenderer.setHeightSampler(samplerFn);
@@ -364,6 +543,42 @@ export class WorldScene {
     this.structureRenderer.syncLootBags(state.lootBags);
     this.structureRenderer.syncCaravans(state.caravans);
     this.agentRenderer.syncAgents(state.agents, state.tribes, state.speeches);
+    if (this.softwareMode) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+
+    // Frame the grand medieval city-state plaza / bridgehead / civic cluster at an Anno-style 3/4 vista
+    if (!this.hasInitialFramed && this.controls) {
+      this.hasInitialFramed = true;
+      let fx = 0;
+      let fz = 0;
+      const structures = Array.from(state.structures.values());
+      const civicHeart = structures.find(
+        (s) =>
+          s.blueprint === 'market_hall' || s.blueprint === 'bank' || s.blueprint === 'treasury',
+      );
+      if (civicHeart) {
+        fx = civicHeart.x;
+        fz = civicHeart.z;
+      } else if (payload.terrain.fords.length > 0) {
+        const midFord = payload.terrain.fords[Math.floor(payload.terrain.fords.length / 2)]!;
+        const half = (payload.terrain.gridSize * payload.terrain.tileSize) / 2;
+        fx = (midFord.gx + 0.5) * payload.terrain.tileSize - half;
+        fz = (midFord.gz + 0.5) * payload.terrain.tileSize - half;
+      } else {
+        const awake = Array.from(state.agents.values()).filter((a) => a.status === 'awake');
+        if (awake[0]) {
+          fx = awake[0].x;
+          fz = awake[0].z;
+        }
+      }
+      this.defaultFocusX = fx;
+      this.defaultFocusZ = fz;
+      const gy = this.terrainMesh.sampleHeight(fx, fz);
+      this.controls.target.set(fx, gy + 1.1, fz - 1.5);
+      this.camera.position.set(fx - 15.5, gy + 14.2, fz + 23.5);
+      this.controls.update();
+    }
   }
 
   applyWorldTick(payload: WorldTickPayload, state: WorldState): void {
@@ -373,6 +588,7 @@ export class WorldScene {
     if (payload.resourcesDelta.length > 0) {
       this.terrainMesh.updateResourceAmounts(payload.resourcesDelta);
     }
+    this.terrainMesh.syncStructureRoads(state.structures.values());
     this.structureRenderer.syncStructures(state.structures, state.tribes);
     this.structureRenderer.syncLootBags(state.lootBags);
     this.structureRenderer.syncCaravans(state.caravans);
@@ -405,22 +621,22 @@ export class WorldScene {
     this.followAgentId = agentId;
   }
 
-  flyTo(x: number, z: number, distance = 26): void {
+  flyTo(x: number, z: number, distance = 22): void {
     if (!this.controls) return;
     this.followAgentId = null;
 
     const clampedX = Math.max(-WORLD_HALF_EXTENT + 4, Math.min(WORLD_HALF_EXTENT - 4, x));
     const clampedZ = Math.max(-WORLD_HALF_EXTENT + 4, Math.min(WORLD_HALF_EXTENT - 4, z));
     const groundY = this.terrainMesh.sampleHeight(clampedX, clampedZ);
-    const endTarget = new THREE.Vector3(clampedX, groundY + 0.6, clampedZ);
+    const endTarget = new THREE.Vector3(clampedX, groundY + 0.9, clampedZ);
 
     const offset = this.camera.position.clone().sub(this.controls.target);
     if (offset.lengthSq() < 1) {
-      offset.set(0, 22, 24);
+      offset.set(-10, 14, 18);
     }
-    offset.normalize().multiplyScalar(Math.max(14, Math.min(85, distance)));
-    if (offset.y < 10) {
-      offset.y = Math.max(12, distance * 0.58);
+    offset.normalize().multiplyScalar(Math.max(12, Math.min(72, distance)));
+    if (offset.y < 8) {
+      offset.y = Math.max(9.5, distance * 0.5);
     }
 
     this.flyAnim = {
@@ -436,11 +652,12 @@ export class WorldScene {
   resetCamera(): void {
     this.followAgentId = null;
     if (!this.controls) return;
+    const gy = this.terrainMesh.sampleHeight(this.defaultFocusX, this.defaultFocusZ);
     this.flyAnim = {
       startTarget: this.controls.target.clone(),
-      endTarget: new THREE.Vector3(-12, 0.5, 0),
+      endTarget: new THREE.Vector3(this.defaultFocusX, gy + 1.1, this.defaultFocusZ - 1.5),
       startPos: this.camera.position.clone(),
-      endPos: new THREE.Vector3(-24, 36, 44),
+      endPos: new THREE.Vector3(this.defaultFocusX - 15.5, gy + 14.2, this.defaultFocusZ + 23.5),
       elapsed: 0,
       duration: 0.75,
     };
@@ -453,6 +670,10 @@ export class WorldScene {
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
+    }
+    if (this.softwareTimerId !== null) {
+      window.clearTimeout(this.softwareTimerId);
+      this.softwareTimerId = null;
     }
 
     window.removeEventListener('keydown', this.handleKeyDown);
@@ -473,9 +694,18 @@ export class WorldScene {
     this.terrainMesh.dispose();
     this.structureRenderer.dispose();
     this.agentRenderer.dispose();
+    this.texPack?.dispose();
+    this.texPack = null;
 
     this.sunLight.dispose();
     this.hemiLight.dispose();
+
+    this.skyDome.geometry.dispose();
+    disposeMaterial(this.skyMat);
+
+    this.cloudInstanced.dispose();
+    this.cloudInstanced.geometry.dispose();
+    disposeMaterial(this.cloudMat);
 
     this.starPoints.geometry.dispose();
     disposeMaterial(this.starMat);
@@ -500,7 +730,7 @@ export class WorldScene {
     const height = Math.max(1, this.container.clientHeight);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this.softwareMode ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height);
   };
 
@@ -539,26 +769,72 @@ export class WorldScene {
 
   private readonly animate = (nowMs: number): void => {
     if (this.disposed || !this.renderer) return;
-    this.rafId = window.requestAnimationFrame(this.animate);
+    this.rafId = null;
 
     const dt = Math.min(0.08, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
+    this.elapsedSec += dt;
 
     this.updateAtmosphere(dt);
+    this.updateClouds(dt);
     this.updateWeatherParticles(dt, this.currentWorldTime.weather);
-    this.terrainMesh.update(dt);
+    this.terrainMesh.update(dt, this.currentNightMix);
     this.structureRenderer.update(dt, this.camera);
     this.agentRenderer.update(dt, this.camera);
     this.updateCameraMotion(dt);
 
     this.controls?.update();
+    if (this.softwareMode) {
+      this.softwareFrameCounter += 1;
+      if (this.softwareFrameCounter % 15 === 0) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+    }
     this.renderer.render(this.scene, this.camera);
+
+    if (this.softwareMode) {
+      // Yield CPU briefly on software WebGL (SwiftShader/llvmpipe) so UI & DOM remain snappy
+      this.softwareTimerId = window.setTimeout(() => {
+        this.softwareTimerId = null;
+        if (!this.disposed) {
+          this.rafId = window.requestAnimationFrame(this.animate);
+        }
+      }, 220);
+    } else {
+      this.rafId = window.requestAnimationFrame(this.animate);
+    }
   };
+
+  private updateClouds(dt: number): void {
+    for (const c of this.clouds) {
+      c.x += c.speed * dt;
+      if (c.x > 135) {
+        c.x = -135;
+      }
+    }
+    this.updateCloudMatrices();
+  }
+
+  private updateCloudMatrices(): void {
+    for (let i = 0; i < this.cloudPuffs.length; i += 1) {
+      const puff = this.cloudPuffs[i]!;
+      const c = this.clouds[puff.cloudIdx]!;
+      const bobY = Math.sin(this.elapsedSec * 0.4 + c.phase) * 0.45;
+      this.cloudDummy.position.set(
+        c.x + puff.offsetX,
+        c.baseY + bobY + puff.offsetY,
+        c.z + puff.offsetZ,
+      );
+      this.cloudDummy.scale.set(puff.scaleX, puff.scaleY, puff.scaleZ);
+      this.cloudDummy.updateMatrix();
+      this.cloudInstanced.setMatrixAt(i, this.cloudDummy.matrix);
+    }
+    this.cloudInstanced.instanceMatrix.needsUpdate = true;
+  }
 
   private updateCameraMotion(dt: number): void {
     if (!this.controls) return;
 
-    // 1. Smooth fly-to interpolation
     if (this.flyAnim) {
       this.flyAnim.elapsed += dt;
       const t = Math.min(1, this.flyAnim.elapsed / this.flyAnim.duration);
@@ -571,11 +847,10 @@ export class WorldScene {
       return;
     }
 
-    // 2. Follow selected agent smooth third-person tracking (zero per-frame allocations)
     if (this.followAgentId) {
       const pos = this.agentRenderer.getAgentWorldPosition(this.followAgentId, this.tmpFollowPos);
       if (pos) {
-        this.tmpFollowTarget.set(pos.x, pos.y + 1.0, pos.z);
+        this.tmpFollowTarget.set(pos.x, pos.y + 1.15, pos.z);
         this.tmpFollowDelta.subVectors(this.tmpFollowTarget, this.controls.target);
         const step = Math.min(1, dt * 6.5);
         this.controls.target.addScaledVector(this.tmpFollowDelta, step);
@@ -583,7 +858,6 @@ export class WorldScene {
       }
     }
 
-    // 3. WASD / Arrow panning relative to camera yaw
     if (this.pressedKeys.size > 0) {
       let forwardAmt = 0;
       let rightAmt = 0;
@@ -637,27 +911,31 @@ export class WorldScene {
     const weather = this.currentWorldTime.weather;
     const lerpSpeed = Math.min(1, dt * 1.8);
 
-    this.tmpTargetSky.copy(preset.sky);
+    this.tmpTargetZenith.copy(preset.skyZenith);
+    this.tmpTargetHorizon.copy(preset.skyHorizon);
     this.tmpTargetFog.copy(preset.fog);
     let targetFogDensity = preset.fogDensity;
     let targetSunIntensity = preset.sunIntensity;
 
     if (weather === 'blizzard') {
-      this.tmpTargetSky.lerp(BLIZZARD_FOG_COLOR, 0.58);
-      this.tmpTargetFog.lerp(BLIZZARD_FOG_COLOR, 0.7);
-      targetFogDensity = 0.0115;
+      this.tmpTargetZenith.lerp(BLIZZARD_FOG_COLOR, 0.6);
+      this.tmpTargetHorizon.lerp(BLIZZARD_FOG_COLOR, 0.78);
+      this.tmpTargetFog.lerp(BLIZZARD_FOG_COLOR, 0.76);
+      targetFogDensity = 0.0098;
       targetSunIntensity *= 0.62;
     } else if (weather === 'rain') {
-      this.tmpTargetSky.lerp(RAIN_FOG_COLOR, 0.5);
+      this.tmpTargetZenith.lerp(RAIN_FOG_COLOR, 0.55);
+      this.tmpTargetHorizon.lerp(RAIN_FOG_COLOR, 0.6);
       this.tmpTargetFog.lerp(RAIN_FOG_COLOR, 0.55);
-      targetFogDensity = Math.max(targetFogDensity, 0.0072);
-      targetSunIntensity *= 0.72;
+      targetFogDensity = Math.max(targetFogDensity, 0.0064);
+      targetSunIntensity *= 0.74;
     } else if (weather === 'cloudy') {
       targetFogDensity *= 1.15;
-      targetSunIntensity *= 0.85;
+      targetSunIntensity *= 0.88;
     }
 
-    this.skyColor.lerp(this.tmpTargetSky, lerpSpeed);
+    this.skyZenith.lerp(this.tmpTargetZenith, lerpSpeed);
+    this.skyHorizon.lerp(this.tmpTargetHorizon, lerpSpeed);
     this.fog.color.lerp(this.tmpTargetFog, lerpSpeed);
     this.fog.density += (targetFogDensity - this.fog.density) * lerpSpeed;
 
@@ -667,22 +945,28 @@ export class WorldScene {
 
     this.sunLight.color.lerp(preset.sunColor, lerpSpeed);
     this.sunLight.intensity += (targetSunIntensity - this.sunLight.intensity) * lerpSpeed;
+    this.cloudMat.color.lerp(preset.cloudTint, lerpSpeed);
+    this.currentNightMix += (preset.nightMix - this.currentNightMix) * lerpSpeed;
 
     const targetStarOpacity = weather === 'blizzard' || weather === 'rain' ? 0 : preset.starOpacity;
     this.starMat.opacity += (targetStarOpacity - this.starMat.opacity) * lerpSpeed;
     this.starPoints.visible = this.starMat.opacity > 0.02;
 
-    // Solar / lunar arc based on game hour [0..24)
     const hour = this.currentWorldTime.hour;
     const isNight = hour < 5.5 || hour >= 20.0;
     const angle = isNight
       ? ((hour >= 20 ? hour - 20 : hour + 4) / 9.5) * Math.PI
       : ((hour - 5.5) / 14.5) * Math.PI;
-    const radius = 84;
+    const radius = 88;
     const sx = Math.cos(angle) * radius;
-    const sy = Math.max(22, Math.sin(angle) * radius);
-    const sz = isNight ? -32 : 28;
+    const sy = Math.max(24, Math.sin(angle) * radius);
+    const sz = isNight ? -34 : 32;
     this.sunLight.position.set(sx, sy, sz);
+    this.tmpSunDir.set(sx, sy, sz).normalize();
+    const sunGlow = this.skyMat.uniforms['uSunGlowColor'];
+    if (sunGlow && sunGlow.value instanceof THREE.Color) {
+      sunGlow.value.copy(preset.sunColor);
+    }
   }
 
   private updateWeatherParticles(dt: number, weather: WeatherType): void {
@@ -702,9 +986,9 @@ export class WorldScene {
           let x = (arr[i3] ?? 0) + (vel[i3] ?? 10) * dt;
           let y = (arr[i3 + 1] ?? 0) + (vel[i3 + 1] ?? -8) * dt;
           let z = (arr[i3 + 2] ?? 0) + (vel[i3 + 2] ?? 4) * dt;
-          if (y < -1) y = 42;
-          if (x > 70) x -= 140;
-          if (z > 70) z -= 140;
+          if (y < -1) y = 44;
+          if (x > 72) x -= 144;
+          if (z > 72) z -= 144;
           arr[i3] = x;
           arr[i3 + 1] = y;
           arr[i3 + 2] = z;
@@ -724,8 +1008,8 @@ export class WorldScene {
           let x0 = (arr[i6] ?? 0) - 3.2 * dt;
           const z0 = arr[i6 + 2] ?? 0;
           if (y0 < 0) {
-            y0 = 40 + Math.random() * 6;
-            x0 = (Math.random() - 0.5) * 135;
+            y0 = 42 + Math.random() * 6;
+            x0 = (Math.random() - 0.5) * 140;
           }
           arr[i6] = x0;
           arr[i6 + 1] = y0;
