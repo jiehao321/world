@@ -45,10 +45,23 @@ export interface CameraTelemetry {
   readonly lookAt: LookAtTarget | null;
 }
 
+export interface VisitorTelemetry {
+  readonly active: boolean;
+  readonly x: number;
+  readonly z: number;
+  readonly gx: number;
+  readonly gz: number;
+  readonly districtName: string;
+  readonly nearestAgentId: string | null;
+  readonly nearestAgentName: string | null;
+  readonly nearestDistance: number | null;
+}
+
 export interface WorldSceneCallbacks {
   onSelectEntity?: (entity: SelectedEntity | null) => void;
   onWebglFallback?: (reason: string) => void;
   onCameraTelemetry?: (telemetry: CameraTelemetry) => void;
+  onVisitorTelemetry?: (visitor: VisitorTelemetry) => void;
   onFollowStopped?: () => void;
 }
 
@@ -115,8 +128,8 @@ const LIVE_STRUCTURE_SPECS: Record<
   }
 > = {
   market_hall: {
-    asset: 'b_dept_store',
-    drawW: 158,
+    asset: 'b_corp_wide',
+    drawW: 170,
     label: '星城交易所',
     labelColor: '#fde047',
     alwaysShowLabel: true,
@@ -124,24 +137,24 @@ const LIVE_STRUCTURE_SPECS: Record<
   },
   bank: {
     asset: 'b_grand_bank',
-    drawW: 186,
+    drawW: 184,
     label: '中央银行',
     labelColor: '#93c5fd',
     alwaysShowLabel: true,
     warmGlow: true,
   },
   treasury: {
-    asset: 'b_corp_hq',
-    drawW: 132,
-    label: '金库大厦',
+    asset: 'b_city_hall',
+    drawW: 180,
+    label: '星城市政厅',
     labelColor: '#fbbf24',
     alwaysShowLabel: true,
     warmGlow: true,
   },
   mint: {
-    asset: 'b_corp_wide',
-    drawW: 156,
-    label: '金融铸币局',
+    asset: 'b_corp_hq',
+    drawW: 128,
+    label: '星城铸币局',
     labelColor: '#5eead4',
     alwaysShowLabel: true,
     warmGlow: true,
@@ -272,6 +285,16 @@ function facingToDir(facing: number): SpriteDirection {
   return deltaToDir(Math.sin(facing), Math.cos(facing), 'down');
 }
 
+function classifyDistrictLabel(gx: number, gz: number): string {
+  if (gx >= 15 && gx <= 48 && gz >= 15 && gz <= 48) {
+    if (gx <= 31 && gz <= 31) return '金融中心';
+    if (gx > 31 && gz <= 31) return '市政医疗区';
+    if (gx <= 31 && gz > 31) return '商业步行街';
+    return '中央公园';
+  }
+  return '梧桐住宅与运河区';
+}
+
 function drawPixelBox(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -361,10 +384,25 @@ export class WorldScene {
   private readonly weatherDrops: WeatherDrop[] = [];
   private telemetryCooldown = 0;
   private lastTelemetrySig = '';
+  private lastVisitorSig = '';
   private rafId: number | null = null;
   private lastFrameMs = 0;
   private elapsedSec = 0;
   private disposed = false;
+
+  // Lightweight playable Pixel Visitor Avatar state (walks streets + chats live with AI residents!)
+  private visitorActive = false;
+  private visitorName = '星城访客';
+  private visitorFolkIndex = 6;
+  private visitorGx = 31.5;
+  private visitorGz = 34.4;
+  private visitorDestGx: number | null = null;
+  private visitorDestGz: number | null = null;
+  private visitorDir: SpriteDirection = 'down';
+  private visitorWalkPhase = 0;
+  private visitorIsMoving = false;
+  private visitorSpeech: { text: string; expiresAtSec: number } | null = null;
+  private localAgentSpeeches = new Map<string, { text: string; expiresAtSec: number }>();
 
   constructor(container: HTMLElement, callbacks: WorldSceneCallbacks = {}) {
     this.container = container;
@@ -545,6 +583,89 @@ export class WorldScene {
     this.targetZoom = 1.08;
     this.centerOnDowntown(false);
     this.emitTelemetry(true);
+  }
+
+  setVisitorMode(active: boolean, visitorName?: string, folkIndex?: number): void {
+    if (visitorName !== undefined) {
+      this.visitorName = visitorName.trim() || '星城访客';
+    }
+    if (folkIndex !== undefined) {
+      this.visitorFolkIndex = ((folkIndex % 8) + 8) % 8;
+    }
+    const wasActive = this.visitorActive;
+    this.visitorActive = active;
+
+    if (active && !wasActive) {
+      this.followAgentId = null;
+      this.visitorDestGx = null;
+      this.visitorDestGz = null;
+      // Spawn cleanly near current camera center on open plaza/sidewalk (never tucked behind a building roof!)
+      const candGx = Math.max(4, Math.min(60, this.camX / CELL));
+      const candGz = Math.max(4, Math.min(60, this.camY / CELL));
+      const nearOpenPlaza =
+        this.isWalkableVisitorTile(candGx, candGz) &&
+        !Array.from(this.structures.values()).some(
+          (s) => Math.abs(s.gx + 0.5 - candGx) < 2.2 && candGz < s.gz + 1.2 && candGz > s.gz - 3.5,
+        );
+      if (nearOpenPlaza) {
+        this.visitorGx = candGx;
+        this.visitorGz = candGz;
+      } else {
+        this.visitorGx = Math.max(4, Math.min(60, candGx));
+        this.visitorGz = Math.max(4, Math.min(60, Math.min(29.3, candGz + 3.2)));
+        if (!this.isWalkableVisitorTile(this.visitorGx, this.visitorGz)) {
+          this.visitorGx = 31.5;
+          this.visitorGz = 34.4;
+        }
+      }
+      this.targetZoom = 1.32;
+      this.targetCamX = this.visitorGx * CELL;
+      this.targetCamY = this.visitorGz * CELL;
+      this.clampCamera();
+    } else if (!active) {
+      this.visitorDestGx = null;
+      this.visitorDestGz = null;
+      this.visitorIsMoving = false;
+      this.visitorSpeech = null;
+    }
+    this.emitVisitorTelemetry(true);
+    this.emitTelemetry(true);
+  }
+
+  setVisitorName(name: string): void {
+    this.visitorName = name.trim() || '星城访客';
+  }
+
+  setVisitorSpeech(text: string, durationSec = 5.5): void {
+    const clean = text.trim();
+    if (!clean) return;
+    this.visitorSpeech = { text: clean, expiresAtSec: this.elapsedSec + durationSec };
+  }
+
+  pushTemporaryAgentSpeech(agentId: string, text: string, durationSec = 7.5): void {
+    const clean = text.trim();
+    if (!clean) return;
+    this.localAgentSpeeches.set(agentId, {
+      text: clean,
+      expiresAtSec: this.elapsedSec + durationSec,
+    });
+  }
+
+  walkVisitorNearWorld(wx: number, wz: number): void {
+    if (!this.visitorActive) return;
+    const gridSize = this.terrain?.gridSize ?? 64;
+    const { gx, gz } = worldToGridFloat(wx, wz, gridSize);
+    this.visitorDestGx = Math.max(3, Math.min(gridSize - 3, gx));
+    this.visitorDestGz = Math.max(3, Math.min(gridSize - 3, gz + 1.2));
+  }
+
+  private isWalkableVisitorTile(gx: number, gz: number): boolean {
+    const layout = this.cityLayout;
+    if (!layout) return true;
+    const ix = Math.floor(gx);
+    const iz = Math.floor(gz);
+    if (ix < 2 || iz < 2 || ix >= layout.gridSize - 2 || iz >= layout.gridSize - 2) return false;
+    return layout.surfaces[iz * layout.gridSize + ix] !== 'water';
   }
 
   dispose(): void {
@@ -1057,9 +1178,35 @@ export class WorldScene {
 
     if (!this.pointerMoved) {
       const rect = this.canvas.getBoundingClientRect();
-      const hit = this.pickAtClient(e.clientX - rect.left, e.clientY - rect.top);
-      this.selectedEntity = hit;
-      this.callbacks.onSelectEntity?.(hit);
+      const cssX = e.clientX - rect.left;
+      const cssY = e.clientY - rect.top;
+      const hit = this.pickAtClient(cssX, cssY);
+      if (hit) {
+        this.selectedEntity = hit;
+        this.callbacks.onSelectEntity?.(hit);
+        if (this.visitorActive && hit.kind === 'agent') {
+          const rec = this.agents.get(hit.id);
+          if (rec && Math.hypot(rec.curGx - this.visitorGx, rec.curGz - this.visitorGz) > 3.2) {
+            this.visitorDestGx = rec.curGx;
+            this.visitorDestGz = rec.curGz + 1.1;
+          }
+        }
+      } else if (this.visitorActive) {
+        // Click-to-walk right to any dry spot on the street/plaza/park!
+        const viewW = Math.max(1, this.container.clientWidth);
+        const viewH = Math.max(1, this.container.clientHeight);
+        const worldPxX = (cssX - viewW * 0.5) / this.zoom + this.camX;
+        const worldPxY = (cssY - viewH * 0.5) / this.zoom + this.camY;
+        const destGx = Math.max(3, Math.min(61, worldPxX / CELL));
+        const destGz = Math.max(3, Math.min(61, worldPxY / CELL));
+        if (this.isWalkableVisitorTile(destGx, destGz)) {
+          this.visitorDestGx = destGx;
+          this.visitorDestGz = destGz;
+        }
+      } else {
+        this.selectedEntity = null;
+        this.callbacks.onSelectEntity?.(null);
+      }
     }
   };
 
@@ -1134,23 +1281,78 @@ export class WorldScene {
   };
 
   private stepSimulation(dt: number): void {
-    // 1. Keyboard pan
-    const panSpeed = (460 / this.zoom) * dt;
-    let panX = 0;
-    let panY = 0;
-    if (this.pressedKeys.has('w') || this.pressedKeys.has('arrowup')) panY -= 1;
-    if (this.pressedKeys.has('s') || this.pressedKeys.has('arrowdown')) panY += 1;
-    if (this.pressedKeys.has('a') || this.pressedKeys.has('arrowleft')) panX -= 1;
-    if (this.pressedKeys.has('d') || this.pressedKeys.has('arrowright')) panX += 1;
-    if (panX !== 0 || panY !== 0) {
+    // 1. Keyboard input: move Playable Pixel Visitor when active, or pan camera in observer mode
+    let moveX = 0;
+    let moveY = 0;
+    if (this.pressedKeys.has('w') || this.pressedKeys.has('arrowup')) moveY -= 1;
+    if (this.pressedKeys.has('s') || this.pressedKeys.has('arrowdown')) moveY += 1;
+    if (this.pressedKeys.has('a') || this.pressedKeys.has('arrowleft')) moveX -= 1;
+    if (this.pressedKeys.has('d') || this.pressedKeys.has('arrowright')) moveX += 1;
+
+    if (this.visitorActive) {
+      const walkSpeedTiles = 4.8;
+      if (moveX !== 0 || moveY !== 0) {
+        this.visitorDestGx = null;
+        this.visitorDestGz = null;
+        const len = Math.hypot(moveX, moveY);
+        const vx = (moveX / len) * walkSpeedTiles * dt;
+        const vz = (moveY / len) * walkSpeedTiles * dt;
+        const nextGx = Math.max(3, Math.min(61, this.visitorGx + vx));
+        const nextGz = Math.max(3, Math.min(61, this.visitorGz + vz));
+        if (this.isWalkableVisitorTile(nextGx, this.visitorGz)) this.visitorGx = nextGx;
+        if (this.isWalkableVisitorTile(this.visitorGx, nextGz)) this.visitorGz = nextGz;
+        this.visitorDir = deltaToDir(vx, vz, this.visitorDir);
+        this.visitorWalkPhase += dt * 9.0;
+        this.visitorIsMoving = true;
+      } else if (this.visitorDestGx !== null && this.visitorDestGz !== null) {
+        const dx = this.visitorDestGx - this.visitorGx;
+        const dz = this.visitorDestGz - this.visitorGz;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= 0.14) {
+          this.visitorDestGx = null;
+          this.visitorDestGz = null;
+          this.visitorIsMoving = false;
+        } else {
+          const step = Math.min(dist, walkSpeedTiles * dt);
+          const vx = (dx / dist) * step;
+          const vz = (dz / dist) * step;
+          const nextGx = this.visitorGx + vx;
+          const nextGz = this.visitorGz + vz;
+          if (this.isWalkableVisitorTile(nextGx, nextGz)) {
+            this.visitorGx = nextGx;
+            this.visitorGz = nextGz;
+            this.visitorDir = deltaToDir(vx, vz, this.visitorDir);
+            this.visitorWalkPhase += dt * 9.0;
+            this.visitorIsMoving = true;
+          } else {
+            this.visitorDestGx = null;
+            this.visitorDestGz = null;
+            this.visitorIsMoving = false;
+          }
+        }
+      } else {
+        this.visitorIsMoving = false;
+      }
+
+      if (this.visitorSpeech && this.elapsedSec >= this.visitorSpeech.expiresAtSec) {
+        this.visitorSpeech = null;
+      }
+    } else if (moveX !== 0 || moveY !== 0) {
+      const panSpeed = (460 / this.zoom) * dt;
       if (this.followAgentId) {
         this.followAgentId = null;
         this.callbacks.onFollowStopped?.();
       }
-      const len = Math.hypot(panX, panY);
-      this.targetCamX += (panX / len) * panSpeed;
-      this.targetCamY += (panY / len) * panSpeed;
+      const len = Math.hypot(moveX, moveY);
+      this.targetCamX += (moveX / len) * panSpeed;
+      this.targetCamY += (moveY / len) * panSpeed;
       this.clampCamera();
+    }
+
+    for (const [id, entry] of this.localAgentSpeeches.entries()) {
+      if (this.elapsedSec >= entry.expiresAtSec) {
+        this.localAgentSpeeches.delete(id);
+      }
     }
 
     // 2. Smooth AI citizen interpolation & walk cycles
@@ -1194,8 +1396,12 @@ export class WorldScene {
       if (fx.age >= fx.duration) this.combatEffects.splice(i, 1);
     }
 
-    // 5. Follow active citizen (offset nicely left of InspectorDrawer!)
-    if (this.followAgentId) {
+    // 5. Follow active citizen or Playable Visitor Avatar!
+    if (this.visitorActive && !this.dragging) {
+      this.targetCamX = this.visitorGx * CELL;
+      this.targetCamY = this.visitorGz * CELL;
+      this.clampCamera();
+    } else if (this.followAgentId) {
       const rec = this.agents.get(this.followAgentId);
       if (rec) {
         const drawerShift = this.selectedEntity ? 115 / this.zoom : 0;
@@ -1637,14 +1843,16 @@ export class WorldScene {
         depth: wy + 8,
       });
 
+      const localEcho = this.localAgentSpeeches.get(agent.id);
       const bubble = this.activeSpeeches.get(agent.id);
-      if (bubble && agent.status === 'awake') {
+      const bubbleText = localEcho?.text ?? bubble?.text ?? null;
+      if (bubbleText && agent.status === 'awake') {
         const dist = Math.hypot(wx - this.camX, wy - this.camY);
         speechRenderQueue.push({
           wx,
           wy: drawY - 6,
-          text: bubble.text,
-          priority: (isSelected || isFollowed ? -1000 : 0) + dist,
+          text: bubbleText,
+          priority: (localEcho || isSelected || isFollowed ? -1000 : 0) + dist,
         });
       }
 
@@ -1736,6 +1944,94 @@ export class WorldScene {
             c.textBaseline = 'middle';
             c.fillText(label, px + (tribeColor ? 11 : 5), py + ph * 0.5 + 0.5);
           }
+        },
+      });
+    }
+
+    // 4i. Playable Pixel Visitor Avatar (exact 1:1 human scale + golden aura + live street speech bubble!)
+    if (this.visitorActive) {
+      const vwx = this.visitorGx * CELL;
+      const vwy = this.visitorGz * CELL;
+      const spriteSize = 40;
+      const drawX = Math.round(vwx - spriteSize * 0.5);
+      const drawY = Math.round(vwy - spriteSize + 4);
+
+      if (this.visitorDestGx !== null && this.visitorDestGz !== null) {
+        const dpx = this.visitorDestGx * CELL;
+        const dpy = this.visitorDestGz * CELL;
+        drawables.push({
+          depth: dpy - 12,
+          draw: (c) => {
+            const pulse = 7 + Math.sin(this.elapsedSec * 7) * 2.5;
+            c.strokeStyle = 'rgba(250, 204, 21, 0.85)';
+            c.lineWidth = 2;
+            c.beginPath();
+            c.ellipse(dpx, dpy, pulse, pulse * 0.5, 0, 0, Math.PI * 2);
+            c.stroke();
+          },
+        });
+      }
+
+      if (this.visitorSpeech) {
+        speechRenderQueue.push({
+          wx: vwx,
+          wy: drawY - 6,
+          text: this.visitorSpeech.text,
+          priority: -2000,
+        });
+      }
+
+      drawables.push({
+        depth: vwy + 9,
+        draw: (c) => {
+          // Golden visitor halo + ground shadow
+          c.fillStyle = 'rgba(15, 23, 42, 0.38)';
+          c.beginPath();
+          c.ellipse(vwx, vwy + 2, 12, 5.5, 0, 0, Math.PI * 2);
+          c.fill();
+
+          const ringPulse = 15 + Math.sin(this.elapsedSec * 4.5) * 1.4;
+          c.strokeStyle = '#facc15';
+          c.lineWidth = 2.2;
+          c.beginPath();
+          c.ellipse(vwx, vwy + 2, ringPulse, ringPulse * 0.48, 0, 0, Math.PI * 2);
+          c.stroke();
+
+          const walkCycle: readonly (0 | 1 | 2)[] = [0, 1, 2, 1];
+          const frame: 0 | 1 | 2 = this.visitorIsMoving
+            ? walkCycle[Math.floor(this.visitorWalkPhase) % 4]!
+            : 1;
+          const bob = this.visitorIsMoving
+            ? -Math.abs(Math.sin(this.visitorWalkPhase * Math.PI * 0.5)) * 1.8
+            : 0;
+
+          if (folkSheet) {
+            const rect = getFolkSpriteRect(this.visitorFolkIndex, this.visitorDir, frame);
+            c.drawImage(
+              folkSheet,
+              rect.sx,
+              rect.sy,
+              rect.sw,
+              rect.sh,
+              drawX,
+              Math.round(drawY + bob),
+              spriteSize,
+              spriteSize,
+            );
+          }
+
+          const label = `★ ${this.visitorName}`;
+          c.font = '700 10px "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
+          const tw = Math.ceil(c.measureText(label).width);
+          const pw = tw + 12;
+          const ph = 15;
+          const px = Math.round(vwx - pw * 0.5);
+          const py = Math.round(vwy + 8);
+          drawPixelBox(c, px, py, pw, ph, 'rgba(30, 27, 16, 0.92)', '#facc15');
+          c.fillStyle = '#fef08a';
+          c.textAlign = 'center';
+          c.textBaseline = 'middle';
+          c.fillText(label, Math.round(vwx), py + ph * 0.5 + 0.5);
         },
       });
     }
@@ -1923,6 +2219,49 @@ export class WorldScene {
       yawDeg: 0,
       altitude: zoomPct,
       lookAt,
+    });
+    this.emitVisitorTelemetry(force);
+  }
+
+  private emitVisitorTelemetry(force: boolean): void {
+    if (!this.callbacks.onVisitorTelemetry) return;
+    const gridSize = this.terrain?.gridSize ?? 64;
+    const half = (gridSize * TILE_SIZE) / 2;
+    const wx = Number((this.visitorGx * TILE_SIZE - half).toFixed(2));
+    const wz = Number((this.visitorGz * TILE_SIZE - half).toFixed(2));
+    const districtName = classifyDistrictLabel(this.visitorGx, this.visitorGz);
+
+    let nearestAgentId: string | null = null;
+    let nearestAgentName: string | null = null;
+    let nearestDistance: number | null = null;
+    if (this.visitorActive) {
+      let bestDist = 21; // meters (~10.5 tiles)
+      for (const rec of this.agents.values()) {
+        if (rec.data.status !== 'awake') continue;
+        const d = Math.hypot(rec.data.x - wx, rec.data.z - wz);
+        if (d <= bestDist) {
+          bestDist = d;
+          nearestAgentId = rec.data.id;
+          nearestAgentName = rec.data.name;
+          nearestDistance = Number(d.toFixed(1));
+        }
+      }
+    }
+
+    const sig = `${this.visitorActive}|${Math.round(this.visitorGx * 2)}|${Math.round(this.visitorGz * 2)}|${nearestAgentId ?? ''}|${districtName}`;
+    if (!force && sig === this.lastVisitorSig) return;
+    this.lastVisitorSig = sig;
+
+    this.callbacks.onVisitorTelemetry({
+      active: this.visitorActive,
+      x: wx,
+      z: wz,
+      gx: Number(this.visitorGx.toFixed(2)),
+      gz: Number(this.visitorGz.toFixed(2)),
+      districtName,
+      nearestAgentId,
+      nearestAgentName,
+      nearestDistance,
     });
   }
 }

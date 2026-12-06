@@ -63,8 +63,9 @@ export interface BlueprintDefinition {
 export const BLUEPRINTS: Record<BlueprintId, BlueprintDefinition> = {
   campfire: {
     id: 'campfire',
-    name: '篝火',
-    description: '提供半径 6.5 格 +24°C 温暖与夜视照明，自带 3 木燃料，每 120s 耗 1 木，支持烹饪。',
+    name: '街头暖炉餐车',
+    description:
+      '提供半径 6.5 格 +24°C 暖气与夜间照明，自带 3 份燃料，每 120s 耗 1 份，支持现场料理。',
     costs: [
       { item: 'wood', qty: 4 },
       { item: 'stone', qty: 2 },
@@ -92,8 +93,8 @@ export const BLUEPRINTS: Record<BlueprintId, BlueprintDefinition> = {
   },
   shelter: {
     id: 'shelter',
-    name: '原木小屋',
-    description: '提供半径 3.2 格 +28°C 庇护所；上锁完好时外敌须先破屋才能攻击屋内沉睡者。',
+    name: '都市公寓',
+    description: '提供半径 3.2 格 +28°C 恒温住宅；上锁完好时入侵者须先破门才能攻击室内休息的居民。',
     costs: [
       { item: 'wood', qty: 12 },
       { item: 'stone', qty: 4 },
@@ -121,8 +122,8 @@ export const BLUEPRINTS: Record<BlueprintId, BlueprintDefinition> = {
   },
   storage: {
     id: 'storage',
-    name: '物资仓库',
-    description: '容量 200 负重，所有者或同部落成员存取（无权者只能暴力强拆掠夺）。',
+    name: '24H 仓储便利店',
+    description: '容量 200 负重，所有者或同商会成员存取（无权者只能暴力破库劫掠）。',
     costs: [
       { item: 'wood', qty: 10 },
       { item: 'iron', qty: 2 },
@@ -150,8 +151,8 @@ export const BLUEPRINTS: Record<BlueprintId, BlueprintDefinition> = {
   },
   wall: {
     id: 'wall',
-    name: '原木城墙',
-    description: '物理阻挡通行（含防斜向穿角），构成营地与城邦防线。',
+    name: '街区护墙',
+    description: '物理阻挡通行（含防斜向穿角），构筑社区与商业街区安全边界。',
     costs: [
       { item: 'wood', qty: 6 },
       { item: 'stone', qty: 2 },
@@ -179,8 +180,8 @@ export const BLUEPRINTS: Record<BlueprintId, BlueprintDefinition> = {
   },
   gate: {
     id: 'gate',
-    name: '城门',
-    description: '带门锁权限的通行城门，关闭时阻挡通行，授权者可自由开合。',
+    name: '智能门禁闸机',
+    description: '带门禁权限的通行闸口，关闭时阻挡通行，授权成员可自由开合。',
     costs: [
       { item: 'wood', qty: 8 },
       { item: 'iron', qty: 2 },
@@ -208,9 +209,9 @@ export const BLUEPRINTS: Record<BlueprintId, BlueprintDefinition> = {
   },
   watchtower: {
     id: 'watchtower',
-    name: '防御箭塔',
+    name: '治安监控哨塔',
     description:
-      '射程 10.5 格，每 2s 射杀非同部落的 aggressor 或通缉犯（rep <= -25），每次耗 2 耐久。',
+      '警戒半径 10.5 格，每 2s 自动反制非同组织的街头袭击者或通缉犯（rep <= -25），每次耗 2 耐久。',
     costs: [
       { item: 'wood', qty: 10 },
       { item: 'stone', qty: 6 },
@@ -239,8 +240,9 @@ export const BLUEPRINTS: Record<BlueprintId, BlueprintDefinition> = {
   },
   boundary_stone: {
     id: 'boundary_stone',
-    name: '领地界碑',
-    description: '半径 10 格领地：非成员禁建、入侵警报、部落征税区；不同部落界碑中心距 ≥18 格。',
+    name: '街区商会地标',
+    description:
+      '半径 10 格商圈领地：非成员禁建、入侵预警、商会征税区；不同商会地标中心距 ≥18 格。',
     costs: [
       { item: 'stone', qty: 10 },
       { item: 'iron', qty: 4 },
@@ -268,8 +270,8 @@ export const BLUEPRINTS: Record<BlueprintId, BlueprintDefinition> = {
   },
   law_stele: {
     id: 'law_stele',
-    name: '法典石碑',
-    description: '仅部落首领/长老（或个人所有者）可刻录条文；附近所有 Agent 自动感知。',
+    name: '市政法案公示屏',
+    description: '仅商会会长/理事（或所有者）可发布街区法案；附近所有居民自动感知。',
     costs: [
       { item: 'stone', qty: 8 },
       { item: 'wood', qty: 4 },
@@ -297,8 +299,8 @@ export const BLUEPRINTS: Record<BlueprintId, BlueprintDefinition> = {
   },
   farm_plot: {
     id: 'farm_plot',
-    name: '荒野农田',
-    description: '每 50s 产出小麦存入农田库存（上限 20，暴雪期间暂停生长）。',
+    name: '社区生态菜园',
+    description: '每 50s 产出烘焙麦粉存入库存（上限 20，极寒暴雪期间暂停生长）。',
     costs: [
       { item: 'wood', qty: 6 },
       { item: 'berry', qty: 3 },
@@ -326,8 +328,8 @@ export const BLUEPRINTS: Record<BlueprintId, BlueprintDefinition> = {
   },
   workbench: {
     id: 'workbench',
-    name: '工匠台',
-    description: '解锁铁/精钢/极地大衣/百炼刃等进阶锻造配方与装备 repair 修复。',
+    name: '联合创客工坊',
+    description: '解锁电动工具箱/冲锋衣/战术装备等进阶制造配方与装备 repair 修复。',
     costs: [
       { item: 'wood', qty: 8 },
       { item: 'stone', qty: 4 },
@@ -355,8 +357,8 @@ export const BLUEPRINTS: Record<BlueprintId, BlueprintDefinition> = {
   },
   mint: {
     id: 'mint',
-    name: '铸币坊',
-    description: '需 building >= 2；解锁 mint_coins，将银/金矿石铸造为带 mintMark 印记的实体货币。',
+    name: '星城铸币局',
+    description: '需 building >= 2；解锁 mint_coins，将金银原料铸造为带发行印记的星元实体货币。',
     costs: [
       { item: 'stone', qty: 10 },
       { item: 'iron', qty: 6 },
@@ -385,8 +387,8 @@ export const BLUEPRINTS: Record<BlueprintId, BlueprintDefinition> = {
   },
   shop_stall: {
     id: 'shop_stall',
-    name: '个人商铺',
-    description: '二层市场：容量 120，店主定价上架后支持无人值守自动售卖（买家到场 shop_buy）。',
+    name: '街角精品商铺',
+    description: '二层市场：容量 120，店主定价上架后支持 24H 无人自助售卖（顾客到场 shop_buy）。',
     costs: [
       { item: 'wood', qty: 8 },
       { item: 'stone', qty: 2 },
@@ -414,7 +416,7 @@ export const BLUEPRINTS: Record<BlueprintId, BlueprintDefinition> = {
   },
   market_hall: {
     id: 'market_hall',
-    name: '城市交易所',
+    name: '星城商品交易所',
     description: '需 building >= 3；三层市场本地限价订单簿、价格时间自动撮合与款货托管。',
     costs: [
       { item: 'wood', qty: 18 },
@@ -444,8 +446,8 @@ export const BLUEPRINTS: Record<BlueprintId, BlueprintDefinition> = {
   },
   price_board: {
     id: 'price_board',
-    name: '行情牌',
-    description: '关联 16 格内城市交易所；仅对 8 格内物理到场的 Agent 显示本地盘口与近期成交。',
+    name: '公交行情屏',
+    description: '关联 16 格内星城交易所；仅对 8 格内物理到场的居民展示实时盘口与近期成交。',
     costs: [
       { item: 'wood', qty: 4 },
       { item: 'stone', qty: 2 },
@@ -473,9 +475,9 @@ export const BLUEPRINTS: Record<BlueprintId, BlueprintDefinition> = {
   },
   bank: {
     id: 'bank',
-    name: '钱庄',
+    name: '星城商业银行',
     description:
-      '需 building >= 3；容量 500 金库，存币发银票、支持部分准备金放贷，储备不足触发挤兑违约。',
+      '需 building >= 3；容量 500 金库，存币发行星城银行券、支持部分准备金放贷，储备不足触发挤兑违约。',
     costs: [
       { item: 'stone', qty: 14 },
       { item: 'iron', qty: 8 },
@@ -504,8 +506,8 @@ export const BLUEPRINTS: Record<BlueprintId, BlueprintDefinition> = {
   },
   treasury: {
     id: 'treasury',
-    name: '部落金库',
-    description: '需 building >= 2；容量 600，自动归集部落交易税与成员建造税，仅首领/长老可存取。',
+    name: '企业金库大厦',
+    description: '需 building >= 2；容量 600，自动归集商会交易税与成员建设税，仅会长/理事可存取。',
     costs: [
       { item: 'stone', qty: 14 },
       { item: 'iron', qty: 10 },

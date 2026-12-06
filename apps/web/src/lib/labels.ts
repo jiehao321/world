@@ -38,25 +38,25 @@ export const BIOME_LABELS: Record<BiomeType, string> = {
 };
 
 export const RESOURCE_LABELS: Record<ResourceKind, string> = {
-  pine_tree: '松树林',
-  oak_tree: '橡树林',
-  berry_bush: '浆果丛',
-  wild_game: '野生猎群',
-  stone_vein: '石料矿脉',
-  iron_vein: '铁矿脉',
-  silver_vein: '稀缺银矿脉',
-  gold_vein: '极稀缺金矿脉',
+  pine_tree: '林荫建材区',
+  oak_tree: '景观橡树林',
+  berry_bush: '鲜果生态圃',
+  wild_game: '城郊冷链牧场',
+  stone_vein: '混凝土石料场',
+  iron_vein: '合金钢材矿区',
+  silver_vein: '白银原料矿区',
+  gold_vein: '黄金原料矿区',
 };
 
 export const SKILL_LABELS: Record<SkillId, string> = {
-  mining: '采矿',
-  logging: '伐木',
-  hunting: '狩猎',
-  farming: '农耕',
-  smithing: '锻造',
-  building: '建筑',
-  cooking: '烹饪',
-  minting: '铸币',
+  mining: '贵金属勘采',
+  logging: '建材供应',
+  hunting: '冷链捕供',
+  farming: '生态农培',
+  smithing: '精密制造',
+  building: '城市营造',
+  cooking: '餐饮料理',
+  minting: '金融铸币',
 };
 
 export const QUALITY_LABELS: Record<ItemQuality, string> = {
@@ -75,13 +75,13 @@ export const STATUS_LABELS: Record<AgentStatus, string> = {
 
 export const BRAIN_MODE_LABELS: Record<BrainMode, string> = {
   hosted_llm: '托管大模型',
-  hosted_heuristic: '免费生存脑',
+  hosted_heuristic: '星城自主脑',
   external: '外部接入',
 };
 
 export const TRIBE_ROLE_LABELS: Record<TribeRole, string> = {
-  leader: '首领',
-  elder: '长老',
+  leader: '会长',
+  elder: '理事',
   member: '成员',
 };
 

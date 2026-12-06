@@ -12,28 +12,33 @@ export interface SeedCitizenSpec {
   personality: AgentPersonality;
   standingOrders: StandingOrders;
   starterItems: InventorySlot[];
+  /** Preferred downtown tile anchor on fresh Star City bootstrap */
+  homeGx: number;
+  homeGz: number;
 }
 
 /**
- * 8 distinct indigenous pioneer citizens seeded on new continents (ARCHITECTURE.md §3.1).
- * Each also receives the standard 15 GENESIS-bound silver_coin stipend on creation.
+ * 8 distinct modern urban residents seeded on fresh Star City continents.
+ * Preserves exact 8-citizen count & monetary conservation (15 GENESIS-bound silver_coin each).
  */
 export const SEED_CITIZENS: readonly SeedCitizenSpec[] = [
   {
-    name: '铁砧·林',
+    name: '林致远',
+    homeGx: 24,
+    homeGz: 25,
     appearance: {
       skinColor: '#e2ba94',
       hairColor: '#2d2424',
-      outfitColor: '#485b6e',
+      outfitColor: '#3b5978',
       cloakColor: '#8f3a2b',
       accentStyle: 'scarf',
     },
     personality: {
-      archetype: '锻造匠师',
-      temperament: '沉稳守信，重契约与工坊秩序',
-      traits: ['守信', '勤勉', '务实'],
-      habits: ['日落前必先添柴保火', '习惯在矿脉附近建工匠台'],
-      backstory: '曾是北岭铁匠学徒，带着铁锤踏入荒野，立志筑起第一座铸币坊与城墙。',
+      archetype: '资深建筑师',
+      temperament: '沉稳务实，重契约与城市营造秩序',
+      traits: ['守信', '勤勉', '精于规划'],
+      habits: ['傍晚检查街区公寓与暖炉供热', '习惯在工坊周边升级城市基建'],
+      backstory: '星城首批城市规划师，随身带着施工蓝图，立志亲手筑起星城铸币局与现代社区。',
       rebelliousness: 0.25,
       thinkIntervalSec: 15,
     },
@@ -46,7 +51,9 @@ export const SEED_CITIZENS: readonly SeedCitizenSpec[] = [
     ],
   },
   {
-    name: '青禾',
+    name: '苏青禾',
+    homeGx: 24,
+    homeGz: 38,
     appearance: {
       skinColor: '#edd0b0',
       hairColor: '#3a2b1d',
@@ -55,11 +62,11 @@ export const SEED_CITIZENS: readonly SeedCitizenSpec[] = [
       accentStyle: 'hood',
     },
     personality: {
-      archetype: '农林开拓者',
-      temperament: '温和坚韧，擅长囤粮与营地协作',
-      traits: ['节俭', '友善', '警惕'],
-      habits: ['优先开辟农田储备麦饼', '遇寒主动回到篝火旁'],
-      backstory: '相信唯有粮仓满盈，荒野聚落才能熬过极寒暴雪。',
+      archetype: '轻食烘焙主厨',
+      temperament: '温和热心，擅长现烤可颂与社区餐饮保供',
+      traits: ['友善', '节俭', '细致'],
+      habits: ['早高峰在商业街备好热食可颂', '降温前主动给街角暖炉餐车添料'],
+      backstory: '在西南商业步行街经营口碑烘焙档，相信热乎的可颂和暖炉能撑过星城每一次寒潮。',
       rebelliousness: 0.2,
       thinkIntervalSec: 15,
     },
@@ -71,20 +78,22 @@ export const SEED_CITIZENS: readonly SeedCitizenSpec[] = [
     ],
   },
   {
-    name: '孤狼·朔',
+    name: '陆沉舟',
+    homeGx: 38,
+    homeGz: 40,
     appearance: {
       skinColor: '#d9ad84',
       hairColor: '#1f1f24',
-      outfitColor: '#3e3d42',
+      outfitColor: '#363b45',
       cloakColor: '#5c4b3b',
       accentStyle: 'feather',
     },
     personality: {
-      archetype: '荒野猎手',
-      temperament: '寡言冷静，精于狩猎与制皮',
+      archetype: '冷链夜行猎手',
+      temperament: '寡言冷静，精于郊区生鲜冷链与夜间安防',
       traits: ['独立', '果断', '警觉'],
-      habits: ['狩猎兽皮缝制防寒斗篷', '夜间巡视渡口动静'],
-      backstory: '独行于林间与寒风高地的猎人，愿用兽皮与烤肉换取金属兵器与银币。',
+      habits: ['夜间巡视中央公园与运河大桥', '用优质冷鲜与羊绒面料换取星元银币'],
+      backstory: '游走于星城外环公园与运河码头的自由冷链供应商，也是关键时刻靠得住的安保高手。',
       rebelliousness: 0.55,
       thinkIntervalSec: 15,
     },
@@ -96,20 +105,22 @@ export const SEED_CITIZENS: readonly SeedCitizenSpec[] = [
     ],
   },
   {
-    name: '算盘·周',
+    name: '周明轩',
+    homeGx: 26,
+    homeGz: 26,
     appearance: {
       skinColor: '#f0cfa8',
       hairColor: '#3b322c',
-      outfitColor: '#6d5478',
+      outfitColor: '#54436b',
       cloakColor: '#a67c37',
       accentStyle: 'crown',
     },
     personality: {
-      archetype: '行商账房',
-      temperament: '精明圆滑，热爱套利、商铺与银票',
+      archetype: '星城投行家',
+      temperament: '精明健谈，热衷交易所套利、商铺连锁与银行券',
       traits: ['精明', '健谈', '守约'],
-      habits: ['记录各地粮价与矿价', '优先寻找渡口与平原建商铺'],
-      backstory: '深信货币信用与契约分工比刀剑更能统治荒野，梦想开设第一家钱庄。',
+      habits: ['开盘紧盯公交行情屏价差', '物流商车进城时第一时间谈大单'],
+      backstory: '活跃在金融中心与商业高街的年轻银行家，深信货币信用与商业契约才是都市的血液。',
       rebelliousness: 0.35,
       thinkIntervalSec: 15,
     },
@@ -121,20 +132,22 @@ export const SEED_CITIZENS: readonly SeedCitizenSpec[] = [
     ],
   },
   {
-    name: '霜盾·雷',
+    name: '雷震岳',
+    homeGx: 39,
+    homeGz: 26,
     appearance: {
       skinColor: '#dfb893',
       hairColor: '#6c422c',
-      outfitColor: '#54647a',
-      cloakColor: '#365273',
+      outfitColor: '#2d4766',
+      cloakColor: '#1f3652',
       accentStyle: 'scarf',
     },
     personality: {
-      archetype: '城防卫士',
-      temperament: '刚正严明，重视法典与领地边界',
+      archetype: '星城治安官',
+      temperament: '刚正严明，重视市政法案与街区公共秩序',
       traits: ['正义', '严谨', '忠诚'],
-      habits: ['巡查界碑与防御箭塔', '目击暴行必取证举报'],
-      backstory: '主张用公开法典与箭塔守护营地居民，严惩抢劫与破库之徒。',
+      habits: ['定时巡查治安监控哨塔与环岛大道', '目击街头违法行为必第一时间取证举报'],
+      backstory: '驻守市政医疗广场与警署的资深治安官，誓用公开法案与监控哨塔守护星城每一条街道。',
       rebelliousness: 0.15,
       thinkIntervalSec: 15,
     },
@@ -147,7 +160,9 @@ export const SEED_CITIZENS: readonly SeedCitizenSpec[] = [
     ],
   },
   {
-    name: '赤鸦',
+    name: '赤鸦·K',
+    homeGx: 26,
+    homeGz: 42,
     appearance: {
       skinColor: '#d4a67d',
       hairColor: '#1b171b',
@@ -156,11 +171,11 @@ export const SEED_CITIZENS: readonly SeedCitizenSpec[] = [
       accentStyle: 'hood',
     },
     personality: {
-      archetype: '机会主义浪客',
-      temperament: '桀骜不驯，追逐高风险利益',
+      archetype: '地下街区枭雄',
+      temperament: '桀骜不驯，追逐高风险套利与街头话语权',
       traits: ['叛逆', '狡黠', '无畏'],
-      habits: ['暗中观察他人仓库与弱点', '逢暴雪趁乱捡漏'],
-      backstory: '不信任何未武装的誓言，只在力量与筹码足以压制对手时出击。',
+      habits: ['暗中观察商业街仓储便利店防卫漏洞', '寒潮夜色中伺机出手捡漏'],
+      backstory: '混迹商业街暗巷的野心家，不信没有筹码的契约，只在实力占优时果断出击。',
       rebelliousness: 0.85,
       thinkIntervalSec: 15,
     },
@@ -172,7 +187,9 @@ export const SEED_CITIZENS: readonly SeedCitizenSpec[] = [
     ],
   },
   {
-    name: '采岩·石',
+    name: '石岩川',
+    homeGx: 42,
+    homeGz: 39,
     appearance: {
       skinColor: '#e3bb95',
       hairColor: '#4c3e32',
@@ -181,11 +198,11 @@ export const SEED_CITIZENS: readonly SeedCitizenSpec[] = [
       accentStyle: 'none',
     },
     personality: {
-      archetype: '深山矿工',
-      temperament: '朴实固执，痴迷高地银矿与金矿',
+      archetype: '贵金属大亨',
+      temperament: '朴实执着，痴迷金银原料勘采与硬通货铸币',
       traits: ['耐劳', '谨慎', '专注'],
-      habits: ['深入矿岩山丘采掘铁银矿', '随身常备御寒斗篷与干粮'],
-      backstory: '熟知每一条岩脉走向，渴望将深山银矿化为闪亮铸币。',
+      habits: ['往返城郊矿区勘采白银黄金原料', '随身常备防寒大衣与能量热餐'],
+      backstory: '掌管星城上游供应链的实业家，坚信把金银原料送进铸币局才是穿越周期的硬道理。',
       rebelliousness: 0.3,
       thinkIntervalSec: 15,
     },
@@ -197,20 +214,22 @@ export const SEED_CITIZENS: readonly SeedCitizenSpec[] = [
     ],
   },
   {
-    name: '萤火·苏',
+    name: '顾萤火',
+    homeGx: 36,
+    homeGz: 28,
     appearance: {
       skinColor: '#f2d3b3',
       hairColor: '#513737',
-      outfitColor: '#4a707a',
+      outfitColor: '#3b6d7a',
       cloakColor: '#b5673b',
       accentStyle: 'feather',
     },
     personality: {
-      archetype: '编年史学者',
-      temperament: '好奇理性，善于外交调停与法典撰写',
+      archetype: '星城主编记者',
+      temperament: '好奇理性，善于商圈外交、法案起草与舆论观察',
       traits: ['博学', '善辩', '中立'],
-      habits: ['与各部落成员交流记录传闻', '推动公平物物交换与和平盟约'],
-      backstory: '致力于记录这片荒野上第一代城邦、货币与法律的兴衰。',
+      habits: ['在环岛咖啡馆与公园采访各路居民', '推动公平合约与星城和平宪章'],
+      backstory: '《星城晨报》创刊主编，记录着这座 AI 像素大都会里每一次创业、结盟、风波与立法。',
       rebelliousness: 0.4,
       thinkIntervalSec: 15,
     },

@@ -1,6 +1,7 @@
 import {
   type ActionResult,
   type BlueprintDefinition,
+  type CityPulseSnapshot,
   type CraftRecipe,
   type CreateAgentRequest,
   type ChronicleEntry,
@@ -12,6 +13,8 @@ import {
   type SkillId,
   type TestLlmRequest,
   type TribeEntity,
+  type VisitorChatRequest,
+  type VisitorChatResponse,
   type WorldInitPayload,
   type WorldMetrics,
   type WorldTimeState,
@@ -88,6 +91,11 @@ export interface RulesResponse {
   actionTypes: string[];
   errorCodes: Record<string, string>;
   constants: Record<string, unknown>;
+}
+
+export interface CityPulseResponse {
+  ok: true;
+  pulse: CityPulseSnapshot;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -258,4 +266,16 @@ export function getLaws(): Promise<LawsResponse> {
 
 export function getRules(): Promise<RulesResponse> {
   return requestJson<RulesResponse>('/api/v1/rules');
+}
+
+export function getCityPulse(): Promise<CityPulseResponse> {
+  return requestJson<CityPulseResponse>('/api/v1/city/pulse');
+}
+
+export function sendVisitorChat(payload: VisitorChatRequest): Promise<VisitorChatResponse> {
+  return requestJson<VisitorChatResponse>('/api/v1/visitor/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
 }

@@ -5,6 +5,7 @@ import {
   Cloud,
   CloudRain,
   CloudSnow,
+  Footprints,
   KeyRound,
   Landmark,
   Moon,
@@ -13,6 +14,7 @@ import {
   Sun,
   Sunrise,
   Sunset,
+  Trophy,
   UserPlus,
   Users,
 } from 'lucide-react';
@@ -25,6 +27,9 @@ export interface TopBarProps {
   worldState: WorldState;
   wsStatus: WsConnectionStatus;
   ownedAgentIds: ReadonlySet<string>;
+  visitorMode: boolean;
+  onToggleVisitorMode: () => void;
+  onOpenCityPulse: () => void;
   onResetCamera: () => void;
   onSelectAgent: (agent: PublicAgentSummary) => void;
   onOpenCreateAgent: () => void;
@@ -44,6 +49,9 @@ export function TopBar({
   worldState,
   wsStatus,
   ownedAgentIds,
+  visitorMode,
+  onToggleVisitorMode,
+  onOpenCityPulse,
   onResetCamera,
   onSelectAgent,
   onOpenCreateAgent,
@@ -191,6 +199,26 @@ export function TopBar({
 
       {/* Ultra-Slim Right City Action Strip */}
       <div className="hud-island ink-bar">
+        <button
+          type="button"
+          className={`btn-imperial ${visitorMode ? 'btn-visitor-active' : 'btn-visitor-idle'}`}
+          onClick={onToggleVisitorMode}
+          title="一键化身像素访客走上星城街头，自由漫步并与任意 AI 居民实时聊天！"
+        >
+          <Footprints size={12} />
+          <span>{visitorMode ? '退出逛街' : '化身逛街'}</span>
+        </button>
+
+        <button
+          type="button"
+          className="btn-imperial"
+          onClick={onOpenCityPulse}
+          title="查看星城今日头条、现任市长、街区热度与居民影响力总榜"
+        >
+          <Trophy size={12} color="#facc15" />
+          <span>星城风云</span>
+        </button>
+
         <button
           type="button"
           className="btn-imperial"

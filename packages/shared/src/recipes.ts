@@ -63,7 +63,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   // Materials (7)
   wood: {
     id: 'wood',
-    name: '原木',
+    name: '建材木料',
     category: 'material',
     weight: 1.5,
     stackable: true,
@@ -71,7 +71,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   stone: {
     id: 'stone',
-    name: '石料',
+    name: '混凝土砖',
     category: 'material',
     weight: 2.0,
     stackable: true,
@@ -79,7 +79,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   iron: {
     id: 'iron',
-    name: '铁矿',
+    name: '合金钢材',
     category: 'material',
     weight: 2.5,
     stackable: true,
@@ -88,7 +88,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   wheat: {
     id: 'wheat',
-    name: '小麦',
+    name: '烘焙麦粉',
     category: 'material',
     weight: 0.6,
     stackable: true,
@@ -96,7 +96,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   fur: {
     id: 'fur',
-    name: '兽皮',
+    name: '羊绒面料',
     category: 'material',
     weight: 1.0,
     stackable: true,
@@ -104,7 +104,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   silver_ore: {
     id: 'silver_ore',
-    name: '银矿石',
+    name: '白银原料',
     category: 'material',
     weight: 2.5,
     stackable: true,
@@ -112,7 +112,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   gold_ore: {
     id: 'gold_ore',
-    name: '金矿石',
+    name: '黄金原料',
     category: 'material',
     weight: 3.0,
     stackable: true,
@@ -122,7 +122,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   // Currencies (3)
   silver_coin: {
     id: 'silver_coin',
-    name: '银币',
+    name: '星元银币',
     category: 'currency',
     weight: 0.05,
     stackable: true,
@@ -133,7 +133,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   gold_coin: {
     id: 'gold_coin',
-    name: '金币',
+    name: '星元金币',
     category: 'currency',
     weight: 0.08,
     stackable: true,
@@ -144,7 +144,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   banknote: {
     id: 'banknote',
-    name: '银票',
+    name: '星城银行券',
     category: 'currency',
     weight: 0.002,
     stackable: true,
@@ -156,7 +156,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   // Food (5)
   berry: {
     id: 'berry',
-    name: '野浆果',
+    name: '鲜果杯',
     category: 'food',
     weight: 0.4,
     stackable: true,
@@ -166,7 +166,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   raw_meat: {
     id: 'raw_meat',
-    name: '生肉',
+    name: '冷鲜食材',
     category: 'food',
     weight: 0.8,
     stackable: true,
@@ -176,7 +176,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   cooked_meat: {
     id: 'cooked_meat',
-    name: '烤肉',
+    name: '炭烤牛排',
     category: 'food',
     weight: 0.7,
     stackable: true,
@@ -186,7 +186,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   bread: {
     id: 'bread',
-    name: '麦饼',
+    name: '黄油可颂',
     category: 'food',
     weight: 0.6,
     stackable: true,
@@ -196,7 +196,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   spiced_ration: {
     id: 'spiced_ration',
-    name: '香料干粮',
+    name: '热咖能量餐',
     category: 'food',
     weight: 0.5,
     stackable: true,
@@ -211,7 +211,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   // Tools (3)
   stone_pickaxe: {
     id: 'stone_pickaxe',
-    name: '石镐',
+    name: '基础施工钳',
     category: 'tool',
     weight: 3.0,
     stackable: false,
@@ -222,7 +222,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   iron_pickaxe: {
     id: 'iron_pickaxe',
-    name: '铁镐',
+    name: '电动工具箱',
     category: 'tool',
     weight: 4.0,
     stackable: false,
@@ -234,7 +234,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   steel_pickaxe: {
     id: 'steel_pickaxe',
-    name: '精钢镐',
+    name: '工业级钻机',
     category: 'tool',
     weight: 3.5,
     stackable: false,
@@ -249,7 +249,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   // Weapons (4)
   wood_club: {
     id: 'wood_club',
-    name: '木棒',
+    name: '防身警棍',
     category: 'weapon',
     weight: 3.0,
     stackable: false,
@@ -260,7 +260,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   stone_spear: {
     id: 'stone_spear',
-    name: '石矛',
+    name: '街头防身杖',
     category: 'weapon',
     weight: 4.0,
     stackable: false,
@@ -271,7 +271,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   iron_sword: {
     id: 'iron_sword',
-    name: '铁剑',
+    name: '合金战术棍',
     category: 'weapon',
     weight: 5.0,
     stackable: false,
@@ -282,7 +282,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   tempered_blade: {
     id: 'tempered_blade',
-    name: '百炼刃',
+    name: '特制防暴刃',
     category: 'weapon',
     weight: 4.5,
     stackable: false,
@@ -296,7 +296,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   // Armor (3)
   fur_cloak: {
     id: 'fur_cloak',
-    name: '毛皮斗篷',
+    name: '羊绒防寒大衣',
     category: 'armor',
     weight: 3.5,
     stackable: false,
@@ -307,7 +307,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   iron_armor: {
     id: 'iron_armor',
-    name: '铁甲',
+    name: '战术防弹背心',
     category: 'armor',
     weight: 8.0,
     stackable: false,
@@ -318,7 +318,7 @@ export const ITEM_META: Record<ItemId, ItemMetadata> = {
   },
   caravan_parka: {
     id: 'caravan_parka',
-    name: '极地大衣',
+    name: '极地鹅绒冲锋衣',
     category: 'armor',
     weight: 4.0,
     stackable: false,
@@ -364,7 +364,7 @@ export interface CraftRecipe {
 export const CRAFT_RECIPES: readonly CraftRecipe[] = [
   {
     id: 'cook_meat',
-    name: '炭烤兽肉',
+    name: '烹制炭烤牛排',
     outputItem: 'cooked_meat',
     outputQty: 1,
     ingredients: [{ item: 'raw_meat', qty: 1 }],
@@ -377,7 +377,7 @@ export const CRAFT_RECIPES: readonly CraftRecipe[] = [
   },
   {
     id: 'bake_bread',
-    name: '烘烤麦饼',
+    name: '现烤黄油可颂',
     outputItem: 'bread',
     outputQty: 1,
     ingredients: [{ item: 'wheat', qty: 2 }],
@@ -390,7 +390,7 @@ export const CRAFT_RECIPES: readonly CraftRecipe[] = [
   },
   {
     id: 'craft_wood_club',
-    name: '削制木棒',
+    name: '组装防身警棍',
     outputItem: 'wood_club',
     outputQty: 1,
     ingredients: [{ item: 'wood', qty: 4 }],
@@ -402,7 +402,7 @@ export const CRAFT_RECIPES: readonly CraftRecipe[] = [
   },
   {
     id: 'craft_stone_pickaxe',
-    name: '绑制石镐',
+    name: '组装基础施工钳',
     outputItem: 'stone_pickaxe',
     outputQty: 1,
     ingredients: [
@@ -417,7 +417,7 @@ export const CRAFT_RECIPES: readonly CraftRecipe[] = [
   },
   {
     id: 'craft_stone_spear',
-    name: '打制石矛',
+    name: '制作街头防身杖',
     outputItem: 'stone_spear',
     outputQty: 1,
     ingredients: [
@@ -432,7 +432,7 @@ export const CRAFT_RECIPES: readonly CraftRecipe[] = [
   },
   {
     id: 'craft_fur_cloak',
-    name: '缝制毛皮斗篷',
+    name: '裁制羊绒防寒大衣',
     outputItem: 'fur_cloak',
     outputQty: 1,
     ingredients: [
@@ -447,7 +447,7 @@ export const CRAFT_RECIPES: readonly CraftRecipe[] = [
   },
   {
     id: 'craft_iron_pickaxe',
-    name: '锻造铁镐',
+    name: '装配电动工具箱',
     outputItem: 'iron_pickaxe',
     outputQty: 1,
     ingredients: [
@@ -463,7 +463,7 @@ export const CRAFT_RECIPES: readonly CraftRecipe[] = [
   },
   {
     id: 'craft_iron_sword',
-    name: '锻造铁剑',
+    name: '精造合金战术棍',
     outputItem: 'iron_sword',
     outputQty: 1,
     ingredients: [
@@ -479,7 +479,7 @@ export const CRAFT_RECIPES: readonly CraftRecipe[] = [
   },
   {
     id: 'craft_iron_armor',
-    name: '锻造铁甲',
+    name: '制造战术防弹背心',
     outputItem: 'iron_armor',
     outputQty: 1,
     ingredients: [
@@ -495,7 +495,7 @@ export const CRAFT_RECIPES: readonly CraftRecipe[] = [
   },
   {
     id: 'craft_steel_pickaxe',
-    name: '锻造精钢镐',
+    name: '制造工业级钻机',
     outputItem: 'steel_pickaxe',
     outputQty: 1,
     ingredients: [
@@ -511,7 +511,7 @@ export const CRAFT_RECIPES: readonly CraftRecipe[] = [
   },
   {
     id: 'craft_caravan_parka',
-    name: '缝制极地大衣',
+    name: '裁制极地鹅绒冲锋衣',
     outputItem: 'caravan_parka',
     outputQty: 1,
     ingredients: [
@@ -527,7 +527,7 @@ export const CRAFT_RECIPES: readonly CraftRecipe[] = [
   },
   {
     id: 'craft_tempered_blade',
-    name: '百炼铸刃',
+    name: '精工锻造防暴刃',
     outputItem: 'tempered_blade',
     outputQty: 1,
     ingredients: [
