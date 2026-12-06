@@ -2797,9 +2797,9 @@ input[type='range']::-webkit-slider-thumb {
   border-bottom: 1px solid rgba(125, 211, 252, 0.14);
 }
 .interior-room-canvas {
-  width: min(620px, 100%);
+  width: min(720px, 100%);
   height: auto;
-  aspect-ratio: 620 / 264;
+  aspect-ratio: 720 / 340;
   border-radius: 10px;
   border: 1.5px solid rgba(250, 204, 21, 0.42);
   image-rendering: pixelated;

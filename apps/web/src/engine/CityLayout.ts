@@ -43,19 +43,33 @@ export interface MasterplanPiece {
   readonly doorTile?: { readonly gx: number; readonly gz: number };
 }
 
+export type CityVehicleKind =
+  'bus' | 'bus_mod' | 'taxi' | 'white' | 'black' | 'police' | 'blue' | 'red' | 'green' | 'orange';
+
 export interface CityVehicle {
   readonly id: string;
-  readonly kind: 'bus' | 'blue' | 'red' | 'green' | 'orange';
-  /** Waypoints in tile coords (loops smoothly along avenues & inner ring road!) */
+  readonly kind: CityVehicleKind;
+  /** Waypoints in tile coords (continuous through-city routes + roundabout arcs + ring loops) */
   readonly loop: ReadonlyArray<{ gx: number; gz: number }>;
+  /** When true, wraps from last waypoint back to index 0 off-screen instead of connecting last->0 */
+  readonly wrapAtEnd?: boolean;
   segIndex: number;
   segT: number;
-  speed: number; // tiles per second
+  /** Target cruising speed in tiles/sec */
+  readonly maxSpeed: number;
+  /** Current smoothed speed in tiles/sec (accelerates & brakes with realistic inertia) */
+  speed: number;
   gx: number;
   gz: number;
   dir: 'l' | 'r' | 'u' | 'd';
-  /** True when smoothly yielding for a pedestrian or vehicle ahead */
+  /** True when braking for red/amber signal, crosswalk pedestrian, roundabout yield, or car ahead */
   braking: boolean;
+  /** Active turn/hazard indicator ('left' | 'right' | 'hazard' | null) */
+  turnSignal: 'left' | 'right' | 'hazard' | null;
+  /** Remaining dwell seconds at a curbside bus stop */
+  dwellTimer: number;
+  /** Last bus stop ID visited so the bus departs cleanly without re-triggering immediately */
+  lastStopId: string | null;
 }
 
 export interface CityLayoutPlan {
@@ -369,7 +383,7 @@ export function buildCityLayout(
   pushSafeProp({
     id: 'mp_bus_stop_w',
     asset: 'p_bus_stop',
-    gx: 27.0,
+    gx: 25.8,
     gz: 33.7,
     drawW: 52,
     warmGlow: true,
@@ -377,9 +391,25 @@ export function buildCityLayout(
   pushSafeProp({
     id: 'mp_bus_stop_n',
     asset: 'p_bus_stop',
-    gx: 35.4,
+    gx: 36.8,
     gz: 29.4,
     drawW: 52,
+    warmGlow: true,
+  });
+  pushSafeProp({
+    id: 'mp_bus_stop_ring_n',
+    asset: 'p_bus_stop',
+    gx: 23.5,
+    gz: 14.6,
+    drawW: 50,
+    warmGlow: true,
+  });
+  pushSafeProp({
+    id: 'mp_bus_stop_ring_s',
+    asset: 'p_bus_stop',
+    gx: 39.5,
+    gz: 49.6,
+    drawW: 50,
     warmGlow: true,
   });
 
@@ -493,6 +523,26 @@ export function buildCityLayout(
     drawW: 32,
     warmGlow: true,
   });
+  // Synchronized 4-Way Ring × Boulevard Intersection Signal Poles
+  for (const [id, tx, tz] of [
+    ['mp_tlight_rw_nw', 14.3, 29.5],
+    ['mp_tlight_rw_se', 17.6, 33.8],
+    ['mp_tlight_re_nw', 46.4, 29.5],
+    ['mp_tlight_re_se', 49.6, 33.8],
+    ['mp_tlight_rn_nw', 29.3, 14.5],
+    ['mp_tlight_rn_se', 33.7, 17.6],
+    ['mp_tlight_rs_nw', 29.3, 46.5],
+    ['mp_tlight_rs_se', 33.7, 49.6],
+  ] as const) {
+    pushSafeProp({
+      id,
+      asset: 'p_traffic_light',
+      gx: tx,
+      gz: tz,
+      drawW: 32,
+      warmGlow: true,
+    });
+  }
   pushSafeProp({ id: 'mp_bikes_metro', asset: 'p_bike_rack', gx: 25.4, gz: 34.3, drawW: 50 });
   pushSafeProp({ id: 'mp_bikes_park', asset: 'p_bike_rack', gx: 35.6, gz: 34.3, drawW: 50 });
   pushSafeProp({
@@ -534,45 +584,45 @@ export function buildCityLayout(
     pushSafeProp({ id: `mp_cherry_${cx}_${cz}`, asset: 't_cherry', gx: cx, gz: cz, drawW: 54 });
   }
 
-  // 6. Parked Special Urban Service Vehicles (Police, Ambulance, Taxi, Express Delivery Scooter!)
+  // 6. Curb-Aligned Orthogonal Parked Service & Executive Vehicles (zero 45° diagonal perspective clash!)
   pushSafeProp({
     id: 'mp_veh_police',
-    asset: 'veh_police',
-    gx: 22.7,
-    gz: 29.4,
-    drawW: 54,
+    asset: 'car_police_r',
+    gx: 22.8,
+    gz: 29.75,
+    drawW: 58,
     warmGlow: true,
   });
   pushSafeProp({
-    id: 'mp_veh_ambulance',
-    asset: 'veh_ambulance',
-    gx: 45.2,
-    gz: 24.6,
-    drawW: 56,
+    id: 'mp_veh_bank_vip',
+    asset: 'car_black_r',
+    gx: 20.4,
+    gz: 29.75,
+    drawW: 58,
     warmGlow: true,
   });
   pushSafeProp({
     id: 'mp_veh_taxi_hotel',
-    asset: 'veh_taxi',
-    gx: 38.0,
-    gz: 29.5,
-    drawW: 52,
+    asset: 'car_taxi_l',
+    gx: 38.2,
+    gz: 29.75,
+    drawW: 56,
     warmGlow: true,
   });
   pushSafeProp({
-    id: 'mp_veh_taxi_dept',
-    asset: 'veh_taxi',
-    gx: 22.6,
-    gz: 39.0,
-    drawW: 52,
+    id: 'mp_veh_hospital_car',
+    asset: 'car_white_r',
+    gx: 43.2,
+    gz: 24.85,
+    drawW: 58,
     warmGlow: true,
   });
   pushSafeProp({
     id: 'mp_veh_scooter',
     asset: 'veh_scooter',
-    gx: 25.3,
-    gz: 38.4,
-    drawW: 36,
+    gx: 26.2,
+    gz: 38.5,
+    drawW: 32,
     warmGlow: true,
   });
 
@@ -715,56 +765,129 @@ export function buildCityLayout(
     }
   }
 
-  // 7. Smooth Right-Hand-Lane Cruising Pixel Traffic (Yellow City Buses + 4-Color Sedans!)
-  // Inner Ring Road sits on tiles 15..16 (lanes at 15.55 & 16.55) and 47..48 (lanes at 47.55 & 48.55)!
-  const ringCW: ReadonlyArray<{ gx: number; gz: number }> = [
-    { gx: 15.55, gz: 15.55 },
-    { gx: 48.45, gz: 15.55 },
-    { gx: 48.45, gz: 48.45 },
-    { gx: 15.55, gz: 48.45 },
+  // 7. Authentic Right-Hand-Traffic Urban Fleet (Roundabout Arcs + Through-City Avenues + Dual Ring Loops!)
+  // Helper to sample smooth counter-clockwise roundabout arc points around (31.5, 31.5) at radius R=1.92
+  // Note: because +gz points DOWN on screen, decreasing theta is visually COUNTER-CLOCKWISE (right-hand traffic)!
+  const arcCCW = (
+    thetaStart: number,
+    thetaEnd: number,
+    steps: number,
+  ): Array<{ gx: number; gz: number }> => {
+    const pts: Array<{ gx: number; gz: number }> = [];
+    const r = 1.92;
+    for (let i = 0; i <= steps; i += 1) {
+      const t = thetaStart + (thetaEnd - thetaStart) * (i / steps);
+      pts.push({
+        gx: Number((31.5 + Math.cos(t) * r).toFixed(3)),
+        gz: Number((31.5 + Math.sin(t) * r).toFixed(3)),
+      });
+    }
+    return pts;
+  };
+
+  // Strict Right-Hand Inner Ring Road (`tiles 15..16` & `47..48`):
+  // - Outer Ring Counter-Clockwise: Top Westbound gz=15.48, Left Southbound gx=15.48, Bottom Eastbound gz=48.52, Right Northbound gx=48.52
+  const ringOuterCCW: ReadonlyArray<{ gx: number; gz: number }> = [
+    { gx: 48.0, gz: 15.48 },
+    { gx: 16.05, gz: 15.48 },
+    { gx: 15.48, gz: 16.05 },
+    { gx: 15.48, gz: 47.95 },
+    { gx: 16.05, gz: 48.52 },
+    { gx: 47.95, gz: 48.52 },
+    { gx: 48.52, gz: 47.95 },
+    { gx: 48.52, gz: 16.05 },
   ];
-  const ringCCW: ReadonlyArray<{ gx: number; gz: number }> = [
-    { gx: 16.55, gz: 47.45 },
-    { gx: 47.45, gz: 47.45 },
-    { gx: 47.45, gz: 16.55 },
-    { gx: 16.55, gz: 16.55 },
+  // - Inner Ring Clockwise: Top Eastbound gz=16.52, Right Southbound gx=47.48, Bottom Westbound gz=47.48, Left Northbound gx=16.52
+  const ringInnerCW: ReadonlyArray<{ gx: number; gz: number }> = [
+    { gx: 17.05, gz: 16.52 },
+    { gx: 46.95, gz: 16.52 },
+    { gx: 47.48, gz: 17.05 },
+    { gx: 47.48, gz: 46.95 },
+    { gx: 46.95, gz: 47.48 },
+    { gx: 17.05, gz: 47.48 },
+    { gx: 16.52, gz: 46.95 },
+    { gx: 16.52, gz: 17.05 },
   ];
-  // 3-Tile Central Boulevards (30..32): Eastbound on gz=32.25, Westbound on gz=30.75; Southbound on gx=30.75, Northbound on gx=32.25!
-  const ewBoulevardWest: ReadonlyArray<{ gx: number; gz: number }> = [
-    { gx: 4.0, gz: 32.25 },
-    { gx: 27.4, gz: 32.25 },
-    { gx: 27.4, gz: 30.75 },
-    { gx: 4.0, gz: 30.75 },
+
+  // Continuous Cross-City Grand Boulevard Routes through Central Roundabout (zero mid-road U-turns!)
+  // 1) West -> Roundabout -> East (straight through via south semicircle)
+  const routeWestToEast: ReadonlyArray<{ gx: number; gz: number }> = [
+    { gx: -1.4, gz: 32.3 },
+    { gx: 28.6, gz: 32.3 },
+    ...arcCCW(2.68, 0.44, 7),
+    { gx: 34.4, gz: 32.3 },
+    { gx: 65.4, gz: 32.3 },
   ];
-  const ewBoulevardEast: ReadonlyArray<{ gx: number; gz: number }> = [
-    { gx: 35.6, gz: 32.25 },
-    { gx: 60.0, gz: 32.25 },
-    { gx: 60.0, gz: 30.75 },
-    { gx: 35.6, gz: 30.75 },
+  // 2) East -> Roundabout -> West (straight through via north semicircle)
+  const routeEastToWest: ReadonlyArray<{ gx: number; gz: number }> = [
+    { gx: 65.4, gz: 30.7 },
+    { gx: 34.4, gz: 30.7 },
+    ...arcCCW(-0.44, -2.68, 7),
+    { gx: 28.6, gz: 30.7 },
+    { gx: -1.4, gz: 30.7 },
   ];
-  const nsBoulevardNorth: ReadonlyArray<{ gx: number; gz: number }> = [
-    { gx: 30.75, gz: 4.0 },
-    { gx: 30.75, gz: 27.4 },
-    { gx: 32.25, gz: 27.4 },
-    { gx: 32.25, gz: 4.0 },
+  // 3) North -> Roundabout -> South (straight through via west semicircle)
+  const routeNorthToSouth: ReadonlyArray<{ gx: number; gz: number }> = [
+    { gx: 30.7, gz: -1.4 },
+    { gx: 30.7, gz: 28.6 },
+    ...arcCCW(-2.01, -4.27, 7),
+    { gx: 30.7, gz: 34.4 },
+    { gx: 30.7, gz: 65.4 },
   ];
-  const nsBoulevardSouth: ReadonlyArray<{ gx: number; gz: number }> = [
-    { gx: 30.75, gz: 35.6 },
-    { gx: 30.75, gz: 60.0 },
-    { gx: 32.25, gz: 60.0 },
-    { gx: 32.25, gz: 35.6 },
+  // 4) South -> Roundabout -> North (straight through via east semicircle)
+  const routeSouthToNorth: ReadonlyArray<{ gx: number; gz: number }> = [
+    { gx: 32.3, gz: 65.4 },
+    { gx: 32.3, gz: 34.4 },
+    ...arcCCW(1.13, -1.13, 7),
+    { gx: 32.3, gz: 28.6 },
+    { gx: 32.3, gz: -1.4 },
+  ];
+  // 5) West -> Roundabout -> North (270° counter-clockwise turn around central fountain!)
+  const routeWestToNorth: ReadonlyArray<{ gx: number; gz: number }> = [
+    { gx: -1.4, gz: 32.3 },
+    { gx: 28.6, gz: 32.3 },
+    ...arcCCW(2.68, -1.13, 10),
+    { gx: 32.3, gz: 28.6 },
+    { gx: 32.3, gz: -1.4 },
+  ];
+  // 6) East -> Roundabout -> South (270° counter-clockwise turn)
+  const routeEastToSouth: ReadonlyArray<{ gx: number; gz: number }> = [
+    { gx: 65.4, gz: 30.7 },
+    { gx: 34.4, gz: 30.7 },
+    ...arcCCW(-0.44, -4.27, 10),
+    { gx: 30.7, gz: 34.4 },
+    { gx: 30.7, gz: 65.4 },
+  ];
+  // 7) North -> Roundabout -> East (270° counter-clockwise turn)
+  const routeNorthToEast: ReadonlyArray<{ gx: number; gz: number }> = [
+    { gx: 30.7, gz: -1.4 },
+    { gx: 30.7, gz: 28.6 },
+    ...arcCCW(-2.01, -5.84, 10),
+    { gx: 34.4, gz: 32.3 },
+    { gx: 65.4, gz: 32.3 },
+  ];
+  // 8) South -> Roundabout -> West (270° counter-clockwise turn)
+  const routeSouthToWest: ReadonlyArray<{ gx: number; gz: number }> = [
+    { gx: 32.3, gz: 65.4 },
+    { gx: 32.3, gz: 34.4 },
+    ...arcCCW(1.13, -2.68, 10),
+    { gx: 28.6, gz: 30.7 },
+    { gx: -1.4, gz: 30.7 },
   ];
 
   const makeCar = (
     id: string,
-    kind: CityVehicle['kind'],
+    kind: CityVehicleKind,
     loop: ReadonlyArray<{ gx: number; gz: number }>,
     segIndex: number,
     segT: number,
-    speed: number,
+    maxSpeed: number,
+    wrapAtEnd = false,
   ): CityVehicle => {
-    const a = loop[segIndex % loop.length]!;
-    const b = loop[(segIndex + 1) % loop.length]!;
+    const maxSeg = wrapAtEnd ? Math.max(1, loop.length - 1) : loop.length;
+    const safeSeg = ((segIndex % maxSeg) + maxSeg) % maxSeg;
+    const a = loop[safeSeg]!;
+    const b = loop[(safeSeg + 1) % loop.length]!;
     const dx = b.gx - a.gx;
     const dz = b.gz - a.gz;
     const dir: CityVehicle['dir'] =
@@ -773,27 +896,55 @@ export function buildCityLayout(
       id,
       kind,
       loop,
-      segIndex: segIndex % loop.length,
+      wrapAtEnd,
+      segIndex: safeSeg,
       segT,
-      speed,
+      maxSpeed,
+      speed: maxSpeed * 0.85,
       gx: a.gx + dx * segT,
       gz: a.gz + dz * segT,
       dir,
       braking: false,
+      turnSignal: null,
+      dwellTimer: 0,
+      lastStopId: null,
     };
   };
 
   const vehicles: CityVehicle[] = [
-    makeCar('v_bus_1', 'bus', ringCW, 0, 0.22, 2.2),
-    makeCar('v_bus_2', 'bus', ringCW, 2, 0.42, 2.2),
-    makeCar('v_car_1', 'red', ringCW, 1, 0.32, 3.1),
-    makeCar('v_car_2', 'blue', ringCW, 3, 0.58, 3.0),
-    makeCar('v_car_3', 'green', ringCCW, 0, 0.46, 3.0),
-    makeCar('v_car_4', 'orange', ringCCW, 2, 0.24, 3.2),
-    makeCar('v_car_5', 'blue', ewBoulevardWest, 0, 0.45, 2.9),
-    makeCar('v_car_6', 'red', ewBoulevardEast, 2, 0.4, 3.0),
-    makeCar('v_bus_3', 'bus', nsBoulevardNorth, 0, 0.38, 2.3),
-    makeCar('v_car_7', 'orange', nsBoulevardSouth, 2, 0.48, 3.1),
+    // Inner Ring Road Transit Buses, Taxis, Cruisers & Commuter Cars (strict right-hand lanes)
+    makeCar('v_ring_bus_1', 'bus_mod', ringOuterCCW, 0, 0.22, 2.35, false),
+    makeCar('v_ring_bus_2', 'bus', ringInnerCW, 4, 0.35, 2.3, false),
+    makeCar('v_ring_taxi_1', 'taxi', ringOuterCCW, 2, 0.42, 3.25, false),
+    makeCar('v_ring_taxi_2', 'taxi', ringInnerCW, 0, 0.64, 3.3, false),
+    makeCar('v_ring_suv_1', 'white', ringOuterCCW, 5, 0.28, 3.15, false),
+    makeCar('v_ring_suv_2', 'black', ringInnerCW, 2, 0.52, 3.2, false),
+    makeCar('v_ring_pol_1', 'police', ringInnerCW, 6, 0.44, 3.35, false),
+    makeCar('v_ring_sed_1', 'blue', ringOuterCCW, 6, 0.58, 3.05, false),
+    makeCar('v_ring_sed_2', 'red', ringInnerCW, 1, 0.18, 3.1, false),
+
+    // Grand Central Boulevards — Straight Through Roundabout + Cross-Avenue Roundabout Turns!
+    makeCar('v_ew_bus_1', 'bus_mod', routeWestToEast, 0, 0.52, 2.4, true),
+    makeCar('v_ew_taxi_1', 'taxi', routeWestToEast, 9, 0.34, 3.3, true),
+    makeCar('v_ew_suv_1', 'white', routeWestToEast, 0, 0.18, 3.15, true),
+
+    makeCar('v_we_bus_1', 'bus', routeEastToWest, 0, 0.44, 2.35, true),
+    makeCar('v_we_black_1', 'black', routeEastToWest, 9, 0.28, 3.25, true),
+    makeCar('v_we_blue_1', 'blue', routeEastToWest, 0, 0.78, 3.1, true),
+
+    makeCar('v_ns_taxi_1', 'taxi', routeNorthToSouth, 0, 0.38, 3.25, true),
+    makeCar('v_ns_pol_1', 'police', routeNorthToSouth, 9, 0.25, 3.4, true),
+    makeCar('v_ns_red_1', 'red', routeNorthToSouth, 0, 0.74, 3.05, true),
+
+    makeCar('v_sn_bus_1', 'bus_mod', routeSouthToNorth, 0, 0.48, 2.4, true),
+    makeCar('v_sn_white_1', 'white', routeSouthToNorth, 9, 0.36, 3.2, true),
+    makeCar('v_sn_green_1', 'green', routeSouthToNorth, 0, 0.15, 3.0, true),
+
+    // Roundabout Turning Commuters (smooth 270° counter-clockwise roundabout circulation!)
+    makeCar('v_turn_wn', 'taxi', routeWestToNorth, 0, 0.82, 3.15, true),
+    makeCar('v_turn_es', 'black', routeEastToSouth, 0, 0.86, 3.15, true),
+    makeCar('v_turn_ne', 'orange', routeNorthToEast, 0, 0.62, 3.1, true),
+    makeCar('v_turn_sw', 'white', routeSouthToWest, 0, 0.66, 3.15, true),
   ];
 
   // 8. Unified 64x64 Solid Obstacle Mask for Frontend Visitor A* + Wall-Sliding Collision!
