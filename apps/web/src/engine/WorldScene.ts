@@ -135,6 +135,24 @@ const SPIRIT_MOTE_COUNT = 240;
 const STAR_COUNT = 420;
 const EYE_HEIGHT = 1.82;
 
+function createSoftParticleTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+    grad.addColorStop(0.45, 'rgba(255, 255, 255, 0.75)');
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function isSoftwareWebGL(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
   try {
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
@@ -209,6 +227,7 @@ export class WorldScene {
 
   private readonly starPoints: THREE.Points;
   private readonly starMat: THREE.PointsMaterial;
+  private readonly softParticleTex: THREE.CanvasTexture;
   private readonly spiritMotes: THREE.Points;
   private readonly spiritPositions: Float32Array;
   private readonly spiritMat: THREE.PointsMaterial;
@@ -248,7 +267,8 @@ export class WorldScene {
   private fpsGrounded = true;
   private headBobPhase = 0;
   private spectateYawOffset = 0;
-  private spectatePitch = 0.14;
+  private spectatePitch = 0.08;
+  private snapSpectateNextFrame = false;
   private mouseLooking = false;
   private lastMouseX = 0;
   private lastMouseY = 0;
@@ -345,6 +365,8 @@ export class WorldScene {
     this.starPoints = new THREE.Points(starGeo, this.starMat);
     this.scene.add(this.starPoints);
 
+    this.softParticleTex = createSoftParticleTexture();
+
     // Floating Golden-Jade Ambient Spirit-Qi Motes (`天地灵气光尘`)
     this.spiritPositions = new Float32Array(SPIRIT_MOTE_COUNT * 3);
     for (let i = 0; i < SPIRIT_MOTE_COUNT; i += 1) {
@@ -356,9 +378,10 @@ export class WorldScene {
     spiritGeo.setAttribute('position', new THREE.BufferAttribute(this.spiritPositions, 3));
     this.spiritMat = new THREE.PointsMaterial({
       color: 0xaefce4,
-      size: 0.22,
+      map: this.softParticleTex,
+      size: 0.34,
       transparent: true,
-      opacity: 0.68,
+      opacity: 0.78,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
@@ -366,7 +389,7 @@ export class WorldScene {
     this.spiritMotes.frustumCulled = false;
     this.scene.add(this.spiritMotes);
 
-    // Blizzard snow particles
+    // Blizzard snow particles (soft circular flakes, NO blocky squares!)
     this.snowPositions = new Float32Array(SNOW_PARTICLE_COUNT * 3);
     this.snowVelocities = new Float32Array(SNOW_PARTICLE_COUNT * 3);
     for (let i = 0; i < SNOW_PARTICLE_COUNT; i += 1) {
@@ -381,9 +404,10 @@ export class WorldScene {
     snowGeo.setAttribute('position', new THREE.BufferAttribute(this.snowPositions, 3));
     this.snowMat = new THREE.PointsMaterial({
       color: 0xf4f9ff,
-      size: 0.5,
+      map: this.softParticleTex,
+      size: 0.42,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.82,
       depthWrite: false,
     });
     this.snowPoints = new THREE.Points(snowGeo, this.snowMat);
@@ -456,6 +480,7 @@ export class WorldScene {
       webgl.shadowMap.needsUpdate = true;
     }
     this.structureRenderer.initLightPool(this.softwareMode);
+    this.agentRenderer.setSoftwareMode(this.softwareMode);
     webgl.toneMapping = THREE.ACESFilmicToneMapping;
     webgl.toneMappingExposure = 1.12;
     webgl.outputColorSpace = THREE.SRGBColorSpace;
@@ -504,7 +529,7 @@ export class WorldScene {
       },
     );
 
-    // Load self-hosted CC0 HDRI + PBR textures + Mixamo rigged humanoid + cranes + photogrammetry rocks!
+    // Load self-hosted CC0 HDRI + 6 PBR texture sets + 55+ sculpted 3D models (Nature, Structures, Characters, Wildlife)!
     this.assets.loadAll(webgl, this.softwareMode, {
       onTexturesReady: (sets) => {
         this.structureRenderer.setPbrSets(sets, !this.softwareMode);
@@ -517,20 +542,23 @@ export class WorldScene {
           this.scene.environment = envMap;
           this.scene.environmentIntensity = 0.88;
         }
-        // Display genuine 1K Poly Haven HDRI cloudscape directly on skySphere (zero cubemap overhead!)
         this.skySphereMat.map = backgroundTex;
         this.skySphereMat.needsUpdate = true;
         this.skySphere.visible = true;
         this.hasHdriBackground = true;
       },
-      onCultivatorRigReady: (rig) => {
-        this.agentRenderer.setCultivatorRig(rig);
+      onNatureReady: (pack) => {
+        this.terrainMesh.applyNatureModels(pack);
       },
-      onCraneModelReady: (crane) => {
-        this.terrainMesh.applyCraneModel(crane);
+      onStructuresReady: (pack) => {
+        this.structureRenderer.setModelPack(pack);
+        this.terrainMesh.applyStructureProps(pack);
       },
-      onMossyRocksReady: (rocks) => {
-        this.terrainMesh.applyMossyRocks(rocks);
+      onCharactersReady: (pack) => {
+        this.agentRenderer.setCharacterPack(pack);
+      },
+      onWildlifeReady: (pack) => {
+        this.terrainMesh.applyWildlifeModels(pack);
       },
     });
 
@@ -590,13 +618,22 @@ export class WorldScene {
       this.softwareMode,
     );
 
-    const rocks = this.assets.getMossyRocks();
-    if (rocks) {
-      this.terrainMesh.applyMossyRocks(rocks);
+    const naturePack = this.assets.getNaturePack();
+    if (naturePack) {
+      this.terrainMesh.applyNatureModels(naturePack);
     }
-    const crane = this.assets.getCraneModel();
-    if (crane) {
-      this.terrainMesh.applyCraneModel(crane);
+    const structPack = this.assets.getStructurePack();
+    if (structPack) {
+      this.structureRenderer.setModelPack(structPack);
+      this.terrainMesh.applyStructureProps(structPack);
+    }
+    const charPack = this.assets.getCharacterPack();
+    if (charPack) {
+      this.agentRenderer.setCharacterPack(charPack);
+    }
+    const wildlifePack = this.assets.getWildlifePack();
+    if (wildlifePack) {
+      this.terrainMesh.applyWildlifeModels(wildlifePack);
     }
 
     const samplerFn = (x: number, z: number): number => this.terrainMesh.sampleHeight(x, z);
@@ -761,7 +798,8 @@ export class WorldScene {
     this.followAgentId = agentId;
     if (agentId) {
       this.spectateYawOffset = 0;
-      this.spectatePitch = 0.14;
+      this.spectatePitch = 0.08;
+      this.snapSpectateNextFrame = true;
       if (this.cameraMode !== 'spectate_fps') {
         this.setCameraMode('spectate_tps', agentId);
       } else {
@@ -880,6 +918,7 @@ export class WorldScene {
 
     this.starPoints.geometry.dispose();
     disposeMaterial(this.starMat);
+    this.softParticleTex.dispose();
     this.spiritMotes.geometry.dispose();
     disposeMaterial(this.spiritMat);
     this.snowPoints.geometry.dispose();
@@ -1148,26 +1187,33 @@ export class WorldScene {
       const yaw = pose.facing + this.spectateYawOffset;
       const fwdX = Math.sin(yaw);
       const fwdZ = Math.cos(yaw);
-      const rightX = Math.cos(yaw);
-      const rightZ = -Math.sin(yaw);
+      // True screen-right vector when camera sits behind character looking along fwd: cross(fwd, UP) = (-cos, 0, sin)
+      const rightX = -Math.cos(yaw);
+      const rightZ = Math.sin(yaw);
 
       if (this.cameraMode === 'spectate_tps') {
-        // PUBG close Over-the-Shoulder right-side framing!
-        const dist = 3.85;
-        const shoulderRight = 0.62;
+        // Heroic PUBG / Black Myth over-the-shoulder framing: character on left-center third (100% clear of right drawer!)
+        const dist = 4.25;
+        const shoulderRight = 0.85;
         const camX = pose.x - fwdX * dist + rightX * shoulderRight;
         const camZ = pose.z - fwdZ * dist + rightZ * shoulderRight;
         const camGround = this.terrainMesh.sampleHeight(camX, camZ);
-        const camY = Math.max(camGround + 0.65, pose.y + 2.08 + Math.sin(this.spectatePitch) * 2.1);
+        const camY = Math.max(camGround + 1.15, pose.y + 1.88 + Math.sin(this.spectatePitch) * 1.5);
 
         this.tmpDesiredCam.set(camX, camY, camZ);
         this.tmpDesiredLook.set(
-          pose.x + fwdX * 5.2 + rightX * 0.35,
-          pose.y + 1.52 - Math.sin(this.spectatePitch) * 1.2,
-          pose.z + fwdZ * 5.2 + rightZ * 0.35,
+          pose.x + fwdX * 4.6 + rightX * 0.62,
+          pose.y + 1.24 - Math.sin(this.spectatePitch) * 0.75,
+          pose.z + fwdZ * 4.6 + rightZ * 0.62,
         );
-        const lerpT = Math.min(1, dt * 7.5);
-        this.camera.position.lerp(this.tmpDesiredCam, lerpT);
+        const farJump = this.camera.position.distanceToSquared(this.tmpDesiredCam) > 100;
+        if (this.snapSpectateNextFrame || farJump) {
+          this.camera.position.copy(this.tmpDesiredCam);
+          this.snapSpectateNextFrame = false;
+        } else {
+          const lerpT = Math.min(1, dt * 8.5);
+          this.camera.position.lerp(this.tmpDesiredCam, lerpT);
+        }
         this.camera.lookAt(this.tmpDesiredLook);
       } else {
         // True 1st-Person Cultivator Eye POV (`spectate_fps`)
