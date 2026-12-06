@@ -38,7 +38,9 @@ import {
   type BrainMode,
   type CaravanEntity,
   type ChronicleEntry,
+  type CityPulseSnapshot,
   type CrimeRecord,
+  type ErrorCode,
   type InventorySlot,
   type LootBagEntity,
   type MarketQuoteView,
@@ -49,12 +51,21 @@ import {
   type PublicMarketTick,
   type StandingOrders,
   type StructureEntity,
+  type VisitorChatRequest,
+  type VisitorChatResponse,
   type WeatherType,
   type WorldInitPayload,
   type WorldMetrics,
   type WorldTickPayload,
   type WorldTimeState,
 } from '@world/shared';
+import { generateLlmVisitorReply, generateUrbanPersonaReply } from '../brain/visitorReply.js';
+import { type DnsResolverFn } from '../security/ssrf.js';
+import {
+  buildCityPulseSnapshot,
+  computeCityHeadlineEvent,
+  getDistrictNameByCoords,
+} from './cityPulse.js';
 import {
   generateOwnerSecret,
   generateToken,
@@ -461,19 +472,38 @@ export class WorldEngine {
   }
 
   /**
-   * Establishes the historic riverside medieval starter settlement ("河津自由城邦") beside the
-   * central stone river crossing so autonomous pioneers begin inside a living city-state
+   * Establishes the living 6-district Modern Metropolis starter infrastructure ("像素星城")
+   * across NW Financial Plaza, NE Municipal Campus, SW Commercial High Street, SE Central Park & Suburbs
    * (zero minted coins added — exact monetary conservation preserved).
    */
   private seedStarterCityState(seededAgents: readonly ServerAgentRecord[]): void {
     const terrain = this.state.terrain;
-    const fords = terrain.summary.fords;
-    if (fords.length === 0 || seededAgents.length === 0) return;
+    if (seededAgents.length === 0) return;
 
-    const midFord = fords[Math.floor(fords.length / 2)]!;
+    const isRoadOrPond = (gx: number, gz: number): boolean => {
+      const onMainRoad = (gx >= 30 && gx <= 32) || (gz >= 30 && gz <= 32);
+      const inRingBox = gx >= 15 && gx <= 48 && gz >= 15 && gz <= 48;
+      const onRingRoad =
+        inRingBox &&
+        (gx === 15 ||
+          gx === 16 ||
+          gx === 47 ||
+          gx === 48 ||
+          gz === 15 ||
+          gz === 16 ||
+          gz === 47 ||
+          gz === 48);
+      const inParkPond = gx >= 34 && gx <= 36 && gz >= 35 && gz <= 38;
+      return onMainRoad || onRingRoad || inParkPond;
+    };
+
     const isBuildableLand = (gx: number, gz: number): boolean => {
       if (gx < 6 || gx > GRID_SIZE - 7 || gz < 6 || gz > GRID_SIZE - 7) return false;
-      if (terrain.getBiome(gx, gz) === 'river' || terrain.isFord(gx, gz)) return false;
+      if (isRoadOrPond(gx, gz)) return false;
+      if (terrain.getBiome(gx, gz) === 'river' || terrain.isFord(gx, gz)) {
+        // Inside downtown core (14..49) water is channeled away from plazas
+        if (!(gx >= 14 && gx <= 49 && gz >= 14 && gz <= 49)) return false;
+      }
       if (this.state.structureByTile.has(tileKey(gx, gz))) return false;
       const wp = gridToWorld(gx, gz);
       if (
@@ -484,41 +514,19 @@ export class WorldEngine {
       return true;
     };
 
-    // Locate spacious bank plaza beside central bridge (preferring west bank, fallback east)
-    let hubGx = midFord.gx - 5;
-    let hubGz = midFord.gz;
-    let bestHubScore = -1;
-    for (const side of [-5, 5, -6, 6] as const) {
-      for (const dz of [0, -3, 3, -5, 5] as const) {
-        const cx = midFord.gx + side;
-        const cz = midFord.gz + dz;
-        let landCount = 0;
-        for (let oz = -3; oz <= 3; oz += 1) {
-          for (let ox = -3; ox <= 3; ox += 1) {
-            if (isBuildableLand(cx + ox, cz + oz)) landCount += 1;
-          }
-        }
-        if (landCount > bestHubScore) {
-          bestHubScore = landCount;
-          hubGx = cx;
-          hubGz = cz;
-        }
-      }
-    }
-
     const byName = (name: string): ServerAgentRecord =>
       seededAgents.find((a) => a.name === name) ?? seededAgents[0]!;
-    const smith = byName('铁砧·林');
-    const farmer = byName('青禾');
-    const hunter = byName('孤狼·朔');
-    const merchant = byName('算盘·周');
-    const warden = byName('霜盾·雷');
+    const architect = byName('林致远');
+    const chef = byName('苏青禾');
+    const hunter = byName('陆沉舟');
+    const banker = byName('周明轩');
+    const warden = byName('雷震岳');
 
     const findSlotNear = (
       targetGx: number,
       targetGz: number,
     ): { gx: number; gz: number } | null => {
-      for (let r = 0; r <= 4; r += 1) {
+      for (let r = 0; r <= 5; r += 1) {
         for (let dz = -r; dz <= r; dz += 1) {
           for (let dx = -r; dx <= r; dx += 1) {
             if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
@@ -533,37 +541,40 @@ export class WorldEngine {
 
     const plan: ReadonlyArray<{
       blueprint: BlueprintId;
-      dx: number;
-      dz: number;
+      gx: number;
+      gz: number;
       owner: ServerAgentRecord;
       bankName?: string;
     }> = [
-      { blueprint: 'market_hall', dx: 0, dz: -2, owner: merchant },
-      { blueprint: 'bank', dx: 3, dz: 0, owner: merchant, bankName: '河津通商钱庄' },
-      { blueprint: 'treasury', dx: -3, dz: 1, owner: warden },
-      { blueprint: 'watchtower', dx: 3, dz: 2, owner: warden },
-      { blueprint: 'mint', dx: -3, dz: -3, owner: smith },
-      { blueprint: 'workbench', dx: -1, dz: -4, owner: smith },
-      { blueprint: 'shop_stall', dx: -2, dz: -1, owner: merchant },
-      { blueprint: 'price_board', dx: 2, dz: -1, owner: merchant },
-      { blueprint: 'campfire', dx: 0, dz: 0, owner: farmer },
-      { blueprint: 'law_stele', dx: 0, dz: 2, owner: warden },
-      { blueprint: 'shelter', dx: -3, dz: 3, owner: farmer },
-      { blueprint: 'shelter', dx: 2, dz: -4, owner: smith },
-      { blueprint: 'shelter', dx: -4, dz: -1, owner: hunter },
-      { blueprint: 'farm_plot', dx: -2, dz: 4, owner: farmer },
-      { blueprint: 'farm_plot', dx: 1, dz: 4, owner: farmer },
+      // NW Financial Plaza (aligned 1:1 with downtown masterplan landmark slots — zero roof overlap!)
+      { blueprint: 'bank', gx: 21, gz: 24, owner: banker, bankName: '星城第一商业银行' },
+      { blueprint: 'market_hall', gx: 27, gz: 23, owner: banker },
+      { blueprint: 'mint', gx: 27, gz: 28, owner: architect },
+      { blueprint: 'price_board', gx: 28, gz: 29, owner: banker },
+      // NE Municipal & Medical Campus
+      { blueprint: 'treasury', gx: 37, gz: 23, owner: warden },
+      { blueprint: 'law_stele', gx: 40, gz: 25, owner: warden },
+      { blueprint: 'watchtower', gx: 40, gz: 28, owner: warden },
+      // SW Commercial High Street
+      { blueprint: 'shop_stall', gx: 26, gz: 37, owner: banker },
+      { blueprint: 'campfire', gx: 24, gz: 41, owner: chef },
+      { blueprint: 'workbench', gx: 27, gz: 41, owner: architect },
+      // SE Central Park Edge & Outer Residential Blocks
+      { blueprint: 'farm_plot', gx: 41, gz: 41, owner: chef },
+      { blueprint: 'farm_plot', gx: 44, gz: 41, owner: chef },
+      { blueprint: 'shelter', gx: 20, gz: 52, owner: chef },
+      { blueprint: 'shelter', gx: 26, gz: 52, owner: architect },
+      { blueprint: 'shelter', gx: 51, gz: 24, owner: hunter },
     ];
 
     let marketHallId: string | null = null;
     const worldTime = this.getWorldTime();
 
     for (const item of plan) {
-      const slot = findSlotNear(hubGx + item.dx, hubGz + item.dz);
+      const slot = findSlotNear(item.gx, item.gz);
       if (!slot) continue;
       const key = tileKey(slot.gx, slot.gz);
 
-      // Clear any natural resource sitting directly under the civic building footprint
       const resId = this.state.resourceByTile.get(key);
       if (resId) {
         this.state.resources.delete(resId);
@@ -600,7 +611,7 @@ export class WorldEngine {
           ? {
               bankState: {
                 bankId: structId,
-                name: item.bankName ?? `${item.owner.name}钱庄`,
+                name: item.bankName ?? `${item.owner.name}银行`,
                 ownerId: item.owner.id,
                 tribeId: item.owner.tribeId,
                 issuedSilverNotes: 0,
@@ -627,21 +638,13 @@ export class WorldEngine {
       this.state.dirty.markUpsert('structures', structId);
     }
 
-    // Gather pioneer citizens onto open cobblestone lanes & plaza squares around the settlement
-    const streetOffsets: ReadonlyArray<[number, number]> = [
-      [1, 0],
-      [-1, 0],
-      [0, 1],
-      [1, -1],
-      [-1, 1],
-      [2, 1],
-      [-2, 2],
-      [0, -1],
-    ];
+    // Place all 8 modern urban citizens directly inside downtown districts & plazas!
     for (let i = 0; i < seededAgents.length; i += 1) {
       const agent = seededAgents[i]!;
-      const [ox, oz] = streetOffsets[i % streetOffsets.length]!;
-      const openTile = findSlotNear(hubGx + ox, hubGz + oz);
+      const spec = SEED_CITIZENS[i];
+      const targetGx = spec?.homeGx ?? 31;
+      const targetGz = spec?.homeGz ?? 34;
+      const openTile = findSlotNear(targetGx, targetGz);
       if (!openTile) continue;
       const wp = gridToWorld(openTile.gx, openTile.gz);
       agent.x = wp.x;
@@ -994,8 +997,8 @@ export class WorldEngine {
       tick: this.state.tick,
       day: worldTime.day,
       category: 'birth',
-      title: `${record.name} 踏入荒野`,
-      detail: `第 ${worldTime.day} 天，新公民 ${record.name} 携带着 15 枚初始银币来到荒野大陆。`,
+      title: `${record.name} 入住像素星城`,
+      detail: `第 ${worldTime.day} 天，新居民 ${record.name} 携带 15 枚初始星元银币入驻像素星城。`,
       actorIds: [record.id],
       x: record.x,
       z: record.z,
@@ -1413,6 +1416,193 @@ export class WorldEngine {
       ok: true,
       code: ERROR_CODES.OK,
       message: `${agent.name} 已唤醒。`,
+      serverTick: this.state.tick,
+    };
+  }
+
+  getCityPulse(): CityPulseSnapshot {
+    return buildCityPulseSnapshot(this.state, this.getWorldTime());
+  }
+
+  /**
+   * Lightweight visitor street-chat handler (`POST /api/v1/visitor/chat`).
+   * Zero economic/wallet mutation: finds target or closest awake AI resident within hearing range,
+   * records social memory, turns them to face the visitor, generates an in-character reply
+   * (via their configured LLM with prompt-injection fencing or the smart urban persona brain),
+   * and broadcasts a live speech bubble to all observers!
+   */
+  async handleVisitorChat(
+    req: VisitorChatRequest,
+    options: { allowPrivateHosts?: boolean; lookup?: DnsResolverFn } = {},
+  ): Promise<VisitorChatResponse | { ok: false; code: ErrorCode; message: string }> {
+    const cleanVisitorName = sanitizeWorldText(req.visitorName, 20) || '星城访客';
+    const cleanMsg = sanitizeWorldText(req.message, 120);
+    if (!cleanMsg) {
+      return {
+        ok: false,
+        code: ERROR_CODES.INVALID_PAYLOAD,
+        message: '发言内容不能为空。',
+      };
+    }
+
+    const MAX_VISITOR_CHAT_RADIUS = 22;
+    let target: ServerAgentRecord | null = null;
+
+    if (req.targetAgentId) {
+      const explicit = this.state.agents.get(req.targetAgentId) ?? null;
+      if (!explicit) {
+        return {
+          ok: false,
+          code: ERROR_CODES.INVALID_TARGET,
+          message: '目标居民不存在。',
+        };
+      }
+      if (explicit.status !== 'awake') {
+        return {
+          ok: false,
+          code: ERROR_CODES.DEAD_OR_SOUL,
+          message: `${explicit.name} 当前正在休息或离线，暂时无法交谈。`,
+        };
+      }
+      if (distance2D(req.x, req.z, explicit.x, explicit.z) > MAX_VISITOR_CHAT_RADIUS) {
+        return {
+          ok: false,
+          code: ERROR_CODES.TOO_FAR,
+          message: `距离 ${explicit.name} 太远了，请走近一些再搭话。`,
+        };
+      }
+      target = explicit;
+    } else {
+      let bestDist = MAX_VISITOR_CHAT_RADIUS;
+      for (const candidate of this.state.agents.values()) {
+        if (candidate.status !== 'awake') continue;
+        const d = distance2D(req.x, req.z, candidate.x, candidate.z);
+        if (d <= bestDist) {
+          bestDist = d;
+          target = candidate;
+        }
+      }
+      if (!target) {
+        return {
+          ok: false,
+          code: ERROR_CODES.TOO_FAR,
+          message: '附近暂时没有清醒的星城居民，请走到街区人群附近或点击一位居民聊天！',
+        };
+      }
+    }
+
+    const worldTime = this.getWorldTime();
+    const district = getDistrictNameByCoords(target.x, target.z);
+    const headlineEvent = computeCityHeadlineEvent(this.state, worldTime);
+    const tribeName = target.tribeId ? (this.state.tribes.get(target.tribeId)?.name ?? null) : null;
+
+    let structuresOwned = 0;
+    for (const s of this.state.structures.values()) {
+      if (s.ownerId === target.id) structuresOwned += 1;
+    }
+    const nearbyAgentNames: string[] = [];
+    for (const other of this.state.agents.values()) {
+      if (other.id === target.id || other.status !== 'awake') continue;
+      if (distance2D(target.x, target.z, other.x, other.z) <= 18) {
+        nearbyAgentNames.push(other.name);
+      }
+    }
+
+    // Turn AI resident smoothly toward the visiting player
+    const dx = req.x - target.x;
+    const dz = req.z - target.z;
+    if (Math.hypot(dx, dz) > 0.05) {
+      target.facing = Math.atan2(dx, dz);
+    }
+    target.currentAction = '与访客交谈';
+
+    const replyInput = {
+      agent: target,
+      visitorName: cleanVisitorName,
+      visitorMessage: cleanMsg,
+      districtName: district.name,
+      worldTime,
+      headlineEvent,
+      tribeName,
+      structuresOwned,
+      nearbyAgentNames,
+    };
+
+    let replySource: 'llm' | 'urban_persona' = 'urban_persona';
+    let replyResult = generateUrbanPersonaReply(replyInput);
+
+    if (target.brainMode === 'hosted_llm' && target.llmConfig) {
+      try {
+        const apiKey =
+          target.llmConfig.encryptedApiKey.length > 0 && this.cipher
+            ? this.cipher.decrypt(target.llmConfig.encryptedApiKey, target.id)
+            : '';
+        const llmOut = await generateLlmVisitorReply(
+          replyInput,
+          {
+            baseUrl: target.llmConfig.baseUrl,
+            apiKey,
+            model: target.llmConfig.model,
+          },
+          {
+            allowPrivateHosts: options.allowPrivateHosts ?? false,
+            timeoutMs: 6000,
+            ...(options.lookup ? { lookup: options.lookup } : {}),
+          },
+        );
+        if (llmOut) {
+          replyResult = llmOut;
+          replySource = 'llm';
+        }
+      } catch {
+        // Fallback cleanly to instant urban persona reply
+      }
+    }
+
+    // Broadcast live pixel speech bubble above the AI resident so all observers see the conversation!
+    const bubbleDurationSec = 7.5;
+    this.state.speeches.push({
+      agentId: target.id,
+      agentName: target.name,
+      text: replyResult.reply,
+      tick: this.state.tick,
+      expiresAtTick: this.state.tick + Math.round(bubbleDurationSec / this.state.dt),
+    });
+
+    // Record visitor chat into the AI resident's short-term speech inbox & social memory
+    this.state.eventSeq += 1;
+    target.shortTermSpeech.push({
+      seq: this.state.eventSeq,
+      tick: this.state.tick,
+      kind: 'speech',
+      actorName: cleanVisitorName,
+      message: `${cleanVisitorName}（访客）说：「${cleanMsg}」`,
+    });
+    if (target.shortTermSpeech.length > MAX_SHORT_TERM_SPEECH) {
+      target.shortTermSpeech.splice(0, target.shortTermSpeech.length - MAX_SHORT_TERM_SPEECH);
+    }
+    addLongTermMemory(
+      this.state,
+      target,
+      {
+        kind: 'social',
+        importance: 4,
+        summary: `在${district.name}与访客${cleanVisitorName}交谈：对方说「${cleanMsg.slice(0, 48)}」，我回复了对方。`,
+      },
+      worldTime.day,
+    );
+    this.state.dirty.markUpsert('agents', target.id);
+
+    return {
+      ok: true,
+      visitorName: cleanVisitorName,
+      targetAgentId: target.id,
+      targetAgentName: target.name,
+      targetArchetype: target.personality.archetype,
+      districtName: district.name,
+      reply: replyResult.reply,
+      replySource,
+      mood: replyResult.mood,
       serverTick: this.state.tick,
     };
   }

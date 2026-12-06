@@ -898,3 +898,80 @@ export type ObserverServerMessage =
       ts?: number;
       serverTick: number;
     };
+
+// Urban Metropolis Pulse, Daily Events, Public Leaderboard & Lightweight Visitor Chat
+export type CityDistrictId = 'financial' | 'municipal' | 'commercial' | 'park' | 'suburbs';
+
+export interface CityEventSummary {
+  id: string;
+  kind: 'boom' | 'festival' | 'alert' | 'civic' | 'market';
+  title: string;
+  headline: string;
+  districtId: CityDistrictId;
+  districtName: string;
+  startedDay: number;
+  effectHint: string;
+}
+
+export interface CityLeaderboardEntry {
+  rank: number;
+  agentId: string;
+  name: string;
+  archetype: string;
+  status: AgentStatus;
+  tribeName: string | null;
+  districtName: string;
+  reputation: number;
+  structuresOwned: number;
+  commerceStructures: number;
+  civicTitle: string;
+  influenceScore: number;
+  wanted: boolean;
+}
+
+export interface CityDistrictHeat {
+  id: CityDistrictId;
+  name: string;
+  citizenCount: number;
+  structureCount: number;
+  centerX: number;
+  centerZ: number;
+}
+
+export interface CityPulseSnapshot {
+  day: number;
+  hour: number;
+  phase: DayPhase;
+  weather: WeatherType;
+  ambientTemp: number;
+  mayor: {
+    agentId: string;
+    name: string;
+    archetype: string;
+    tribeName: string | null;
+    influenceScore: number;
+  } | null;
+  headlineEvent: CityEventSummary;
+  leaderboard: CityLeaderboardEntry[];
+  districts: CityDistrictHeat[];
+  totals: {
+    activeCitizens: number;
+    structures: number;
+    tribes: number;
+    laws: number;
+    activeCaravans: number;
+  };
+}
+
+export interface VisitorChatResponse {
+  ok: true;
+  visitorName: string;
+  targetAgentId: string;
+  targetAgentName: string;
+  targetArchetype: string;
+  districtName: string;
+  reply: string;
+  replySource: 'llm' | 'urban_persona';
+  mood: 'warm' | 'neutral' | 'guarded' | 'hostile';
+  serverTick: number;
+}

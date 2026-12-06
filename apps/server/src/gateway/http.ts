@@ -19,6 +19,7 @@ import {
   DeleteAgentRequestSchema,
   SendWhisperRequestSchema,
   ToggleSleepRequestSchema,
+  VisitorChatRequestSchema,
   createCreateAgentRequestSchema,
   createTestLlmRequestSchema,
 } from '@world/shared';
@@ -224,6 +225,12 @@ export function createHttpGateway(options: HttpGatewayOptions): HttpGateway {
   const testLlmLimiter = new SlidingWindowRateLimiter({
     limit: config.maxTestLlmPerIp10Min,
     windowMs: TEN_MINUTES_MS,
+    now: nowFn,
+  });
+
+  const visitorChatLimiter = new SlidingWindowRateLimiter({
+    limit: 24,
+    windowMs: 60 * 1000,
     now: nowFn,
   });
 
@@ -702,7 +709,59 @@ export function createHttpGateway(options: HttpGatewayOptions): HttpGateway {
       return;
     }
 
-    // 10. GET /api/v1/rules
+    // 10. GET /api/v1/city/pulse (real-time redacted metropolis leaderboard, mayor, daily headline event & district heat)
+    if (method === 'GET' && pathname === '/api/v1/city/pulse') {
+      sendJson(res, 200, { ok: true, pulse: engine.getCityPulse() }, config.corsOrigin);
+      return;
+    }
+
+    // 11. POST /api/v1/visitor/chat (lightweight street visitor conversation with nearby AI resident — zero economy mutation)
+    if (method === 'POST' && pathname === '/api/v1/visitor/chat') {
+      const rate = visitorChatLimiter.consume(clientIp);
+      if (!rate.allowed) {
+        sendJson(
+          res,
+          429,
+          {
+            ok: false,
+            code: ERROR_CODES.RATE_LIMITED,
+            message: `搭讪发言太快了，请 ${Math.max(1, Math.ceil(rate.retryAfterMs / 1000))} 秒后再聊。`,
+            retryAfterMs: rate.retryAfterMs,
+          },
+          config.corsOrigin,
+        );
+        return;
+      }
+
+      const rawBody = await readJsonBody(req);
+      const parsed = VisitorChatRequestSchema.safeParse(rawBody);
+      if (!parsed.success) {
+        sendJson(
+          res,
+          400,
+          {
+            ok: false,
+            code: ERROR_CODES.INVALID_PAYLOAD,
+            message: parsed.error.issues[0]?.message ?? '访客对话参数不合法。',
+          },
+          config.corsOrigin,
+        );
+        return;
+      }
+
+      const chatResult = await engine.handleVisitorChat(parsed.data, {
+        allowPrivateHosts: config.allowPrivateHosts,
+        lookup: config.ssrfLookup,
+      });
+      if (!chatResult.ok) {
+        sendJson(res, mapActionResultStatus(chatResult.code), chatResult, config.corsOrigin);
+        return;
+      }
+      sendJson(res, 200, chatResult, config.corsOrigin);
+      return;
+    }
+
+    // 12. GET /api/v1/rules
     if (method === 'GET' && pathname === '/api/v1/rules') {
       sendJson(
         res,

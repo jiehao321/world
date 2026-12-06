@@ -317,14 +317,15 @@ function getArchetypeFlags(personality: AgentPersonality): {
 } {
   const text = `${personality.archetype} ${personality.temperament} ${personality.traits.join(' ')}`;
   return {
-    isSmith: /锻造|匠|铁匠|工坊/.test(text),
-    isFarmer: /农|粮|耕|林/.test(text),
-    isHunter: /猎|兽|狩/.test(text),
-    isMerchant: /商|账|钱庄|套利|贸易/.test(text),
-    isGuardian: /卫|城防|法典|正义|守/.test(text),
-    isRogue: /浪客|叛逆|狡黠|劫|机会/.test(text) || personality.rebelliousness >= 0.78,
-    isMiner: /矿|岩|银矿|金矿/.test(text),
-    isScholar: /学者|编年史|外交|博学/.test(text),
+    isSmith: /锻造|匠|铁匠|工坊|建筑师|规划/.test(text),
+    isFarmer: /农|粮|耕|林|主厨|烘焙|轻食|餐饮/.test(text),
+    isHunter: /猎|兽|狩|冷链|夜行/.test(text),
+    isMerchant: /行商|账房|钱庄|套利|贸易|投行|金融|银行|商铺/.test(text),
+    isGuardian: /卫|城防|法典|正义|守|治安|市政/.test(text),
+    isRogue:
+      /浪客|叛逆|狡黠|劫|机会|枭雄|地下|独行/.test(text) || personality.rebelliousness >= 0.78,
+    isMiner: /矿|岩|银矿|金矿|贵金属|铸币/.test(text),
+    isScholar: /学者|编年史|外交|博学|记者|主编/.test(text),
   };
 }
 
@@ -361,24 +362,24 @@ function buildArchetypeTribeMeta(
   name: string,
   personality: AgentPersonality,
 ): { name: string; motto: string } {
-  const suffix = Array.from(sanitizeWorldText(name, 6)).slice(0, 2).join('') || '荒野';
+  const suffix = Array.from(sanitizeWorldText(name, 6)).slice(0, 2).join('') || '星城';
   const flags = getArchetypeFlags(personality);
   if (flags.isSmith) {
-    return { name: `${suffix}铁炉盟`, motto: '以炉火锻铁铸币，以契约立业安身。' };
+    return { name: `${suffix}建工集团`, motto: '精筑星城地标，以契约与品质立身。' };
   }
   if (flags.isMerchant) {
-    return { name: `${suffix}通商行`, motto: '货通四方，银票为信，互利共生。' };
+    return { name: `${suffix}投行商会`, motto: '资通星城，信用为本，互利共赢。' };
   }
   if (flags.isGuardian) {
-    return { name: `${suffix}霜盾城`, motto: '立碑明法，守望相助，犯境必究。' };
+    return { name: `${suffix}治安联盟`, motto: '公示法案，守护街区，犯境必究。' };
   }
   if (flags.isFarmer) {
-    return { name: `${suffix}青禾庄`, motto: '广积粮草，薪火相传，共度严冬。' };
+    return { name: `${suffix}轻食公社`, motto: '新鲜烘焙，暖胃暖城，共渡寒潮。' };
   }
   if (flags.isScholar) {
-    return { name: `${suffix}萤火阁`, motto: '记史明理，以法止争，求同存异。' };
+    return { name: `${suffix}传媒智库`, motto: '记录星城风云，以法理促成共识。' };
   }
-  return { name: `${suffix}开拓团`, motto: '开荒立火，互助御寒。' };
+  return { name: `${suffix}星城创客社`, motto: '立足都市，互助创业。' };
 }
 
 function buildGreetingMessage(
@@ -388,31 +389,41 @@ function buildGreetingMessage(
   affinity: number,
 ): string {
   const flags = getArchetypeFlags(personality);
+  const hour = perception.worldTime.hour;
   if (affinity <= -35) {
-    return `${target.name}，我们的旧账还没算清，别轻易靠近我的营地！`;
+    return `${target.name}，我们的旧账还没算清，别轻易靠近我的街区和商铺！`;
   }
   if (perception.worldTime.weather === 'blizzard') {
-    return `${target.name}，暴雪太冷了，快靠篝火或木屋取暖！`;
+    return `${target.name}，极寒暴雪太冷了，快去商业街暖炉餐车或公寓避寒！`;
   }
   if (perception.nearbyCaravans.length > 0) {
-    return `${target.name}，荒野商队到了，快去看看有没有香料干粮和好货。`;
+    return `${target.name}，跨境物流商车刚进星城，快去看看有没有热咖能量餐和好货！`;
+  }
+  if (hour >= 11.5 && hour <= 14) {
+    return `${target.name}，午休啦！商业步行街的黄油可颂和炭烤牛排刚出炉，去吃点吧。`;
+  }
+  if (hour >= 18.5 && hour <= 22) {
+    return `${target.name}，傍晚中央公园镜湖和环岛路灯真好看，出来散步聊两句？`;
   }
   if (flags.isMerchant) {
-    return `${target.name}，手头若有富余原木、兽皮或矿石，不妨议个好价钱！`;
+    return `${target.name}，手头若有富余建材或原料，不妨去星城交易所议个好价钱！`;
   }
   if (flags.isGuardian) {
-    return `${target.name}，荒野虽险，守法互助方能长久立足。`;
+    return `${target.name}，星城繁华来之不易，遵守市政法案、互相照应才能长治久安。`;
   }
   if (flags.isSmith) {
-    return `${target.name}，炉火正旺，铁料和石料永远不嫌多。`;
+    return `${target.name}，创客工坊正满负荷运转，建材木料和合金钢材永远紧俏！`;
   }
   if (flags.isScholar) {
-    return `${target.name}，今天荒野上可有什么新鲜见闻或商路消息？`;
+    return `${target.name}，今天星城金融区和商业街有什么新鲜头条或商机？`;
   }
   if (flags.isRogue) {
-    return `${target.name}，这片荒野只认实力和筹码，自己留神点。`;
+    return `${target.name}，在这座都市里只认实力和星元筹码，自己盯紧点。`;
   }
-  return `${target.name}，日安！一起把营地和火堆守好。`;
+  if (flags.isFarmer) {
+    return `${target.name}，早上好！商业街新烤的黄油可颂香气四溢，有空来捧场呀。`;
+  }
+  return `${target.name}，你好！今天在星城忙什么大项目呢？`;
 }
 
 /**
@@ -521,24 +532,24 @@ export function decideHeuristicAction(
         if (litFire.distance <= INTERACT_RADIUS) {
           return {
             action: { type: 'craft', recipeId: 'cook_meat' },
-            thought: '趁着篝火旺，把生肉烤熟充饥。',
+            thought: '趁着暖炉餐车热气足，煎一份炭烤牛排补充能量。',
           };
         }
         return {
           action: { type: 'move_to', x: litFire.x, z: litFire.z },
-          thought: '走到篝火旁烤肉。',
+          thought: '去街头暖炉餐车旁烹制热食。',
         };
       }
       if (countUnboundItem(self.inventory, 'wheat') >= 2) {
         if (litFire.distance <= INTERACT_RADIUS) {
           return {
             action: { type: 'craft', recipeId: 'bake_bread' },
-            thought: '用小麦在篝火旁烤块麦饼。',
+            thought: '用烘焙麦粉在暖炉旁烤份黄油可颂。',
           };
         }
         return {
           action: { type: 'move_to', x: litFire.x, z: litFire.z },
-          thought: '去篝火旁烘烤麦饼。',
+          thought: '去暖炉餐车旁现烤黄油可颂。',
         };
       }
     }
@@ -636,8 +647,8 @@ export function decideHeuristicAction(
           action: { type: 'move_to', x: refuge.x, z: refuge.z },
           thought:
             worldTime.weather === 'blizzard'
-              ? '暴雪来袭，快赶往最近的木屋或篝火避寒！'
-              : '夜寒渐重，先去暖和的地方烤烤火。',
+              ? '寒潮暴雪突袭，快赶往最近的都市公寓或暖炉餐车避寒！'
+              : '夜风微凉，先去街头暖炉餐车或公寓暖和一下。',
         };
       }
 
@@ -651,7 +662,7 @@ export function decideHeuristicAction(
         if (tile) {
           return {
             action: { type: 'build', blueprint: 'campfire', gx: tile.gx, gz: tile.gz },
-            thought: '周围没有热源，就地架起一堆篝火保命！',
+            thought: '附近没有取暖点，在街边支起一辆暖炉餐车供暖！',
           };
         }
       }
@@ -912,7 +923,7 @@ export function decideHeuristicAction(
               qty: 1,
               currency: rationOffer.currency,
             },
-            thought: '向荒野商队买份香料干粮，既顶饿又能御寒。',
+            thought: '向跨境物流商车买份热咖能量餐，既饱腹又抗寒。',
           });
         }
         if (wantsToSellWood && woodBuyOffer) {
@@ -927,14 +938,14 @@ export function decideHeuristicAction(
                 qty: sellQty,
                 currency: 'silver_coin',
               },
-              thought: '把富余的原木卖给荒野商队换几枚银币。',
+              thought: '把富余的建材木料卖给物流商车换取星元银币。',
             });
           }
         }
       } else if (caravan.distance <= 12) {
         return withWhispers({
           action: { type: 'move_to', x: caravan.x, z: caravan.z },
-          thought: '荒野商队难得造访，过去做笔买卖。',
+          thought: '物流商车难得进城特卖，过去看看商机。',
         });
       }
     }
@@ -1254,7 +1265,7 @@ export function decideHeuristicAction(
     const meta = buildArchetypeTribeMeta(self.name, personality);
     return withWhispers({
       action: { type: 'create_tribe', name: meta.name, motto: meta.motto },
-      thought: `荒野需要秩序与分工，我来建立「${meta.name}」！`,
+      thought: `星城需要现代商会与分工协作，我来创立「${meta.name}」！`,
     });
   }
 
@@ -1267,7 +1278,7 @@ export function decideHeuristicAction(
     if (recruit && stepCount % 6 === 1) {
       return withWhispers({
         action: { type: 'invite_tribe', targetAgentId: recruit.id },
-        thought: `${recruit.name} 看起来靠得住，邀他加入部落一起发展。`,
+        thought: `${recruit.name} 靠谱有眼光，邀他加入商会一起做大事业。`,
       });
     }
   }
@@ -1290,15 +1301,15 @@ export function decideHeuristicAction(
         action: {
           type: 'inscribe_law',
           structureId: blankStele.id,
-          title: '荒野营地公约',
-          text: '严禁无故袭击居民与私拆仓库；公平交易、守约履债者皆受营地欢迎。',
+          title: '星城市民公约',
+          text: '严禁街头暴力袭击与破坏商铺仓储；诚信经营、按期履约的市民均受星城保护。',
         },
-        thought: '在法典石碑上刻下营地公约，昭告过往旅人。',
+        thought: '在市政法案公示屏发布星城市民公约，维护街区商业秩序。',
       });
     }
     return withWhispers({
       action: { type: 'move_to', x: blankStele.x, z: blankStele.z },
-      thought: '走向法典石碑准备刻录公约。',
+      thought: '前往市政法案公示屏起草市民公约。',
     });
   }
 
@@ -1420,17 +1431,51 @@ export function decideHeuristicAction(
       }
     }
 
-    const speakRoll = (hashSeed(self.id) + stepCount) % 9;
+    const speakRoll = (hashSeed(self.id) + stepCount) % 5;
     if (nearestCitizen.distance <= SPEAK_RADIUS && speakRoll === 0) {
       const msg = buildGreetingMessage(perception, personality, nearestCitizen, affinity);
       return withWhispers({
         action: { type: 'speak', targetAgentId: nearestCitizen.id, message: msg },
-        thought: `遇到附近的 ${nearestCitizen.name}，打个招呼探探动静。`,
+        thought: `在街区遇到 ${nearestCitizen.name}，打个招呼聊聊星城近况。`,
       });
     }
   }
 
-  // 15. Archetype-Driven Gathering & Exploration
+  // 14b. Real Urban Time-of-Day Life Routine (Commute -> Lunch -> Park Evening -> Downtown Patrol!)
+  const routineTick = (hashSeed(self.id) + stepCount) % 4 === 0;
+  if (routineTick && !isCold && self.hunger >= 55) {
+    const hour = worldTime.hour;
+    let targetTile: { gx: number; gz: number; label: string } | null = null;
+    if (hour >= 11.5 && hour < 14.0) {
+      targetTile = { gx: 24, gz: 39, label: '去商业步行街吃午饭顺便逛街' };
+    } else if (hour >= 18.0 && hour < 22.0) {
+      targetTile =
+        hashSeed(self.id) % 2 === 0
+          ? { gx: 39, gz: 39, label: '傍晚去中央公园镜湖和球场散步放松' }
+          : { gx: 31, gz: 34, label: '去中央环岛广场看夜景顺便找邻居聊天' };
+    } else if (hour >= 7.0 && hour < 11.5) {
+      if (flags.isMerchant) {
+        targetTile = { gx: 24, gz: 25, label: '早高峰前往金融中心关注银行与交易所行情' };
+      } else if (flags.isGuardian || flags.isScholar) {
+        targetTile = { gx: 39, gz: 26, label: '上午前往市政广场巡查法案与街区动态' };
+      } else if (flags.isFarmer) {
+        targetTile = { gx: 25, gz: 37, label: '前往商业高街烘焙区准备今日供应' };
+      } else if (flags.isRogue) {
+        targetTile = { gx: 27, gz: 41, label: '去商业街暗巷转转，打探商铺与仓库虚实' };
+      }
+    }
+    if (targetTile) {
+      const wp = gridToWorld(targetTile.gx, targetTile.gz);
+      if (distance2D(self.x, self.z, wp.x, wp.z) > 6) {
+        return withWhispers({
+          action: { type: 'move_to', x: wp.x, z: wp.z },
+          thought: targetTile.label,
+        });
+      }
+    }
+  }
+
+  // 15. Archetype-Driven Resource Procurement & Urban Exploration
   let preferredResources: ResourceKind[] = [
     'pine_tree',
     'oak_tree',
@@ -1491,7 +1536,7 @@ export function decideHeuristicAction(
   const destZ = clampWorldCoord(self.z + vec[1]);
   return withWhispers({
     action: { type: 'move_to', x: destX, z: destZ },
-    thought: '周边暂时没有顺手目标，换个方向巡查探索荒野。',
+    thought: '周边暂时没有顺手事务，换个街区巡游看看星城动态。',
   });
 }
 

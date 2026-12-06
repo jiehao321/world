@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { type OwnerAgentDetail, type PublicAgentSummary } from '@world/shared';
+import { Flame } from 'lucide-react';
+import {
+  type CityPulseSnapshot,
+  type OwnerAgentDetail,
+  type PublicAgentSummary,
+} from '@world/shared';
 import { ChroniclePanel } from './components/ChroniclePanel.js';
 import { CitizenDock } from './components/CitizenDock.js';
+import { CityPulsePanel } from './components/CityPulsePanel.js';
 import { CreateAgentModal } from './components/CreateAgentModal.js';
 import { ExternalConnectModal } from './components/ExternalConnectModal.js';
 import { InspectorDrawer } from './components/InspectorDrawer.js';
@@ -10,8 +16,19 @@ import { MarketPanel } from './components/MarketPanel.js';
 import { Minimap } from './components/Minimap.js';
 import { TacticalHudOverlay } from './components/TacticalHudOverlay.js';
 import { TopBar } from './components/TopBar.js';
-import { WorldScene, type CameraMode, type CameraTelemetry } from './engine/WorldScene.js';
-import { getWorldOverview, type CreateAgentResponse } from './lib/api.js';
+import { VisitorChatBar, type VisitorChatEntry } from './components/VisitorChatBar.js';
+import {
+  WorldScene,
+  type CameraMode,
+  type CameraTelemetry,
+  type VisitorTelemetry,
+} from './engine/WorldScene.js';
+import {
+  getCityPulse,
+  getWorldOverview,
+  sendVisitorChat,
+  type CreateAgentResponse,
+} from './lib/api.js';
 import { ObserverWsClient, type WsConnectionStatus } from './lib/wsClient.js';
 import { loadOwnerSecrets, removeOwnerSecret, saveOwnerSecret } from './store/ownerSecrets.js';
 import {
@@ -20,15 +37,27 @@ import {
   type WorldState,
 } from './store/worldStore.js';
 
-type ActiveModal = 'none' | 'create' | 'external' | 'markets' | 'chronicles';
+type ActiveModal = 'none' | 'create' | 'external' | 'markets' | 'chronicles' | 'pulse';
 
 const INITIAL_TELEMETRY: CameraTelemetry = {
   mode: 'fps',
   isFlying: false,
   pointerLocked: false,
   yawDeg: 0,
-  altitude: 2,
+  altitude: 108,
   lookAt: null,
+};
+
+const INITIAL_VISITOR: VisitorTelemetry = {
+  active: false,
+  x: 0,
+  z: 5,
+  gx: 31.5,
+  gz: 34.4,
+  districtName: '中央环岛',
+  nearestAgentId: null,
+  nearestAgentName: null,
+  nearestDistance: null,
 };
 
 export function App() {
@@ -41,6 +70,12 @@ export function App() {
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('connecting');
   const [webglFallback, setWebglFallback] = useState<string | null>(null);
   const [telemetry, setTelemetry] = useState<CameraTelemetry>(INITIAL_TELEMETRY);
+  const [visitorTelemetry, setVisitorTelemetry] = useState<VisitorTelemetry>(INITIAL_VISITOR);
+  const [visitorMode, setVisitorMode] = useState(false);
+  const [visitorName, setVisitorName] = useState('星城访客');
+  const [visitorBusy, setVisitorBusy] = useState(false);
+  const [visitorLogs, setVisitorLogs] = useState<VisitorChatEntry[]>([]);
+  const [cityPulse, setCityPulse] = useState<CityPulseSnapshot | null>(null);
 
   const [selectedEntity, setSelectedEntity] = useState<SelectedEntity | null>(null);
   const [followAgentId, setFollowAgentId] = useState<string | null>(null);
@@ -79,7 +114,27 @@ export function App() {
     }, 3400);
   }, []);
 
-  // Mount independent Three.js Xianxia WorldScene + ObserverWsClient
+  // Poll live city headline event & mayor pulse periodically (lightweight public endpoint)
+  useEffect(() => {
+    let cancelled = false;
+    const fetchPulse = (): void => {
+      void getCityPulse()
+        .then((res) => {
+          if (!cancelled) setCityPulse(res.pulse);
+        })
+        .catch(() => {
+          // Silent retry on next cycle
+        });
+    };
+    fetchPulse();
+    const timer = window.setInterval(fetchPulse, 20000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  // Mount independent 2.5D Modern Pixel Metropolis WorldScene + ObserverWsClient
   useEffect(() => {
     const host = canvasHostRef.current;
     if (!host) return;
@@ -96,6 +151,9 @@ export function App() {
       },
       onCameraTelemetry: (next) => {
         setTelemetry(next);
+      },
+      onVisitorTelemetry: (next) => {
+        setVisitorTelemetry(next);
       },
       onWebglFallback: (reason) => {
         setWebglFallback(reason);
@@ -157,7 +215,7 @@ export function App() {
     };
   }, []);
 
-  // Sync selection, follow target, and owned badge highlight into WorldScene imperatively
+  // Sync selection, follow target, visitor mode, and owned badge highlight into WorldScene imperatively
   useEffect(() => {
     sceneRef.current?.setSelectedEntity(selectedEntity);
   }, [selectedEntity]);
@@ -170,13 +228,82 @@ export function App() {
     sceneRef.current?.setOwnedAgentIds(ownedAgentIds);
   }, [ownedAgentIds]);
 
+  useEffect(() => {
+    sceneRef.current?.setVisitorName(visitorName);
+  }, [visitorName]);
+
+  const handleToggleVisitorMode = useCallback(() => {
+    setVisitorMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setFollowAgentId(null);
+        setSelectedEntity(null);
+        sceneRef.current?.setVisitorMode(true, visitorName, 6);
+        showToast('已化身像素访客踏入星城！WASD 或点击路面漫步，走近居民即可搭讪聊天');
+      } else {
+        sceneRef.current?.setVisitorMode(false);
+        showToast('已退出访客漫游，恢复自由观察视角');
+      }
+      return next;
+    });
+  }, [visitorName, showToast]);
+
+  const handleSendVisitorChat = useCallback(
+    async (message: string, targetAgentId?: string) => {
+      const cleanName = visitorName.trim() || '星城访客';
+      sceneRef.current?.setVisitorSpeech(message, 5.5);
+      setVisitorLogs((prev) => [
+        ...prev.slice(-10),
+        { id: `self_${Date.now()}`, speaker: cleanName, isSelf: true, text: message },
+      ]);
+      setVisitorBusy(true);
+      try {
+        const res = await sendVisitorChat({
+          visitorName: cleanName,
+          x: visitorTelemetry.x,
+          z: visitorTelemetry.z,
+          message,
+          ...(targetAgentId ? { targetAgentId } : {}),
+        });
+        sceneRef.current?.pushTemporaryAgentSpeech(res.targetAgentId, res.reply, 7.5);
+        setVisitorLogs((prev) => [
+          ...prev.slice(-10),
+          {
+            id: `ai_${Date.now()}`,
+            speaker: res.targetAgentName,
+            archetype: res.targetArchetype,
+            isSelf: false,
+            text: res.reply,
+          },
+        ]);
+      } catch (err: unknown) {
+        showToast(err instanceof Error ? err.message : '附近没有居民听到你的声音，再走近一点试试');
+      } finally {
+        setVisitorBusy(false);
+      }
+    },
+    [visitorName, visitorTelemetry.x, visitorTelemetry.z, showToast],
+  );
+
   const handleSpectateAgent = useCallback((agent: PublicAgentSummary) => {
+    setVisitorMode(false);
+    sceneRef.current?.setVisitorMode(false);
     setSelectedEntity({ kind: 'agent', id: agent.id });
     setFollowAgentId(agent.id);
     sceneRef.current?.setCameraMode('spectate_tps', agent.id);
   }, []);
 
-  // PUBG-style [1-8] and [ / ] quick-switch between autonomous AI cultivators!
+  const handleSelectAgentById = useCallback(
+    (agentId: string) => {
+      const target = worldState.agents.get(agentId);
+      if (target) {
+        handleSpectateAgent(target);
+      }
+    },
+    [worldState.agents, handleSpectateAgent],
+  );
+
+  // [1-8] and [ / ] quick-switch between autonomous AI citizens!
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -210,12 +337,21 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeModal, followAgentId, orderedQuickAgents, handleSpectateAgent]);
 
-  const handleFlyTo = useCallback((x: number, z: number) => {
-    setFollowAgentId(null);
-    sceneRef.current?.flyTo(x, z);
-  }, []);
+  const handleFlyTo = useCallback(
+    (x: number, z: number) => {
+      if (visitorMode) {
+        sceneRef.current?.walkVisitorNearWorld(x, z);
+        return;
+      }
+      setFollowAgentId(null);
+      sceneRef.current?.flyTo(x, z);
+    },
+    [visitorMode],
+  );
 
   const handleResetCamera = useCallback(() => {
+    setVisitorMode(false);
+    sceneRef.current?.setVisitorMode(false);
     setFollowAgentId(null);
     sceneRef.current?.resetCamera();
   }, []);
@@ -223,19 +359,27 @@ export function App() {
   const handleSetCameraMode = useCallback(
     (mode: CameraMode) => {
       if (mode === 'fps' || mode === 'overview') {
+        if (visitorMode) {
+          setVisitorMode(false);
+          sceneRef.current?.setVisitorMode(false);
+        }
         setFollowAgentId(null);
         sceneRef.current?.setCameraMode(mode, null);
       } else if (followAgentId) {
         sceneRef.current?.setCameraMode(mode, followAgentId);
       }
     },
-    [followAgentId],
+    [followAgentId, visitorMode],
   );
 
   const handleToggleFlight = useCallback(() => {
+    if (visitorMode) {
+      setVisitorMode(false);
+      sceneRef.current?.setVisitorMode(false);
+    }
     setFollowAgentId(null);
     sceneRef.current?.toggleFlight();
-  }, []);
+  }, [visitorMode]);
 
   const handleRequestPointerLock = useCallback(() => {
     sceneRef.current?.requestPointerLock();
@@ -275,6 +419,8 @@ export function App() {
 
   const handleFlyToCreated = useCallback((result: CreateAgentResponse) => {
     setActiveModal('none');
+    setVisitorMode(false);
+    sceneRef.current?.setVisitorMode(false);
     setSelectedEntity({ kind: 'agent', id: result.agent.id });
     setFollowAgentId(result.agent.id);
     sceneRef.current?.setCameraMode('spectate_tps', result.agent.id);
@@ -297,18 +443,19 @@ export function App() {
     ? (worldState.agents.get(followAgentId)?.name ?? null)
     : null;
 
+  const lockedChatAgent =
+    visitorMode && selectedEntity?.kind === 'agent'
+      ? (worldState.agents.get(selectedEntity.id) ?? null)
+      : null;
+
   return (
     <div className="world-app">
-      {/* Full-bleed independent 3D WebGL Xianxia Open World */}
       <div ref={canvasHostRef} className="world-canvas-container" />
 
       {webglFallback && (
         <div className="webgl-fallback-banner" role="alert">
-          <h3>当前环境无法启用 3D WebGL 渲染</h3>
-          <p>
-            已安全切换至观察者面板模式（原因：{webglFallback}
-            ）。您仍可使用顶部栏查看修士名录、万宝楼行情、天道编年、降临新修与管理私密托梦。
-          </p>
+          <h3>当前环境无法启用画布渲染</h3>
+          <p>已安全切换至观察者面板模式（原因：{webglFallback}）。</p>
         </div>
       )}
 
@@ -316,6 +463,9 @@ export function App() {
         worldState={worldState}
         wsStatus={wsStatus}
         ownedAgentIds={ownedAgentIds}
+        visitorMode={visitorMode}
+        onToggleVisitorMode={handleToggleVisitorMode}
+        onOpenCityPulse={() => setActiveModal('pulse')}
         onResetCamera={handleResetCamera}
         onSelectAgent={handleSpectateAgent}
         onOpenCreateAgent={() => setActiveModal('create')}
@@ -323,6 +473,24 @@ export function App() {
         onOpenMarkets={() => setActiveModal('markets')}
         onOpenChronicles={() => setActiveModal('chronicles')}
       />
+
+      {/* Slim Top-Left Clickable City Headline Ticker */}
+      {cityPulse && !visitorMode && (
+        <button
+          type="button"
+          className={`city-headline-ticker ${cityPulse.headlineEvent.kind === 'alert' ? 'alert' : ''}`}
+          onClick={() => setActiveModal('pulse')}
+          title="点击查看星城今日头条、现任市长与实时风云榜"
+        >
+          <Flame
+            size={12}
+            color={cityPulse.headlineEvent.kind === 'alert' ? '#fca5a5' : '#fbbf24'}
+          />
+          <span className="ticker-tag">头条</span>
+          <span className="ticker-title">{cityPulse.headlineEvent.title}</span>
+          {cityPulse.mayor && <span className="ticker-mayor">· 市长：{cityPulse.mayor.name}</span>}
+        </button>
+      )}
 
       <TacticalHudOverlay
         telemetry={telemetry}
@@ -343,13 +511,29 @@ export function App() {
         onFlyTo={handleFlyTo}
       />
 
-      <CitizenDock
-        worldState={worldState}
-        selectedEntity={selectedEntity}
-        followAgentId={followAgentId}
-        ownedAgentIds={ownedAgentIds}
-        onSelectAgent={handleSpectateAgent}
-      />
+      {visitorMode ? (
+        <VisitorChatBar
+          visitor={visitorTelemetry}
+          visitorName={visitorName}
+          onChangeVisitorName={setVisitorName}
+          lockedTargetName={lockedChatAgent?.name ?? null}
+          lockedTargetId={lockedChatAgent?.id ?? null}
+          busy={visitorBusy}
+          recentLogs={visitorLogs}
+          onSendChat={(msg, targetId) => {
+            void handleSendVisitorChat(msg, targetId);
+          }}
+          onExitVisitor={handleToggleVisitorMode}
+        />
+      ) : (
+        <CitizenDock
+          worldState={worldState}
+          selectedEntity={selectedEntity}
+          followAgentId={followAgentId}
+          ownedAgentIds={ownedAgentIds}
+          onSelectAgent={handleSpectateAgent}
+        />
+      )}
 
       <InspectorDrawer
         worldState={worldState}
@@ -368,6 +552,15 @@ export function App() {
         onOpenMarkets={() => setActiveModal('markets')}
         onToast={showToast}
       />
+
+      {activeModal === 'pulse' && (
+        <CityPulsePanel
+          initialPulse={cityPulse}
+          onClose={() => setActiveModal('none')}
+          onFlyTo={handleFlyTo}
+          onSelectAgentById={handleSelectAgentById}
+        />
+      )}
 
       {activeModal === 'create' && (
         <CreateAgentModal
