@@ -10,6 +10,7 @@ import {
   type TribeEntity,
 } from '@world/shared';
 import { disableRaycast, disposeMaterial, disposeObject3D } from './dispose.js';
+import { type MedievalTexturePack } from './MedievalTextures.js';
 
 const POINT_LIGHT_POOL_SIZE = 8;
 const MAX_COMBAT_EFFECTS = 64;
@@ -32,12 +33,11 @@ interface StructureVisualRecord {
   data: PublicStructureSummary;
   flameOuter?: THREE.Mesh;
   flameInner?: THREE.Mesh;
+  smokePuffs?: THREE.Mesh[];
   lockBadge?: THREE.Mesh;
   gateLeaf?: THREE.Group;
-  territoryRing?: THREE.Mesh;
-  territoryDisc?: THREE.Mesh;
-  territoryMat?: THREE.MeshBasicMaterial;
-  territoryDiscMat?: THREE.MeshBasicMaterial;
+  territoryLine?: THREE.LineLoop;
+  territoryLineMat?: THREE.LineBasicMaterial;
   steleRuneMat?: THREE.MeshStandardMaterial;
   bankBannerMat?: THREE.MeshStandardMaterial;
   wheatGroup?: THREE.Group;
@@ -69,9 +69,34 @@ interface TransientCombatVisual {
   duration: number;
 }
 
+function createGableRoofGeometry(): THREE.BufferGeometry {
+  // Unit triangular prism roof along Z axis: width=1 (-0.5..0.5), height=1 (0..1), depth=1 (-0.5..0.5)
+  const positions = new Float32Array([
+    // Left roof slope (2 tris)
+    -0.5, 0, -0.5, -0.5, 0, 0.5, 0, 1, 0.5, -0.5, 0, -0.5, 0, 1, 0.5, 0, 1, -0.5,
+    // Right roof slope (2 tris)
+    0.5, 0, 0.5, 0.5, 0, -0.5, 0, 1, -0.5, 0.5, 0, 0.5, 0, 1, -0.5, 0, 1, 0.5,
+    // Front gable triangle
+    -0.5, 0, 0.5, 0.5, 0, 0.5, 0, 1, 0.5,
+    // Back gable triangle
+    0.5, 0, -0.5, -0.5, 0, -0.5, 0, 1, -0.5,
+    // Underside eaves
+    -0.5, 0, 0.5, -0.5, 0, -0.5, 0.5, 0, -0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0, 0.5,
+  ]);
+  const uvs = new Float32Array([
+    0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 0, 1, 0, 0.5, 1, 0,
+    0, 1, 0, 0.5, 1, 0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1,
+  ]);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.computeVertexNormals();
+  return geo;
+}
+
 /**
- * Renders all 16 stylized Low-Poly blueprints, loot bags, Wilderness Caravans,
- * and transient 3D combat effects using shared geometry/material pools with clean `.dispose()`.
+ * Renders all 16 medieval architectural blueprints, loot satchels, merchant caravans,
+ * glowing hearths, and combat effects with authentic Anno 1800 / Manor Lords craftsmanship.
  */
 export class StructureRenderer {
   readonly structuresGroup = new THREE.Group();
@@ -97,35 +122,39 @@ export class StructureRenderer {
   private sampleHeight: (x: number, z: number) => number = () => 0;
   private elapsed = 0;
 
-  // Shared materials
-  private readonly matWoodDark: THREE.MeshStandardMaterial;
-  private readonly matWoodWarm: THREE.MeshStandardMaterial;
-  private readonly matRoofTimber: THREE.MeshStandardMaterial;
-  private readonly matStoneLight: THREE.MeshStandardMaterial;
-  private readonly matStoneDark: THREE.MeshStandardMaterial;
+  // Shared architectural materials (upgraded with procedural medieval PBR maps via setTexturePack)
+  private readonly matWoodDark: THREE.MeshLambertMaterial;
+  private readonly matWoodWarm: THREE.MeshLambertMaterial;
+  private readonly matHalfTimber: THREE.MeshLambertMaterial;
+  private readonly matRoofTimber: THREE.MeshLambertMaterial;
+  private readonly matRoofSlate: THREE.MeshLambertMaterial;
+  private readonly matStoneLight: THREE.MeshLambertMaterial;
+  private readonly matStoneDark: THREE.MeshLambertMaterial;
+  private readonly matCobble: THREE.MeshLambertMaterial;
   private readonly matIron: THREE.MeshStandardMaterial;
   private readonly matGold: THREE.MeshStandardMaterial;
   private readonly matWindowGlow: THREE.MeshStandardMaterial;
   private readonly matFlameOuter: THREE.MeshStandardMaterial;
   private readonly matFlameInner: THREE.MeshStandardMaterial;
-  private readonly matAwningRed: THREE.MeshStandardMaterial;
-  private readonly matAwningCream: THREE.MeshStandardMaterial;
-  private readonly matTerracotta: THREE.MeshStandardMaterial;
-  private readonly matSoil: THREE.MeshStandardMaterial;
-  private readonly matWheat: THREE.MeshStandardMaterial;
+  private readonly matAwningRed: THREE.MeshLambertMaterial;
+  private readonly matAwningCream: THREE.MeshLambertMaterial;
+  private readonly matAwningStriped: THREE.MeshLambertMaterial;
+  private readonly matTerracotta: THREE.MeshLambertMaterial;
+  private readonly matSoil: THREE.MeshLambertMaterial;
+  private readonly matWheat: THREE.MeshLambertMaterial;
   private readonly matFurnaceGlow: THREE.MeshStandardMaterial;
-  private readonly matSlateBoard: THREE.MeshStandardMaterial;
-  private readonly matLeather: THREE.MeshStandardMaterial;
-  private readonly matCanvas: THREE.MeshStandardMaterial;
+  private readonly matSlateBoard: THREE.MeshLambertMaterial;
+  private readonly matLeather: THREE.MeshLambertMaterial;
+  private readonly matCanvas: THREE.MeshLambertMaterial;
+  private readonly matSmoke: THREE.MeshLambertMaterial;
 
   // Shared geometries
   private readonly geoUnitBox: THREE.BoxGeometry;
   private readonly geoUnitCyl: THREE.CylinderGeometry;
   private readonly geoUnitCone: THREE.ConeGeometry;
+  private readonly geoGableRoof: THREE.BufferGeometry;
   private readonly geoOcta: THREE.OctahedronGeometry;
   private readonly geoSphere: THREE.IcosahedronGeometry;
-  private readonly geoBoundaryRing: THREE.RingGeometry;
-  private readonly geoBoundaryDisc: THREE.CircleGeometry;
 
   constructor() {
     this.structuresGroup.name = 'StructuresRoot';
@@ -133,45 +162,36 @@ export class StructureRenderer {
     this.caravansGroup.name = 'CaravansRoot';
     this.effectsGroup.name = 'CombatEffectsRoot';
 
-    this.matWoodDark = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x5b3f28, flatShading: true, roughness: 0.9 }),
-    );
-    this.matWoodWarm = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x8f643c, flatShading: true, roughness: 0.86 }),
-    );
-    this.matRoofTimber = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x6f3926, flatShading: true, roughness: 0.84 }),
-    );
-    this.matStoneLight = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x9aa2aa, flatShading: true, roughness: 0.88 }),
-    );
-    this.matStoneDark = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x5c646e, flatShading: true, roughness: 0.9 }),
-    );
+    this.matWoodDark = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x5c3e26 }));
+    this.matWoodWarm = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x8f663e }));
+    this.matHalfTimber = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xf2e8d5 }));
+    this.matRoofTimber = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x8b442c }));
+    this.matRoofSlate = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x45505e }));
+    this.matStoneLight = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xd6cfc0 }));
+    this.matStoneDark = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x857f76 }));
+    this.matCobble = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xc2b8a3 }));
     this.matIron = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0x3b444f,
+        color: 0x3b424a,
         metalness: 0.72,
-        roughness: 0.34,
-        flatShading: true,
+        roughness: 0.36,
       }),
     );
     this.matGold = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xe9b949,
-        emissive: 0x614209,
-        emissiveIntensity: 0.35,
+        color: 0xddb14c,
+        emissive: 0x5c3e0a,
+        emissiveIntensity: 0.32,
         metalness: 0.85,
         roughness: 0.24,
-        flatShading: true,
       }),
     );
     this.matWindowGlow = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xffd27d,
-        emissive: 0xffa630,
-        emissiveIntensity: 0.85,
-        roughness: 0.4,
+        color: 0xffe29c,
+        emissive: 0xffa634,
+        emissiveIntensity: 0.95,
+        roughness: 0.35,
       }),
     );
     this.matFlameOuter = this.trackMat(
@@ -192,61 +212,46 @@ export class StructureRenderer {
         roughness: 0.2,
       }),
     );
-    this.matAwningRed = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xb63a3a, flatShading: true, roughness: 0.82 }),
-    );
-    this.matAwningCream = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xeee2c6, flatShading: true, roughness: 0.85 }),
-    );
-    this.matTerracotta = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xc26c3a, flatShading: true, roughness: 0.8 }),
-    );
-    this.matSoil = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x4d3a27, flatShading: true, roughness: 0.96 }),
-    );
-    this.matWheat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xdcb44a, flatShading: true, roughness: 0.82 }),
-    );
+    this.matAwningRed = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x962b24 }));
+    this.matAwningCream = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xede0c2 }));
+    this.matAwningStriped = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
+    this.matTerracotta = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xc8653c }));
+    this.matSoil = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x5c462a }));
+    this.matWheat = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xd9b048 }));
     this.matFurnaceGlow = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xff8b3d,
         emissive: 0xff4500,
         emissiveIntensity: 1.35,
-        flatShading: true,
         roughness: 0.3,
       }),
     );
-    this.matSlateBoard = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x1c2733, flatShading: true, roughness: 0.72 }),
-    );
-    this.matLeather = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x8e562e, flatShading: true, roughness: 0.8 }),
-    );
-    this.matCanvas = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xe9dec7, flatShading: true, roughness: 0.88 }),
+    this.matSlateBoard = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x262f3a }));
+    this.matLeather = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x7e4d29 }));
+    this.matCanvas = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xe8ddc4 }));
+    this.matSmoke = this.trackMat(
+      new THREE.MeshLambertMaterial({
+        color: 0xebe6dc,
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+      }),
     );
 
     this.geoUnitBox = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
-    this.geoUnitCyl = this.trackGeo(new THREE.CylinderGeometry(0.5, 0.5, 1, 7));
-    this.geoUnitCone = this.trackGeo(new THREE.ConeGeometry(0.5, 1, 6));
+    this.geoUnitCyl = this.trackGeo(new THREE.CylinderGeometry(0.5, 0.5, 1, 8));
+    this.geoUnitCone = this.trackGeo(new THREE.ConeGeometry(0.5, 1, 8));
+    this.geoGableRoof = this.trackGeo(createGableRoofGeometry());
     this.geoOcta = this.trackGeo(new THREE.OctahedronGeometry(0.5, 0));
     this.geoSphere = this.trackGeo(new THREE.IcosahedronGeometry(0.5, 0));
 
-    const boundaryWorldRadius = BOUNDARY_RADIUS * TILE_SIZE;
-    this.geoBoundaryRing = this.trackGeo(
-      new THREE.RingGeometry(boundaryWorldRadius - 0.32, boundaryWorldRadius, 48),
-    );
-    this.geoBoundaryRing.rotateX(-Math.PI / 2);
-    this.geoBoundaryDisc = this.trackGeo(new THREE.CircleGeometry(boundaryWorldRadius - 0.32, 48));
-    this.geoBoundaryDisc.rotateX(-Math.PI / 2);
-
-    const selGeo = new THREE.RingGeometry(1.15, 1.42, 28);
+    const selGeo = new THREE.RingGeometry(1.22, 1.46, 32);
     selGeo.rotateX(-Math.PI / 2);
     const selMat = new THREE.MeshBasicMaterial({
-      color: 0xf4c430,
+      color: 0xdba948,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
     });
     this.selectionRing = new THREE.Mesh(selGeo, selMat);
     this.selectionRing.visible = false;
@@ -257,12 +262,83 @@ export class StructureRenderer {
     // Fixed-size always-visible PointLight pool (idle lights stay visible=true with intensity=0)
     // so NUM_POINT_LIGHTS never changes and Three.js never triggers PBR shader recompilation.
     for (let i = 0; i < POINT_LIGHT_POOL_SIZE; i += 1) {
-      const light = new THREE.PointLight(0xff8c38, 0, 14, 1.7);
+      const light = new THREE.PointLight(0xff9a44, 0, 15, 1.65);
       light.visible = true;
       light.castShadow = false;
       this.lightPool.push(light);
       this.structuresGroup.add(light);
     }
+  }
+
+  /**
+   * Binds the shared procedural medieval PBR textures to all architectural materials.
+   */
+  setTexturePack(texPack: MedievalTexturePack, useBump = true): void {
+    this.matStoneLight.map = texPack.stoneAshlarMap;
+    this.matStoneLight.bumpMap = useBump ? texPack.stoneAshlarBump : null;
+    this.matStoneLight.bumpScale = 0.08;
+    this.matStoneLight.color.setHex(0xffffff);
+    this.matStoneLight.needsUpdate = true;
+
+    this.matStoneDark.map = texPack.stoneDarkMap;
+    this.matStoneDark.bumpMap = useBump ? texPack.stoneAshlarBump : null;
+    this.matStoneDark.bumpScale = 0.09;
+    this.matStoneDark.color.setHex(0xffffff);
+    this.matStoneDark.needsUpdate = true;
+
+    this.matHalfTimber.map = texPack.halfTimberMap;
+    this.matHalfTimber.bumpMap = useBump ? texPack.halfTimberBump : null;
+    this.matHalfTimber.bumpScale = 0.07;
+    this.matHalfTimber.color.setHex(0xffffff);
+    this.matHalfTimber.needsUpdate = true;
+
+    this.matTerracotta.map = texPack.terracottaRoofMap;
+    this.matTerracotta.bumpMap = useBump ? texPack.terracottaRoofBump : null;
+    this.matTerracotta.bumpScale = 0.08;
+    this.matTerracotta.color.setHex(0xffffff);
+    this.matTerracotta.needsUpdate = true;
+
+    this.matRoofTimber.map = texPack.terracottaRoofMap;
+    this.matRoofTimber.bumpMap = useBump ? texPack.terracottaRoofBump : null;
+    this.matRoofTimber.bumpScale = 0.07;
+    this.matRoofTimber.color.setHex(0xe8d5c2);
+    this.matRoofTimber.needsUpdate = true;
+
+    this.matRoofSlate.map = texPack.slateRoofMap;
+    this.matRoofSlate.bumpMap = useBump ? texPack.terracottaRoofBump : null;
+    this.matRoofSlate.bumpScale = 0.06;
+    this.matRoofSlate.color.setHex(0xffffff);
+    this.matRoofSlate.needsUpdate = true;
+
+    this.matWoodDark.map = texPack.agedOakMap;
+    this.matWoodDark.bumpMap = useBump ? texPack.agedOakBump : null;
+    this.matWoodDark.bumpScale = 0.06;
+    this.matWoodDark.color.setHex(0xc8b29b);
+    this.matWoodDark.needsUpdate = true;
+
+    this.matWoodWarm.map = texPack.agedOakMap;
+    this.matWoodWarm.bumpMap = useBump ? texPack.agedOakBump : null;
+    this.matWoodWarm.bumpScale = 0.05;
+    this.matWoodWarm.color.setHex(0xf2dec2);
+    this.matWoodWarm.needsUpdate = true;
+
+    this.matCobble.map = texPack.cobbleMap;
+    this.matCobble.bumpMap = useBump ? texPack.cobbleBump : null;
+    this.matCobble.bumpScale = 0.06;
+    this.matCobble.color.setHex(0xffffff);
+    this.matCobble.needsUpdate = true;
+
+    this.matWindowGlow.map = texPack.windowLitMap;
+    this.matWindowGlow.emissiveMap = texPack.windowLitMap;
+    this.matWindowGlow.color.setHex(0xffffff);
+    this.matWindowGlow.needsUpdate = true;
+
+    this.matAwningStriped.map = texPack.awningStripedMap;
+    this.matAwningStriped.needsUpdate = true;
+
+    this.matSoil.map = texPack.wheatMap;
+    this.matSoil.color.setHex(0xffffff);
+    this.matSoil.needsUpdate = true;
   }
 
   setHeightSampler(sampler: (x: number, z: number) => number): void {
@@ -509,6 +585,27 @@ export class StructureRenderer {
             distSq: dx * dx + dz * dz,
           });
         }
+        if (rec.smokePuffs) {
+          for (let p = 0; p < rec.smokePuffs.length; p += 1) {
+            const puff = rec.smokePuffs[p]!;
+            puff.visible = isLit;
+            if (!isLit) continue;
+            const cycle = (this.elapsed * 0.42 + p * 0.333 + rec.data.gx * 0.17) % 1;
+            const sway = Math.sin(this.elapsed * 1.4 + p * 2.1) * 0.22 * cycle;
+            puff.position.set(
+              sway,
+              1.05 + cycle * 2.9,
+              Math.cos(this.elapsed * 1.1 + p) * 0.14 * cycle,
+            );
+            const s = (0.24 + cycle * 0.56) * Math.sin(cycle * Math.PI);
+            puff.scale.setScalar(Math.max(0.01, s));
+            puff.rotation.y = this.elapsed * 0.6 + p;
+          }
+        }
+      }
+
+      if (rec.blueprint === 'boundary_stone' && rec.territoryLineMat) {
+        rec.territoryLineMat.opacity = 0.44 + Math.sin(this.elapsed * 2.0 + rec.data.gx) * 0.14;
       }
 
       if (rec.blueprint === 'gate' && rec.gateLeaf) {
@@ -792,160 +889,211 @@ export class StructureRenderer {
           undefined,
           false,
         );
+        const puffs: THREE.Mesh[] = [];
+        for (let p = 0; p < 3; p += 1) {
+          const puff = this.addPart(
+            root,
+            this.geoSphere,
+            this.matSmoke,
+            [0, 1.2 + p * 0.7, 0],
+            [0.32, 0.28, 0.32],
+            undefined,
+            false,
+          );
+          disableRaycast(puff);
+          puffs.push(puff);
+        }
+        rec.smokePuffs = puffs;
         break;
       }
       case 'shelter': {
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.12, 0], [1.9, 0.24, 1.85]);
-        this.addPart(root, this.geoUnitBox, this.matWoodWarm, [0, 0.82, 0], [1.68, 1.18, 1.65]);
-        this.addPart(
-          root,
-          this.geoUnitCone,
-          this.matRoofTimber,
-          [0, 1.82, 0],
-          [2.42, 1.15, 2.38],
-          [0, Math.PI / 4, 0],
-        );
+        // Authentic Medieval Half-Timbered Tudor/Fachwerk Townhouse (Manor Lords style)
+        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.05, 0], [2.28, 0.1, 2.18]);
+        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.34, 0], [1.88, 0.52, 1.74]);
+        // Jettying overhanging Fachwerk upper story
+        this.addPart(root, this.geoUnitBox, this.matHalfTimber, [0, 1.12, 0], [2.02, 1.06, 1.88]);
+        // Overhanging pitched terracotta clay-tile gable roof + oak ridge beam
+        this.addPart(root, this.geoGableRoof, this.matTerracotta, [0, 1.62, 0], [2.36, 1.18, 2.22]);
+        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 2.78, 0], [0.14, 0.14, 2.3]);
+        // Dressed stone chimney
         this.addPart(
           root,
           this.geoUnitBox,
           this.matStoneLight,
-          [0.46, 1.85, -0.4],
-          [0.32, 0.95, 0.32],
-        );
-        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 0.62, 0.84], [0.48, 0.85, 0.08]);
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matWindowGlow,
-          [-0.52, 0.86, 0.84],
-          [0.32, 0.32, 0.08],
-          undefined,
-          false,
+          [0.58, 2.32, -0.42],
+          [0.36, 1.35, 0.36],
         );
         this.addPart(
           root,
           this.geoUnitBox,
-          this.matWindowGlow,
-          [0.52, 0.86, 0.84],
-          [0.32, 0.32, 0.08],
-          undefined,
-          false,
+          this.matStoneDark,
+          [0.58, 3.02, -0.42],
+          [0.44, 0.1, 0.44],
+        );
+        // Arched oak portal + glowing diamond-leaded cottage windows
+        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 0.56, 0.89], [0.48, 0.82, 0.08]);
+        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 1.02, 0.96], [0.68, 0.1, 0.24]);
+        for (const [wx, wy, wz] of [
+          [-0.56, 1.18, 0.95],
+          [0.56, 1.18, 0.95],
+          [-0.56, 1.18, -0.95],
+          [0.56, 1.18, -0.95],
+        ] as const) {
+          this.addPart(
+            root,
+            this.geoUnitBox,
+            this.matWindowGlow,
+            [wx, wy, wz],
+            [0.36, 0.42, 0.06],
+            undefined,
+            false,
+          );
+        }
+        // Timber side barrel
+        this.addPart(
+          root,
+          this.geoUnitCyl,
+          this.matWoodWarm,
+          [-1.08, 0.28, 0.45],
+          [0.3, 0.44, 0.3],
         );
         rec.lockBadge = this.addPart(
           root,
           this.geoOcta,
           this.matGold,
-          [0, 1.32, 0.92],
-          [0.24, 0.28, 0.14],
+          [0, 1.62, 1.02],
+          [0.2, 0.24, 0.12],
           undefined,
           false,
         );
         break;
       }
       case 'storage': {
-        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 0.68, 0], [1.75, 1.25, 1.65]);
-        this.addPart(root, this.geoUnitBox, this.matIron, [0, 0.68, 0], [1.8, 0.14, 1.7]);
+        // Timber-framed Granary & Guild Warehouse with pitched slate roof & cargo sacks
+        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.2, 0], [2.05, 0.4, 1.9]);
+        this.addPart(root, this.geoUnitBox, this.matHalfTimber, [0, 0.98, 0], [1.92, 1.18, 1.76]);
+        this.addPart(root, this.geoGableRoof, this.matRoofSlate, [0, 1.54, 0], [2.22, 0.95, 2.08]);
+        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 0.72, 0.9], [0.78, 0.96, 0.08]);
+        this.addPart(root, this.geoUnitBox, this.matIron, [0, 0.72, 0.95], [0.82, 0.12, 0.04]);
         this.addPart(
           root,
-          this.geoUnitBox,
-          this.matRoofTimber,
-          [0, 1.44, 0],
-          [1.92, 0.26, 1.8],
-          [0.12, 0, 0],
-        );
-        this.addPart(
-          root,
-          this.geoUnitBox,
+          this.geoUnitCyl,
           this.matWoodWarm,
-          [-0.62, 0.28, 0.92],
-          [0.45, 0.45, 0.42],
+          [-0.74, 0.34, 1.05],
+          [0.34, 0.48, 0.34],
         );
+        this.addPart(root, this.geoUnitBox, this.matCanvas, [0.68, 0.32, 1.02], [0.46, 0.42, 0.42]);
         rec.lockBadge = this.addPart(
           root,
           this.geoOcta,
           this.matGold,
-          [0, 0.88, 0.9],
-          [0.24, 0.28, 0.14],
+          [0, 1.38, 0.96],
+          [0.22, 0.26, 0.12],
           undefined,
           false,
         );
         break;
       }
       case 'wall': {
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.35, 0], [1.96, 0.7, 0.88]);
-        for (let i = -2; i <= 2; i += 1) {
+        // Medieval Crenellated Ashlar Stone Rampart with merlons & timber wall-walk
+        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.28, 0], [2.0, 0.56, 1.02]);
+        this.addPart(root, this.geoUnitBox, this.matStoneLight, [0, 1.15, 0], [2.0, 1.24, 0.84]);
+        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 1.62, -0.35], [1.98, 0.14, 0.42]);
+        for (const mx of [-0.72, 0, 0.72]) {
           this.addPart(
             root,
-            this.geoUnitCyl,
-            this.matWoodDark,
-            [i * 0.36, 1.15, 0],
-            [0.3, 1.5, 0.3],
-          );
-          this.addPart(
-            root,
-            this.geoUnitCone,
-            this.matWoodWarm,
-            [i * 0.36, 2.02, 0],
-            [0.3, 0.32, 0.3],
+            this.geoUnitBox,
+            this.matStoneLight,
+            [mx, 1.96, 0.28],
+            [0.44, 0.42, 0.28],
           );
         }
         break;
       }
       case 'gate': {
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [-0.82, 1.05, 0], [0.42, 2.1, 0.72]);
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0.82, 1.05, 0], [0.42, 2.1, 0.72]);
-        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 2.18, 0], [2.1, 0.34, 0.68]);
+        // Fortified Medieval City Gatehouse with flanking crenellated bastions
+        this.addPart(
+          root,
+          this.geoUnitBox,
+          this.matStoneLight,
+          [-0.88, 1.25, 0],
+          [0.58, 2.5, 0.96],
+        );
+        this.addPart(root, this.geoUnitBox, this.matStoneLight, [0.88, 1.25, 0], [0.58, 2.5, 0.96]);
+        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 2.3, 0], [2.36, 0.48, 0.96]);
+        for (const mx of [-0.88, -0.3, 0.3, 0.88]) {
+          this.addPart(
+            root,
+            this.geoUnitBox,
+            this.matStoneLight,
+            [mx, 2.72, 0.34],
+            [0.36, 0.38, 0.26],
+          );
+        }
 
         const gatePivot = new THREE.Group();
-        gatePivot.position.set(-0.6, 0.1, 0);
+        gatePivot.position.set(-0.58, 0.1, 0);
         this.addPart(
           gatePivot,
           this.geoUnitBox,
-          this.matWoodWarm,
-          [0.6, 0.92, 0],
-          [1.22, 1.82, 0.24],
+          this.matWoodDark,
+          [0.58, 0.96, 0],
+          [1.18, 1.9, 0.24],
         );
-        this.addPart(gatePivot, this.geoUnitBox, this.matIron, [0.6, 0.55, 0], [1.24, 0.14, 0.28]);
-        this.addPart(gatePivot, this.geoUnitBox, this.matIron, [0.6, 1.35, 0], [1.24, 0.14, 0.28]);
+        this.addPart(gatePivot, this.geoUnitBox, this.matIron, [0.58, 0.56, 0], [1.22, 0.14, 0.28]);
+        this.addPart(gatePivot, this.geoUnitBox, this.matIron, [0.58, 1.38, 0], [1.22, 0.14, 0.28]);
         root.add(gatePivot);
         rec.gateLeaf = gatePivot;
         rec.lockBadge = this.addPart(
           root,
           this.geoOcta,
           this.matGold,
-          [0, 2.52, 0.2],
-          [0.26, 0.3, 0.16],
+          [0, 2.34, 0.56],
+          [0.24, 0.28, 0.14],
           undefined,
           false,
         );
         break;
       }
       case 'watchtower': {
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.5, 0], [1.55, 1.0, 1.55]);
-        this.addPart(root, this.geoUnitBox, this.matStoneLight, [0, 1.9, 0], [1.18, 2.2, 1.18]);
-        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 3.12, 0], [1.68, 0.28, 1.68]);
-        for (const [cx, cz] of [
-          [-0.72, -0.72],
-          [0.72, -0.72],
-          [-0.72, 0.72],
-          [0.72, 0.72],
-        ] as const) {
-          this.addPart(root, this.geoUnitBox, this.matWoodWarm, [cx, 3.5, cz], [0.28, 0.55, 0.28]);
-        }
+        // Tapered Medieval Stone Keep Tower with cantilevered timber hoardings & conical slate spire
+        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.46, 0], [1.82, 0.92, 1.82]);
+        this.addPart(root, this.geoUnitBox, this.matStoneLight, [0, 2.02, 0], [1.42, 2.28, 1.42]);
+        this.addPart(
+          root,
+          this.geoUnitBox,
+          this.matWindowGlow,
+          [0, 2.2, 0.72],
+          [0.18, 0.52, 0.06],
+          undefined,
+          false,
+        );
+        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 3.24, 0], [1.86, 0.22, 1.86]);
+        this.addPart(root, this.geoUnitBox, this.matHalfTimber, [0, 3.74, 0], [1.74, 0.82, 1.74]);
         this.addPart(
           root,
           this.geoUnitCone,
-          this.matRoofTimber,
-          [0, 4.18, 0],
-          [2.1, 0.92, 2.1],
+          this.matRoofSlate,
+          [0, 4.78, 0],
+          [2.25, 1.35, 2.25],
           [0, Math.PI / 4, 0],
+        );
+        this.addPart(root, this.geoUnitCyl, this.matIron, [0, 5.65, 0], [0.06, 0.65, 0.06]);
+        this.addPart(
+          root,
+          this.geoUnitBox,
+          this.matAwningRed,
+          [0.28, 5.82, 0],
+          [0.56, 0.24, 0.04],
+          undefined,
+          false,
         );
         this.addPart(
           root,
           this.geoOcta,
           this.matFlameOuter,
-          [0, 3.55, 0],
-          [0.34, 0.4, 0.34],
+          [0, 3.74, 0.96],
+          [0.22, 0.28, 0.22],
           undefined,
           false,
         );
@@ -974,74 +1122,64 @@ export class StructureRenderer {
         );
         rec.steleRuneMat = runeMat;
 
-        const ringMat = new THREE.MeshBasicMaterial({
+        // Terrain-conforming glowing territory perimeter line (no muddy solid disc)
+        const segments = 72;
+        const radius = BOUNDARY_RADIUS * TILE_SIZE;
+        const linePositions = new Float32Array(segments * 3);
+        const baseGroundY = this.sampleHeight(s.x, s.z);
+        for (let i = 0; i < segments; i += 1) {
+          const ang = (i / segments) * Math.PI * 2;
+          const lx = Math.cos(ang) * radius;
+          const lz = Math.sin(ang) * radius;
+          const sampleY = this.sampleHeight(s.x + lx, s.z + lz);
+          linePositions[i * 3] = lx;
+          linePositions[i * 3 + 1] = Math.max(-0.1, sampleY - baseGroundY) + 0.24;
+          linePositions[i * 3 + 2] = lz;
+        }
+        const lineGeo = new THREE.BufferGeometry();
+        lineGeo.setAttribute('position', new THREE.BufferAttribute(linePositions, 3));
+        const lineMat = new THREE.LineBasicMaterial({
           color: tColor,
           transparent: true,
-          opacity: 0.6,
-          side: THREE.DoubleSide,
+          opacity: 0.48,
           depthWrite: false,
-          polygonOffset: true,
-          polygonOffsetFactor: -1,
         });
-        const ring = new THREE.Mesh(this.geoBoundaryRing, ringMat);
-        ring.position.y = 0.22;
-        disableRaycast(ring);
-        root.add(ring);
+        const territoryLine = new THREE.LineLoop(lineGeo, lineMat);
+        disableRaycast(territoryLine);
+        root.add(territoryLine);
 
-        const discMat = new THREE.MeshBasicMaterial({
-          color: tColor,
-          transparent: true,
-          opacity: 0.08,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-          polygonOffset: true,
-          polygonOffsetFactor: -1,
-        });
-        const disc = new THREE.Mesh(this.geoBoundaryDisc, discMat);
-        disc.position.y = 0.2;
-        disableRaycast(disc);
-        root.add(disc);
-
-        rec.territoryRing = ring;
-        rec.territoryDisc = disc;
-        rec.territoryMat = ringMat;
-        rec.territoryDiscMat = discMat;
+        rec.territoryLine = territoryLine;
+        rec.territoryLineMat = lineMat;
         break;
       }
       case 'law_stele': {
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.2, 0], [1.4, 0.4, 0.9]);
-        this.addPart(root, this.geoUnitBox, this.matStoneLight, [0, 1.48, 0], [1.15, 2.25, 0.42]);
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 2.68, 0], [1.28, 0.24, 0.5]);
+        // Carved Royal City Charter Obelisk & Brass Edict Plaque on stepped stone plinth
+        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.1, 0], [1.9, 0.2, 1.9]);
+        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.36, 0], [1.45, 0.34, 1.2]);
+        this.addPart(root, this.geoUnitBox, this.matStoneLight, [0, 1.62, 0], [1.02, 2.2, 0.52]);
+        this.addPart(root, this.geoGableRoof, this.matStoneDark, [0, 2.72, 0], [1.18, 0.52, 0.66]);
+        this.addPart(
+          root,
+          this.geoOcta,
+          this.matGold,
+          [0, 3.42, 0],
+          [0.24, 0.32, 0.24],
+          undefined,
+          false,
+        );
         const steleMat = new THREE.MeshStandardMaterial({
-          color: 0x56d8e8,
-          emissive: 0x2ec4d6,
-          emissiveIntensity: s.lawId ? 1.15 : 0.2,
+          color: 0xe6be62,
+          emissive: 0x996b18,
+          emissiveIntensity: s.lawId ? 0.9 : 0.25,
+          metalness: 0.72,
           roughness: 0.3,
         });
         this.addPart(
           root,
           this.geoUnitBox,
           steleMat,
-          [0, 1.72, 0.22],
-          [0.76, 0.14, 0.04],
-          undefined,
-          false,
-        );
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          steleMat,
-          [0, 1.42, 0.22],
-          [0.68, 0.14, 0.04],
-          undefined,
-          false,
-        );
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          steleMat,
-          [0, 1.12, 0.22],
-          [0.74, 0.14, 0.04],
+          [0, 1.65, 0.28],
+          [0.72, 1.05, 0.05],
           undefined,
           false,
         );
@@ -1049,9 +1187,20 @@ export class StructureRenderer {
         break;
       }
       case 'farm_plot': {
-        this.addPart(root, this.geoUnitBox, this.matSoil, [0, 0.08, 0], [1.88, 0.16, 1.88]);
-        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 0.28, 0.92], [1.9, 0.12, 0.08]);
-        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 0.28, -0.92], [1.9, 0.12, 0.08]);
+        // Enclosed Medieval Cropland with furrowed soil, golden wheat sheaves & split-rail oak fence
+        this.addPart(root, this.geoUnitBox, this.matSoil, [0, 0.06, 0], [2.1, 0.12, 2.1]);
+        for (const [fx, fz] of [
+          [-1.02, -1.02],
+          [1.02, -1.02],
+          [-1.02, 1.02],
+          [1.02, 1.02],
+        ] as const) {
+          this.addPart(root, this.geoUnitBox, this.matWoodDark, [fx, 0.26, fz], [0.1, 0.52, 0.1]);
+        }
+        this.addPart(root, this.geoUnitBox, this.matWoodWarm, [0, 0.32, 1.02], [2.08, 0.08, 0.06]);
+        this.addPart(root, this.geoUnitBox, this.matWoodWarm, [0, 0.32, -1.02], [2.08, 0.08, 0.06]);
+        this.addPart(root, this.geoUnitBox, this.matWoodWarm, [1.02, 0.32, 0], [0.06, 0.08, 2.08]);
+        this.addPart(root, this.geoUnitBox, this.matWoodWarm, [-1.02, 0.32, 0], [0.06, 0.08, 2.08]);
         const wheatGroup = new THREE.Group();
         for (let row = -1; row <= 1; row += 1) {
           for (let col = -1; col <= 1; col += 1) {
@@ -1059,8 +1208,10 @@ export class StructureRenderer {
               wheatGroup,
               this.geoUnitCone,
               this.matWheat,
-              [col * 0.52, 0.45, row * 0.52],
-              [0.34, 0.72, 0.34],
+              [col * 0.56, 0.44, row * 0.56],
+              [0.42, 0.72, 0.42],
+              undefined,
+              false,
             );
           }
         }
@@ -1069,41 +1220,59 @@ export class StructureRenderer {
         break;
       }
       case 'workbench': {
-        this.addPart(root, this.geoUnitBox, this.matWoodWarm, [0, 0.78, 0], [1.65, 0.18, 1.0]);
-        for (const [lx, lz] of [
-          [-0.68, -0.38],
-          [0.68, -0.38],
-          [-0.68, 0.38],
-          [0.68, 0.38],
+        // Covered Medieval Artisan Workshop Lean-To with anvil, workbench & timber shed roof
+        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.05, 0], [2.0, 0.1, 1.85]);
+        for (const [px, pz] of [
+          [-0.86, -0.76],
+          [0.86, -0.76],
+          [-0.86, 0.76],
+          [0.86, 0.76],
         ] as const) {
-          this.addPart(root, this.geoUnitBox, this.matWoodDark, [lx, 0.36, lz], [0.16, 0.72, 0.16]);
+          this.addPart(root, this.geoUnitBox, this.matWoodDark, [px, 0.92, pz], [0.14, 1.8, 0.14]);
         }
-        this.addPart(root, this.geoUnitBox, this.matIron, [0.35, 1.02, 0], [0.46, 0.3, 0.3]);
         this.addPart(
           root,
           this.geoUnitBox,
-          this.matStoneLight,
-          [-0.42, 0.98, 0],
-          [0.34, 0.22, 0.34],
+          this.matRoofTimber,
+          [0, 1.86, 0],
+          [2.08, 0.16, 1.88],
+          [0.16, 0, 0],
+        );
+        this.addPart(
+          root,
+          this.geoUnitBox,
+          this.matWoodWarm,
+          [-0.18, 0.68, -0.15],
+          [1.35, 0.14, 0.75],
+        );
+        this.addPart(root, this.geoUnitBox, this.matIron, [0.46, 0.52, 0.32], [0.44, 0.34, 0.28]);
+        this.addPart(
+          root,
+          this.geoUnitCyl,
+          this.matWoodDark,
+          [0.46, 0.22, 0.32],
+          [0.42, 0.36, 0.42],
         );
         break;
       }
       case 'mint': {
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.82, 0], [1.82, 1.64, 1.75]);
-        this.addPart(root, this.geoUnitBox, this.matIron, [0, 1.74, 0], [1.96, 0.24, 1.9]);
+        // Royal Coinage Foundry & Forge with ashlar walls, glowing furnace, smokestack & golden coin crest
+        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.06, 0], [2.35, 0.12, 2.25]);
+        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.92, 0], [1.96, 1.66, 1.86]);
+        this.addPart(root, this.geoGableRoof, this.matRoofSlate, [0, 1.72, 0], [2.25, 1.05, 2.18]);
         this.addPart(
           root,
           this.geoUnitBox,
-          this.matStoneDark,
-          [0.55, 2.35, -0.45],
-          [0.48, 1.35, 0.48],
+          this.matStoneLight,
+          [0.64, 2.38, -0.48],
+          [0.54, 1.72, 0.54],
         );
         this.addPart(
           root,
           this.geoUnitBox,
           this.matFurnaceGlow,
-          [0, 0.55, 0.9],
-          [0.74, 0.62, 0.08],
+          [0, 0.56, 0.95],
+          [0.76, 0.66, 0.08],
           undefined,
           false,
         );
@@ -1111,56 +1280,61 @@ export class StructureRenderer {
           root,
           this.geoUnitCyl,
           this.matGold,
-          [0, 2.12, 0.4],
-          [0.52, 0.14, 0.52],
+          [0, 2.15, 0.96],
+          [0.52, 0.12, 0.52],
           [Math.PI / 2, 0, 0],
         );
         rec.lockBadge = this.addPart(
           root,
           this.geoOcta,
           this.matGold,
-          [-0.68, 1.1, 0.92],
-          [0.22, 0.26, 0.14],
+          [-0.72, 1.15, 0.96],
+          [0.2, 0.24, 0.12],
           undefined,
           false,
         );
         break;
       }
       case 'shop_stall': {
-        this.addPart(root, this.geoUnitBox, this.matWoodWarm, [0, 0.45, 0.35], [1.75, 0.85, 0.75]);
+        // Cobblestone Medieval Guild Stall with striped woven awning & cargo barrels
+        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.05, 0], [2.15, 0.1, 2.0]);
+        this.addPart(root, this.geoUnitBox, this.matWoodWarm, [0, 0.48, 0.34], [1.78, 0.84, 0.72]);
         for (const [px, pz] of [
-          [-0.8, -0.6],
-          [0.8, -0.6],
-          [-0.8, 0.65],
-          [0.8, 0.65],
+          [-0.82, -0.62],
+          [0.82, -0.62],
+          [-0.82, 0.66],
+          [0.82, 0.66],
         ] as const) {
-          this.addPart(root, this.geoUnitBox, this.matWoodDark, [px, 1.0, pz], [0.14, 1.9, 0.14]);
+          this.addPart(root, this.geoUnitBox, this.matWoodDark, [px, 1.04, pz], [0.13, 1.96, 0.13]);
         }
-        // Classic red & cream striped awning
-        for (let i = 0; i < 5; i += 1) {
-          const mat = i % 2 === 0 ? this.matAwningRed : this.matAwningCream;
-          this.addPart(
-            root,
-            this.geoUnitBox,
-            mat,
-            [-0.72 + i * 0.36, 1.94, 0.05],
-            [0.36, 0.14, 1.65],
-            [0.18, 0, 0],
-          );
-        }
-        this.addPart(root, this.geoUnitBox, this.matGold, [-0.35, 1.0, 0.35], [0.32, 0.26, 0.32]);
         this.addPart(
           root,
           this.geoUnitBox,
-          this.matWoodDark,
-          [0.35, 1.0, 0.35],
-          [0.36, 0.26, 0.32],
+          this.matAwningStriped,
+          [0, 2.02, 0.04],
+          [1.98, 0.12, 1.72],
+          [0.18, 0, 0],
         );
+        this.addPart(
+          root,
+          this.geoUnitCyl,
+          this.matWoodDark,
+          [-0.55, 0.36, -0.32],
+          [0.36, 0.52, 0.36],
+        );
+        this.addPart(
+          root,
+          this.geoUnitBox,
+          this.matCanvas,
+          [0.46, 0.34, -0.34],
+          [0.48, 0.44, 0.42],
+        );
+        this.addPart(root, this.geoUnitBox, this.matGold, [-0.34, 1.02, 0.34], [0.32, 0.24, 0.3]);
         rec.lockBadge = this.addPart(
           root,
           this.geoOcta,
           this.matGold,
-          [0, 1.35, 0.78],
+          [0, 1.42, 0.78],
           [0.2, 0.24, 0.12],
           undefined,
           false,
@@ -1168,45 +1342,104 @@ export class StructureRenderer {
         break;
       }
       case 'market_hall': {
-        this.addPart(root, this.geoUnitBox, this.matStoneLight, [0, 0.2, 0], [2.2, 0.4, 2.2]);
-        for (const [px, pz] of [
-          [-0.88, -0.88],
-          [0, -0.88],
-          [0.88, -0.88],
-          [-0.88, 0.88],
-          [0, 0.88],
-          [0.88, 0.88],
-        ] as const) {
+        // Grand Medieval Guildhall & Market Exchange (Anno 1800 / Manor Lords centerpiece!)
+        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.08, 0], [3.35, 0.16, 3.1]);
+        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.3, 0], [2.85, 0.32, 2.55]);
+        this.addPart(
+          root,
+          this.geoUnitBox,
+          this.matStoneLight,
+          [0, 0.98, -0.18],
+          [2.45, 1.12, 1.75],
+        );
+        for (const px of [-1.1, -0.38, 0.38, 1.1]) {
           this.addPart(
             root,
             this.geoUnitCyl,
             this.matStoneLight,
-            [px, 1.25, pz],
-            [0.26, 1.75, 0.26],
+            [px, 1.02, 1.02],
+            [0.24, 1.16, 0.24],
           );
         }
-        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 2.18, 0], [2.32, 0.24, 2.32]);
+        this.addPart(root, this.geoUnitBox, this.matHalfTimber, [0, 2.02, 0], [2.78, 1.08, 2.38]);
+        for (const wx of [-0.78, 0, 0.78]) {
+          this.addPart(
+            root,
+            this.geoUnitBox,
+            this.matWindowGlow,
+            [wx, 2.04, 1.21],
+            [0.38, 0.48, 0.06],
+            undefined,
+            false,
+          );
+          this.addPart(
+            root,
+            this.geoUnitBox,
+            this.matWindowGlow,
+            [wx, 2.04, -1.21],
+            [0.38, 0.48, 0.06],
+            undefined,
+            false,
+          );
+        }
+        this.addPart(
+          root,
+          this.geoGableRoof,
+          this.matTerracotta,
+          [0, 2.52, 0],
+          [3.16, 1.45, 2.72],
+          [0, Math.PI / 2, 0],
+        );
+        this.addPart(root, this.geoUnitBox, this.matStoneLight, [0, 4.18, 0], [0.68, 0.85, 0.68]);
         this.addPart(
           root,
           this.geoUnitCone,
-          this.matTerracotta,
-          [0, 2.86, 0],
-          [2.8, 1.15, 2.8],
+          this.matRoofSlate,
+          [0, 4.98, 0],
+          [0.95, 0.88, 0.95],
           [0, Math.PI / 4, 0],
         );
-        this.addPart(root, this.geoOcta, this.matGold, [0, 3.65, 0], [0.46, 0.56, 0.46]);
+        this.addPart(
+          root,
+          this.geoOcta,
+          this.matGold,
+          [0, 5.56, 0],
+          [0.26, 0.36, 0.26],
+          undefined,
+          false,
+        );
+        this.addPart(
+          root,
+          this.geoUnitBox,
+          this.matAwningRed,
+          [-1.25, 1.98, 1.24],
+          [0.24, 0.78, 0.04],
+          undefined,
+          false,
+        );
+        this.addPart(
+          root,
+          this.geoUnitBox,
+          this.matAwningRed,
+          [1.25, 1.98, 1.24],
+          [0.24, 0.78, 0.04],
+          undefined,
+          false,
+        );
         break;
       }
       case 'price_board': {
-        this.addPart(root, this.geoUnitBox, this.matWoodDark, [-0.55, 0.88, 0], [0.14, 1.75, 0.14]);
-        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0.55, 0.88, 0], [0.14, 1.75, 0.14]);
-        this.addPart(root, this.geoUnitBox, this.matSlateBoard, [0, 1.28, 0], [1.38, 0.96, 0.12]);
+        // Roofed Town Crier's Market Quotation Kiosk
+        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.05, 0], [1.75, 0.1, 1.0]);
+        this.addPart(root, this.geoUnitBox, this.matWoodDark, [-0.62, 0.95, 0], [0.14, 1.85, 0.14]);
+        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0.62, 0.95, 0], [0.14, 1.85, 0.14]);
+        this.addPart(root, this.geoUnitBox, this.matSlateBoard, [0, 1.32, 0], [1.38, 0.98, 0.12]);
         this.addPart(
           root,
           this.geoUnitBox,
           this.matGold,
-          [0, 1.5, 0.08],
-          [0.95, 0.08, 0.03],
+          [0, 1.54, 0.08],
+          [0.96, 0.08, 0.03],
           undefined,
           false,
         );
@@ -1214,8 +1447,8 @@ export class StructureRenderer {
           root,
           this.geoUnitBox,
           this.matAwningCream,
-          [0, 1.28, 0.08],
-          [0.85, 0.07, 0.03],
+          [0, 1.3, 0.08],
+          [0.88, 0.07, 0.03],
           undefined,
           false,
         );
@@ -1223,74 +1456,147 @@ export class StructureRenderer {
           root,
           this.geoUnitBox,
           this.matAwningCream,
-          [0, 1.06, 0.08],
-          [0.76, 0.07, 0.03],
+          [0, 1.08, 0.08],
+          [0.78, 0.07, 0.03],
           undefined,
           false,
         );
-        this.addPart(root, this.geoUnitBox, this.matRoofTimber, [0, 1.84, 0], [1.56, 0.16, 0.36]);
+        this.addPart(
+          root,
+          this.geoGableRoof,
+          this.matRoofTimber,
+          [0, 1.86, 0],
+          [0.64, 0.36, 1.72],
+          [0, Math.PI / 2, 0],
+        );
         break;
       }
       case 'bank': {
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.24, 0], [2.1, 0.48, 2.0]);
-        this.addPart(root, this.geoUnitBox, this.matStoneLight, [0, 1.18, -0.1], [1.85, 1.48, 1.5]);
-        for (const px of [-0.72, -0.26, 0.26, 0.72]) {
+        // Fortified Florentine / Hanseatic Stone Merchant Bank with classical colonnade & gilded crest
+        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.07, 0], [2.95, 0.14, 2.75]);
+        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.34, 0], [2.52, 0.44, 2.32]);
+        this.addPart(
+          root,
+          this.geoUnitBox,
+          this.matStoneLight,
+          [0, 1.48, -0.14],
+          [2.32, 1.88, 1.86],
+        );
+        for (const px of [-0.92, -0.34, 0.34, 0.92]) {
           this.addPart(
             root,
             this.geoUnitCyl,
-            this.matAwningCream,
-            [px, 1.2, 0.82],
-            [0.22, 1.48, 0.22],
+            this.matStoneLight,
+            [px, 1.45, 0.96],
+            [0.24, 1.82, 0.24],
           );
         }
-        this.addPart(root, this.geoUnitBox, this.matIron, [0, 0.95, 0.66], [0.56, 1.02, 0.12]);
+        this.addPart(root, this.geoUnitBox, this.matIron, [0, 1.15, 0.81], [0.64, 1.18, 0.12]);
+        this.addPart(
+          root,
+          this.geoUnitBox,
+          this.matWindowGlow,
+          [-0.74, 1.72, 0.81],
+          [0.34, 0.44, 0.06],
+          undefined,
+          false,
+        );
+        this.addPart(
+          root,
+          this.geoUnitBox,
+          this.matWindowGlow,
+          [0.74, 1.72, 0.81],
+          [0.34, 0.44, 0.06],
+          undefined,
+          false,
+        );
+        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 2.48, 0.04], [2.56, 0.2, 2.34]);
+        this.addPart(
+          root,
+          this.geoGableRoof,
+          this.matRoofSlate,
+          [0, 2.58, 0.02],
+          [2.58, 1.12, 2.36],
+        );
         const bankBannerMat = new THREE.MeshStandardMaterial({
-          color: s.insolvent ? 0xd93838 : 0xd4a437,
-          emissive: s.insolvent ? 0x991b1b : 0x523b08,
+          color: s.insolvent ? 0xc92a2a : 0xdba948,
+          emissive: s.insolvent ? 0x8a1515 : 0x5c400a,
           emissiveIntensity: s.insolvent ? 1.1 : 0.35,
-          flatShading: true,
-          roughness: 0.4,
+          metalness: 0.78,
+          roughness: 0.28,
         });
         this.addPart(
           root,
-          this.geoUnitCone,
+          this.geoUnitCyl,
           bankBannerMat,
-          [0, 2.38, 0.05],
-          [2.42, 0.92, 2.25],
-          [0, Math.PI / 4, 0],
+          [0, 3.04, 1.24],
+          [0.58, 0.12, 0.58],
+          [Math.PI / 2, 0, 0],
         );
         rec.bankBannerMat = bankBannerMat;
         rec.lockBadge = this.addPart(
           root,
           this.geoOcta,
           this.matGold,
-          [0, 1.72, 0.94],
-          [0.24, 0.28, 0.16],
+          [0, 1.92, 1.1],
+          [0.22, 0.26, 0.14],
           undefined,
           false,
         );
         break;
       }
       case 'treasury': {
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.22, 0], [2.05, 0.44, 2.05]);
-        this.addPart(root, this.geoUnitBox, this.matIron, [0, 1.18, 0], [1.84, 1.56, 1.84]);
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 2.06, 0], [2.0, 0.28, 2.0]);
-        // Armored vault wheel door
+        // Citadel Stone Keep Vault with crenellated battlements, four corner turrets & royal vault wheel
+        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.07, 0], [2.85, 0.14, 2.85]);
+        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.38, 0], [2.42, 0.52, 2.42]);
+        this.addPart(root, this.geoUnitBox, this.matStoneLight, [0, 1.56, 0], [2.14, 1.92, 2.14]);
+        for (const [tx, tz] of [
+          [-1.02, -1.02],
+          [1.02, -1.02],
+          [-1.02, 1.02],
+          [1.02, 1.02],
+        ] as const) {
+          this.addPart(
+            root,
+            this.geoUnitCyl,
+            this.matStoneDark,
+            [tx, 1.72, tz],
+            [0.58, 2.55, 0.58],
+          );
+          this.addPart(
+            root,
+            this.geoUnitCone,
+            this.matRoofSlate,
+            [tx, 3.35, tz],
+            [0.72, 0.78, 0.72],
+          );
+        }
+        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 2.62, 0], [2.26, 0.24, 2.26]);
+        this.addPart(root, this.geoUnitBox, this.matIron, [0, 1.15, 1.08], [0.78, 1.24, 0.12]);
         this.addPart(
           root,
           this.geoUnitCyl,
           this.matGold,
-          [0, 1.08, 0.94],
-          [0.76, 0.12, 0.76],
+          [0, 1.15, 1.16],
+          [0.58, 0.1, 0.58],
           [Math.PI / 2, 0, 0],
         );
-        this.addPart(root, this.geoUnitBox, this.matGold, [0, 2.38, 0], [0.65, 0.4, 0.65]);
+        this.addPart(root, this.geoUnitCyl, this.matIron, [0, 3.25, 0], [0.06, 1.1, 0.06]);
+        this.addPart(
+          root,
+          this.geoUnitBox,
+          this.matGold,
+          [0.34, 3.56, 0],
+          [0.68, 0.34, 0.05],
+          undefined,
+          false,
+        );
         rec.lockBadge = this.addPart(
           root,
           this.geoOcta,
           this.matGold,
-          [0.7, 1.65, 0.96],
-          [0.22, 0.26, 0.14],
+          [0.62, 1.88, 1.12],
+          [0.2, 0.24, 0.12],
           undefined,
           false,
         );
@@ -1333,15 +1639,9 @@ export class StructureRenderer {
       if (rec.flameInner) rec.flameInner.visible = isLit;
     }
 
-    if (
-      rec.blueprint === 'boundary_stone' &&
-      rec.territoryMat &&
-      rec.territoryDiscMat &&
-      rec.steleRuneMat
-    ) {
+    if (rec.blueprint === 'boundary_stone' && rec.territoryLineMat && rec.steleRuneMat) {
       const c = new THREE.Color(tribeColor);
-      rec.territoryMat.color.copy(c);
-      rec.territoryDiscMat.color.copy(c);
+      rec.territoryLineMat.color.copy(c);
       rec.steleRuneMat.color.copy(c);
       rec.steleRuneMat.emissive.copy(c);
     }
@@ -1363,12 +1663,12 @@ export class StructureRenderer {
 
     if (rec.hpBarBg && rec.hpBarFill && rec.hpFillMat) {
       const ratio = s.maxHp > 0 ? Math.max(0, Math.min(1, s.hp / s.maxHp)) : 1;
-      const show = ratio < 0.99;
+      const show = ratio < 0.65;
       rec.hpBarBg.visible = show;
       if (show) {
         rec.hpBarFill.scale.x = Math.max(0.02, ratio);
         rec.hpBarFill.position.x = -(1 - ratio) * 0.71;
-        rec.hpFillMat.color.setHex(ratio > 0.5 ? 0x4ade80 : ratio > 0.25 ? 0xfbbf24 : 0xf87171);
+        rec.hpFillMat.color.setHex(ratio > 0.5 ? 0xfbbf24 : 0xf87171);
       }
     }
   }

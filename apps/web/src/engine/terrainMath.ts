@@ -14,10 +14,13 @@ export function fordTileKey(gx: number, gz: number): string {
 
 /**
  * Builds a `(gridSize + 1) x (gridSize + 1)` vertex height grid from `TerrainSummary`.
- * River tiles stay carved beneath the water plane (`y = -0.22`) while fords sit cleanly above it (`+0.08`).
+ * - Interior gameplay tiles match server heights faithfully so every citizen & building stands flush.
+ * - River tiles carve cleanly below the water plane (`-0.82`) while bridge fords sit gently above (`+0.12`).
+ * - The outermost 4.5-tile coastal perimeter tapers smoothly below sea level with organic fBm bays
+ *   and sandy headlands, eliminating any sharp square slab edges.
  */
 export function buildTerrainHeightSampler(terrain: TerrainSummary): TerrainHeightSampler {
-  const { gridSize, tileSize, heights, biomes, fords } = terrain;
+  const { gridSize, tileSize, heights, biomes, fords, seed } = terrain;
   const stride = gridSize + 1;
   const vertexHeights = new Float32Array(stride * stride);
   const fordKeySet = new Set<string>(fords.map((f) => fordTileKey(f.gx, f.gz)));
@@ -29,13 +32,12 @@ export function buildTerrainHeightSampler(terrain: TerrainSummary): TerrainHeigh
     const h = heights[idx] ?? 0;
     const b = biomes[idx];
     if (b === 'river') {
-      return -0.78;
+      return -0.82;
     }
     if (fordKeySet.has(fordTileKey(cx, cz))) {
-      return 0.08;
+      return 0.12;
     }
-    // Scale heights gently so highland peaks read dramatically without obscuring visibility
-    return h * 0.85;
+    return h * 0.92;
   };
 
   for (let vz = 0; vz <= gridSize; vz += 1) {
@@ -61,8 +63,26 @@ export function buildTerrainHeightSampler(terrain: TerrainSummary): TerrainHeigh
 
       let h = count > 0 ? sum / count : 0;
       if (riverCount === count && count > 0) {
-        h = -0.78;
+        h = -0.82;
       }
+
+      // Organic coastal peninsula taper on full-size continents (smooth natural coves & beaches)
+      if (gridSize >= 16) {
+        const edgeDist = Math.min(vx, vz, gridSize - vx, gridSize - vz);
+        const coastWave =
+          Math.sin(vx * 0.24 + seed * 0.01) * 0.85 +
+          Math.cos(vz * 0.27 - seed * 0.013) * 0.85 +
+          Math.sin((vx + vz) * 0.16) * 0.55;
+        const effectiveEdge = edgeDist + coastWave * 0.65;
+        if (edgeDist === 0) {
+          h = -1.25;
+        } else if (effectiveEdge < 4.2) {
+          const t = Math.max(0, Math.min(1, effectiveEdge / 4.2));
+          const smooth = t * t * (3 - 2 * t);
+          h = -1.25 * (1 - smooth) + h * smooth;
+        }
+      }
+
       vertexHeights[vz * stride + vx] = h;
     }
   }
@@ -77,9 +97,7 @@ export function buildTerrainHeightSampler(terrain: TerrainSummary): TerrainHeigh
 }
 
 /**
- * Samples the exact faceted triangle-plane surface elevation matching `TerrainMesh` at world `(x, z)`.
- * Matches the quad diagonal split `(x0,z0)-(x0,z1)-(x1,z0)` (`tx + tz <= 1`) and
- * `(x1,z0)-(x0,z1)-(x1,z1)` (`tx + tz > 1`) with zero saddle-point error on steep slopes.
+ * Samples the exact triangulated surface elevation matching `TerrainMesh` at world `(x, z)`.
  */
 export function sampleTerrainHeight(
   sampler: TerrainHeightSampler | null,
