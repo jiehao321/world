@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import {
   WORLD_HALF_EXTENT,
   type DayPhase,
@@ -10,25 +14,33 @@ import {
 } from '@world/shared';
 import { type SelectedEntity, type WorldState } from '../store/worldStore.js';
 import { AgentRenderer } from './AgentRenderer.js';
+import { AssetLibrary } from './AssetLibrary.js';
 import { disposeMaterial } from './dispose.js';
 import { InputPicker } from './InputPicker.js';
-import { createMedievalTexturePack, type MedievalTexturePack } from './MedievalTextures.js';
 import { StructureRenderer } from './StructureRenderer.js';
 import { TerrainMesh } from './TerrainMesh.js';
+
+export type CameraMode = 'fps' | 'spectate_tps' | 'spectate_fps' | 'overview';
+
+export interface LookAtTarget {
+  readonly entity: SelectedEntity;
+  readonly distance: number;
+}
+
+export interface CameraTelemetry {
+  readonly mode: CameraMode;
+  readonly isFlying: boolean;
+  readonly pointerLocked: boolean;
+  readonly yawDeg: number;
+  readonly altitude: number;
+  readonly lookAt: LookAtTarget | null;
+}
 
 export interface WorldSceneCallbacks {
   onSelectEntity?: (entity: SelectedEntity | null) => void;
   onFollowStopped?: () => void;
+  onCameraTelemetry?: (telemetry: CameraTelemetry) => void;
   onWebglFallback?: (reason: string) => void;
-}
-
-interface FlyToAnimation {
-  startTarget: THREE.Vector3;
-  endTarget: THREE.Vector3;
-  startPos: THREE.Vector3;
-  endPos: THREE.Vector3;
-  elapsed: number;
-  duration: number;
 }
 
 interface AtmospherePreset {
@@ -44,102 +56,84 @@ interface AtmospherePreset {
   starOpacity: number;
   cloudTint: THREE.Color;
   nightMix: number;
+  hdriIntensity: number;
+  envIntensity: number;
 }
 
 const ATMOSPHERE_BY_PHASE: Record<DayPhase, AtmospherePreset> = {
   dawn: {
-    skyZenith: new THREE.Color(0x4a6b94),
-    skyHorizon: new THREE.Color(0xf6be8c),
-    fog: new THREE.Color(0xe3bfa0),
-    fogDensity: 0.0034,
-    hemiSky: new THREE.Color(0xffe1c2),
-    hemiGround: new THREE.Color(0x635743),
-    hemiIntensity: 1.08,
-    sunColor: new THREE.Color(0xffc982),
-    sunIntensity: 2.15,
-    starOpacity: 0.1,
-    cloudTint: new THREE.Color(0xffead4),
+    skyZenith: new THREE.Color(0x3a648c),
+    skyHorizon: new THREE.Color(0xf3c296),
+    fog: new THREE.Color(0xdcc7b0),
+    fogDensity: 0.0046,
+    hemiSky: new THREE.Color(0xffe7cb),
+    hemiGround: new THREE.Color(0x3a4d46),
+    hemiIntensity: 1.05,
+    sunColor: new THREE.Color(0xffcd8a),
+    sunIntensity: 2.35,
+    starOpacity: 0.08,
+    cloudTint: new THREE.Color(0xffe9d2),
     nightMix: 0.14,
+    hdriIntensity: 0.88,
+    envIntensity: 0.78,
   },
   day: {
-    skyZenith: new THREE.Color(0x3a73ad),
-    skyHorizon: new THREE.Color(0xdbe5e2),
-    fog: new THREE.Color(0xcfd9d6),
-    fogDensity: 0.0028,
-    hemiSky: new THREE.Color(0xf0f6fa),
-    hemiGround: new THREE.Color(0x6c6348),
+    skyZenith: new THREE.Color(0x3172a8),
+    skyHorizon: new THREE.Color(0xd3e6e4),
+    fog: new THREE.Color(0xc2dbd8),
+    fogDensity: 0.0042,
+    hemiSky: new THREE.Color(0xeef8fa),
+    hemiGround: new THREE.Color(0x3d5549),
     hemiIntensity: 1.15,
-    sunColor: new THREE.Color(0xfff0cc),
-    sunIntensity: 2.3,
+    sunColor: new THREE.Color(0xfff1d2),
+    sunIntensity: 2.5,
     starOpacity: 0,
-    cloudTint: new THREE.Color(0xfcf9f2),
+    cloudTint: new THREE.Color(0xf4f9fa),
     nightMix: 0,
+    hdriIntensity: 1.02,
+    envIntensity: 0.88,
   },
   dusk: {
-    skyZenith: new THREE.Color(0x323f68),
-    skyHorizon: new THREE.Color(0xea9158),
-    fog: new THREE.Color(0xc98b6c),
-    fogDensity: 0.0038,
-    hemiSky: new THREE.Color(0xffbd8a),
-    hemiGround: new THREE.Color(0x4e3f3c),
-    hemiIntensity: 0.98,
-    sunColor: new THREE.Color(0xff9b54),
-    sunIntensity: 1.95,
-    starOpacity: 0.22,
-    cloudTint: new THREE.Color(0xffcdb0),
-    nightMix: 0.28,
+    skyZenith: new THREE.Color(0x28385e),
+    skyHorizon: new THREE.Color(0xe5965c),
+    fog: new THREE.Color(0xc48f70),
+    fogDensity: 0.0049,
+    hemiSky: new THREE.Color(0xffbe88),
+    hemiGround: new THREE.Color(0x36323a),
+    hemiIntensity: 0.96,
+    sunColor: new THREE.Color(0xff9a52),
+    sunIntensity: 2.1,
+    starOpacity: 0.25,
+    cloudTint: new THREE.Color(0xffcca8),
+    nightMix: 0.3,
+    hdriIntensity: 0.72,
+    envIntensity: 0.65,
   },
   night: {
-    skyZenith: new THREE.Color(0x13233d),
-    skyHorizon: new THREE.Color(0x2d4869),
-    fog: new THREE.Color(0x233b57),
-    fogDensity: 0.0042,
-    hemiSky: new THREE.Color(0x8eb8e8),
-    hemiGround: new THREE.Color(0x303e4d),
-    hemiIntensity: 0.94,
-    sunColor: new THREE.Color(0xc8e0ff),
-    sunIntensity: 1.28,
-    starOpacity: 0.9,
-    cloudTint: new THREE.Color(0x6b82a1),
-    nightMix: 0.64,
+    skyZenith: new THREE.Color(0x0c1a2e),
+    skyHorizon: new THREE.Color(0x1e3852),
+    fog: new THREE.Color(0x162b40),
+    fogDensity: 0.0054,
+    hemiSky: new THREE.Color(0x7caad8),
+    hemiGround: new THREE.Color(0x1c2b36),
+    hemiIntensity: 0.86,
+    sunColor: new THREE.Color(0xbce0ff),
+    sunIntensity: 1.25,
+    starOpacity: 0.92,
+    cloudTint: new THREE.Color(0x526b82),
+    nightMix: 0.68,
+    hdriIntensity: 0.2,
+    envIntensity: 0.35,
   },
 };
 
-const BLIZZARD_FOG_COLOR = new THREE.Color(0xc5d8e8);
-const RAIN_FOG_COLOR = new THREE.Color(0x546b82);
-const SNOW_PARTICLE_COUNT = 1400;
-const RAIN_STREAK_COUNT = 650;
-const STAR_COUNT = 380;
-const CLOUD_COUNT = 16;
-
-const SKY_VERTEX_SHADER = /* glsl */ `
-  varying vec3 vWorldDirection;
-  void main() {
-    vec4 wp = modelMatrix * vec4(position, 1.0);
-    vWorldDirection = normalize(wp.xyz);
-    gl_Position = projectionMatrix * viewMatrix * wp;
-  }
-`;
-
-const SKY_FRAGMENT_SHADER = /* glsl */ `
-  uniform vec3 uZenithColor;
-  uniform vec3 uHorizonColor;
-  uniform vec3 uSunDir;
-  uniform vec3 uSunGlowColor;
-  varying vec3 vWorldDirection;
-
-  void main() {
-    float h = clamp(vWorldDirection.y, 0.0, 1.0);
-    float grad = sqrt(h);
-    vec3 col = mix(uHorizonColor, uZenithColor, grad);
-    float sunAmt = max(dot(normalize(vWorldDirection), normalize(uSunDir)), 0.0);
-    float s2 = sunAmt * sunAmt;
-    float s4 = s2 * s2;
-    float s16 = s4 * s4 * s4 * s4;
-    col += uSunGlowColor * (s16 * 0.42 + s16 * s16 * s16 * 0.65);
-    gl_FragColor = vec4(col, 1.0);
-  }
-`;
+const BLIZZARD_FOG_COLOR = new THREE.Color(0xc4d9e6);
+const RAIN_FOG_COLOR = new THREE.Color(0x4d677a);
+const SNOW_PARTICLE_COUNT = 1200;
+const RAIN_STREAK_COUNT = 600;
+const SPIRIT_MOTE_COUNT = 240;
+const STAR_COUNT = 420;
+const EYE_HEIGHT = 1.82;
 
 function isSoftwareWebGL(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
   try {
@@ -159,61 +153,65 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
-interface CloudPuffInstance {
-  cloudIdx: number;
-  offsetX: number;
-  offsetY: number;
-  offsetZ: number;
-  scaleX: number;
-  scaleY: number;
-  scaleZ: number;
+function shortestAngleDelta(from: number, to: number): number {
+  let diff = ((to - from + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return diff;
 }
 
-interface CloudEntry {
-  x: number;
-  z: number;
-  speed: number;
-  baseY: number;
-  phase: number;
+function findTaggedEntity(obj: THREE.Object3D | null): SelectedEntity | null {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    const kind = cur.userData?.entityKind as SelectedEntity['kind'] | undefined;
+    const id = cur.userData?.entityId as string | undefined;
+    if (kind && id) {
+      return { kind, id };
+    }
+    cur = cur.parent;
+  }
+  return null;
 }
 
 /**
- * Independent 60fps Three.js wilderness renderer (ZERO React imports).
- * Features painterly atmospheric sky dome, drifting low-poly clouds, warm cinematic lighting,
- * OrbitControls + WASD + smooth focus/follow camera, weather particles, and strict `.dispose()`.
+ * Independent 60fps Three.js Chinese Xianxia Open-World Renderer (`《凡人修仙传》` inspired, ZERO React imports).
+ * Features:
+ * - Real CC0 1K Sky HDRI + PMREM IBL reflections & ACESFilmic tone mapping
+ * - Hardware-GPU `EffectComposer` + `UnrealBloomPass` + `OutputPass` (cleanly bypassed on SwiftShader)
+ * - PUBG-style First-Person Free-Roam (`WASD` + drag/PointerLock look + Jump + `F` 3D Sword-Flight),
+ *   Over-the-Shoulder Cultivator Spectate (`spectate_tps`), 1st-Person Cultivator Eye POV (`spectate_fps`),
+ *   and High-Altitude Overview (`overview`)
+ * - Center-reticle look-at entity raycaster & throttled compass telemetry
  */
 export class WorldScene {
   private readonly container: HTMLElement;
   private readonly callbacks: WorldSceneCallbacks;
 
   private renderer: THREE.WebGLRenderer | null = null;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls | null = null;
   private picker: InputPicker | null = null;
   private resizeObserver: ResizeObserver | null = null;
 
+  private readonly assets = new AssetLibrary();
   private readonly terrainMesh = new TerrainMesh();
   private readonly structureRenderer = new StructureRenderer();
   private readonly agentRenderer = new AgentRenderer();
-  private texPack: MedievalTexturePack | null = null;
 
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly sunLight: THREE.DirectionalLight;
   private readonly fog: THREE.FogExp2;
-  private readonly skyDome: THREE.Mesh;
-  private readonly skyMat: THREE.ShaderMaterial;
-  private readonly skyZenith = new THREE.Color(0x2f82cc);
-  private readonly skyHorizon = new THREE.Color(0xccebfa);
-  private readonly cloudInstanced: THREE.InstancedMesh;
-  private readonly cloudMat: THREE.MeshLambertMaterial;
-  private readonly clouds: CloudEntry[] = [];
-  private readonly cloudPuffs: CloudPuffInstance[] = [];
-  private readonly cloudDummy = new THREE.Object3D();
-  private softwareMode = false;
+  private readonly fallbackSkyColor = new THREE.Color(0x9bc4d1);
+  private readonly skySphere: THREE.Mesh;
+  private readonly skySphereMat: THREE.MeshBasicMaterial;
 
   private readonly starPoints: THREE.Points;
   private readonly starMat: THREE.PointsMaterial;
+  private readonly spiritMotes: THREE.Points;
+  private readonly spiritPositions: Float32Array;
+  private readonly spiritMat: THREE.PointsMaterial;
   private readonly snowPoints: THREE.Points;
   private readonly snowPositions: Float32Array;
   private readonly snowVelocities: Float32Array;
@@ -222,6 +220,11 @@ export class WorldScene {
   private readonly rainPositions: Float32Array;
   private readonly rainSpeeds: Float32Array;
   private readonly rainMat: THREE.LineBasicMaterial;
+
+  private softwareMode = false;
+  private hasHdriBackground = false;
+  private pendingInit: { payload: WorldInitPayload; state: WorldState } | null = null;
+  private terrainBuilt = false;
 
   private currentWorldTime: WorldTimeState = {
     tick: 0,
@@ -232,13 +235,32 @@ export class WorldScene {
     ambientTemp: 18,
   };
   private currentNightMix = 0;
-  private hasInitialFramed = false;
-  private defaultFocusX = -2;
-  private defaultFocusZ = 2;
+
+  // PUBG-style Camera State
+  private cameraMode: CameraMode = 'fps';
+  private isFlying = false;
+  private pointerLocked = false;
+  private followAgentId: string | null = null;
+  private fpsPos = new THREE.Vector3(0.4, 2.2, 42);
+  private fpsYaw = 0; // 0 = looking toward -Z (North, straight down 太南仙坊 avenue!)
+  private fpsPitch = 0.04;
+  private fpsVelY = 0;
+  private fpsGrounded = true;
+  private headBobPhase = 0;
+  private spectateYawOffset = 0;
+  private spectatePitch = 0.14;
+  private mouseLooking = false;
+  private lastMouseX = 0;
+  private lastMouseY = 0;
 
   private readonly pressedKeys = new Set<string>();
-  private flyAnim: FlyToAnimation | null = null;
-  private followAgentId: string | null = null;
+  private readonly centerRaycaster = new THREE.Raycaster();
+  private readonly centerNdc = new THREE.Vector2(0, 0);
+  private lastLookAt: LookAtTarget | null = null;
+  private lookAtCooldown = 0;
+  private telemetryCooldown = 0;
+  private lastTelemetrySig = '';
+
   private rafId: number | null = null;
   private softwareTimerId: number | null = null;
   private softwareFrameCounter = 0;
@@ -246,120 +268,75 @@ export class WorldScene {
   private elapsedSec = 0;
   private disposed = false;
 
+  private readonly tmpTargetFog = new THREE.Color();
+  private readonly tmpSkyTint = new THREE.Color();
   private readonly tmpForward = new THREE.Vector3();
   private readonly tmpRight = new THREE.Vector3();
-  private readonly tmpPan = new THREE.Vector3();
-  private readonly tmpFollowPos = new THREE.Vector3();
-  private readonly tmpFollowTarget = new THREE.Vector3();
-  private readonly tmpFollowDelta = new THREE.Vector3();
-  private readonly tmpTargetZenith = new THREE.Color();
-  private readonly tmpTargetHorizon = new THREE.Color();
-  private readonly tmpTargetFog = new THREE.Color();
-  private readonly tmpSunDir = new THREE.Vector3(0.5, 0.7, 0.3);
+  private readonly tmpMove = new THREE.Vector3();
+  private readonly tmpDesiredCam = new THREE.Vector3();
+  private readonly tmpDesiredLook = new THREE.Vector3();
+  private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
   constructor(container: HTMLElement, callbacks: WorldSceneCallbacks = {}) {
     this.container = container;
     this.callbacks = callbacks;
 
     this.scene = new THREE.Scene();
-    this.fog = new THREE.FogExp2(0xbcdcec, 0.0028);
+    this.scene.background = this.fallbackSkyColor;
+    this.fog = new THREE.FogExp2(0xc2dbd8, 0.0042);
     this.scene.fog = this.fog;
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.5, 580);
-    this.camera.position.set(-16, 22, 30);
+    // True AAA First-Person FOV (64 deg) for dramatic human-scale spatial presence
+    this.camera = new THREE.PerspectiveCamera(64, width / height, 0.25, 620);
+    this.camera.position.copy(this.fpsPos);
 
-    // Gradient sky dome
-    this.skyMat = new THREE.ShaderMaterial({
-      vertexShader: SKY_VERTEX_SHADER,
-      fragmentShader: SKY_FRAGMENT_SHADER,
+    // Direct equirectangular HDRI sky dome (zero cubemap prefilter cost; displays real Poly Haven sky photo!)
+    this.skySphereMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
       side: THREE.BackSide,
-      depthWrite: false,
       fog: false,
-      uniforms: {
-        uZenithColor: { value: this.skyZenith },
-        uHorizonColor: { value: this.skyHorizon },
-        uSunDir: { value: this.tmpSunDir },
-        uSunGlowColor: { value: new THREE.Color(0xffe8b6) },
-      },
+      depthWrite: false,
     });
-    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(320, 20, 12), this.skyMat);
-    this.skyDome.frustumCulled = false;
-    this.scene.add(this.skyDome);
+    this.skySphere = new THREE.Mesh(new THREE.SphereGeometry(440, 28, 18), this.skySphereMat);
+    this.skySphere.frustumCulled = false;
+    this.skySphere.visible = false;
+    this.scene.add(this.skySphere);
 
-    // Warm painterly wilderness lighting
-    this.hemiLight = new THREE.HemisphereLight(0xecf8ff, 0x617a4f, 1.18);
+    // Cinematic sunlit Xianxia lighting (bright hemisphere bounce + warm key sun + subtle cool rim fill)
+    this.hemiLight = new THREE.HemisphereLight(0xf4fbff, 0x5c7365, 1.48);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff6dc, 2.25);
-    this.sunLight.position.set(52, 62, 34);
+    this.sunLight = new THREE.DirectionalLight(0xfff1d2, 2.75);
+    this.sunLight.position.set(58, 66, 38);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(1024, 1024);
-    this.sunLight.shadow.camera.near = 10;
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.camera.near = 8;
     this.sunLight.shadow.camera.far = 220;
-    this.sunLight.shadow.camera.left = -72;
-    this.sunLight.shadow.camera.right = 72;
-    this.sunLight.shadow.camera.top = 72;
-    this.sunLight.shadow.camera.bottom = -72;
-    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.camera.left = -74;
+    this.sunLight.shadow.camera.right = 74;
+    this.sunLight.shadow.camera.top = 74;
+    this.sunLight.shadow.camera.bottom = -74;
+    this.sunLight.shadow.bias = -0.0004;
     this.sunLight.shadow.normalBias = 0.03;
     this.scene.add(this.sunLight);
-
-    // Drifting low-poly clouds (all puffs batched into 1 InstancedMesh draw call)
-    this.cloudMat = new THREE.MeshLambertMaterial({
-      color: 0xffffff,
-      flatShading: true,
-    });
-    for (let i = 0; i < CLOUD_COUNT; i += 1) {
-      const x = ((i * 37) % 240) - 120;
-      const z = ((i * 53) % 220) - 110;
-      const y = 30 + (i % 5) * 4.2;
-      this.clouds.push({
-        x,
-        z,
-        speed: 0.75 + (i % 4) * 0.35,
-        baseY: y,
-        phase: i * 1.3,
-      });
-      const puffs = 3 + (i % 3);
-      for (let p = 0; p < puffs; p += 1) {
-        const s = 2.4 + ((i * 7 + p * 3) % 5) * 0.55;
-        this.cloudPuffs.push({
-          cloudIdx: i,
-          offsetX: (p - (puffs - 1) * 0.5) * 2.8,
-          offsetY: (p % 2) * 0.55,
-          offsetZ: (((p * 3) % 3) - 1) * 0.9,
-          scaleX: s * 1.4,
-          scaleY: s * 0.62,
-          scaleZ: s,
-        });
-      }
-    }
-    const puffGeo = new THREE.DodecahedronGeometry(1, 0);
-    this.cloudInstanced = new THREE.InstancedMesh(puffGeo, this.cloudMat, this.cloudPuffs.length);
-    this.cloudInstanced.castShadow = false;
-    this.cloudInstanced.receiveShadow = false;
-    this.cloudInstanced.frustumCulled = false;
-    this.cloudInstanced.raycast = () => {};
-    this.updateCloudMatrices();
-    this.scene.add(this.cloudInstanced);
 
     // Night starfield
     const starPositions = new Float32Array(STAR_COUNT * 3);
     for (let i = 0; i < STAR_COUNT; i += 1) {
       const theta = (i * 2.3999632) % (Math.PI * 2);
-      const phi = Math.acos(0.16 + ((i * 0.6180339) % 0.8));
-      const r = 270;
+      const phi = Math.acos(0.14 + ((i * 0.6180339) % 0.82));
+      const r = 340;
       starPositions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
-      starPositions[i * 3 + 1] = r * Math.cos(phi) + 14;
+      starPositions[i * 3 + 1] = r * Math.cos(phi) + 18;
       starPositions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
     }
     const starGeo = new THREE.BufferGeometry();
     starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
     this.starMat = new THREE.PointsMaterial({
-      color: 0xeef5ff,
-      size: 1.8,
+      color: 0xeef6ff,
+      size: 1.9,
       transparent: true,
       opacity: 0,
       depthWrite: false,
@@ -368,12 +345,33 @@ export class WorldScene {
     this.starPoints = new THREE.Points(starGeo, this.starMat);
     this.scene.add(this.starPoints);
 
-    // Blizzard 3D snow particle system
+    // Floating Golden-Jade Ambient Spirit-Qi Motes (`天地灵气光尘`)
+    this.spiritPositions = new Float32Array(SPIRIT_MOTE_COUNT * 3);
+    for (let i = 0; i < SPIRIT_MOTE_COUNT; i += 1) {
+      this.spiritPositions[i * 3] = (Math.random() - 0.5) * 90;
+      this.spiritPositions[i * 3 + 1] = 0.8 + Math.random() * 14;
+      this.spiritPositions[i * 3 + 2] = (Math.random() - 0.5) * 90 + 18;
+    }
+    const spiritGeo = new THREE.BufferGeometry();
+    spiritGeo.setAttribute('position', new THREE.BufferAttribute(this.spiritPositions, 3));
+    this.spiritMat = new THREE.PointsMaterial({
+      color: 0xaefce4,
+      size: 0.22,
+      transparent: true,
+      opacity: 0.68,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.spiritMotes = new THREE.Points(spiritGeo, this.spiritMat);
+    this.spiritMotes.frustumCulled = false;
+    this.scene.add(this.spiritMotes);
+
+    // Blizzard snow particles
     this.snowPositions = new Float32Array(SNOW_PARTICLE_COUNT * 3);
     this.snowVelocities = new Float32Array(SNOW_PARTICLE_COUNT * 3);
     for (let i = 0; i < SNOW_PARTICLE_COUNT; i += 1) {
       this.snowPositions[i * 3] = (Math.random() - 0.5) * 145;
-      this.snowPositions[i * 3 + 1] = Math.random() * 46;
+      this.snowPositions[i * 3 + 1] = Math.random() * 44;
       this.snowPositions[i * 3 + 2] = (Math.random() - 0.5) * 145;
       this.snowVelocities[i * 3] = 8.5 + Math.random() * 5;
       this.snowVelocities[i * 3 + 1] = -(7 + Math.random() * 4.5);
@@ -383,9 +381,9 @@ export class WorldScene {
     snowGeo.setAttribute('position', new THREE.BufferAttribute(this.snowPositions, 3));
     this.snowMat = new THREE.PointsMaterial({
       color: 0xf4f9ff,
-      size: 0.56,
+      size: 0.5,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.88,
       depthWrite: false,
     });
     this.snowPoints = new THREE.Points(snowGeo, this.snowMat);
@@ -393,12 +391,12 @@ export class WorldScene {
     this.snowPoints.frustumCulled = false;
     this.scene.add(this.snowPoints);
 
-    // Rain streak particle system
+    // Rain streak lines
     this.rainPositions = new Float32Array(RAIN_STREAK_COUNT * 6);
     this.rainSpeeds = new Float32Array(RAIN_STREAK_COUNT);
     for (let i = 0; i < RAIN_STREAK_COUNT; i += 1) {
       const rx = (Math.random() - 0.5) * 140;
-      const ry = Math.random() * 44;
+      const ry = Math.random() * 42;
       const rz = (Math.random() - 0.5) * 140;
       this.rainPositions[i * 6] = rx;
       this.rainPositions[i * 6 + 1] = ry;
@@ -413,7 +411,7 @@ export class WorldScene {
     this.rainMat = new THREE.LineBasicMaterial({
       color: 0xbae6fd,
       transparent: true,
-      opacity: 0.45,
+      opacity: 0.42,
       depthWrite: false,
     });
     this.rainLines = new THREE.LineSegments(rainGeo, this.rainMat);
@@ -451,14 +449,15 @@ export class WorldScene {
     webgl.setPixelRatio(this.softwareMode ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     webgl.setSize(width, height);
     webgl.shadowMap.enabled = true;
-    webgl.shadowMap.type = THREE.PCFSoftShadowMap;
+    webgl.shadowMap.type = this.softwareMode ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
     if (this.softwareMode) {
-      // Keep silky PCFSoft shadows on software WebGL while updating shadow map periodically
+      this.sunLight.shadow.mapSize.set(512, 512);
       webgl.shadowMap.autoUpdate = false;
       webgl.shadowMap.needsUpdate = true;
     }
+    this.structureRenderer.initLightPool(this.softwareMode);
     webgl.toneMapping = THREE.ACESFilmicToneMapping;
-    webgl.toneMappingExposure = 1.22;
+    webgl.toneMappingExposure = 1.12;
     webgl.outputColorSpace = THREE.SRGBColorSpace;
     webgl.domElement.style.display = 'block';
     webgl.domElement.style.width = '100%';
@@ -467,17 +466,29 @@ export class WorldScene {
     this.container.appendChild(webgl.domElement);
     this.renderer = webgl;
 
+    // Hardware GPU post-processing pipeline (`UnrealBloomPass` for lanterns, flying swords & spirit crystals!)
+    if (!this.softwareMode) {
+      const composer = new EffectComposer(webgl);
+      composer.addPass(new RenderPass(this.scene, this.camera));
+      const bloom = new UnrealBloomPass(new THREE.Vector2(width, height), 0.34, 0.52, 0.88);
+      composer.addPass(bloom);
+      composer.addPass(new OutputPass());
+      this.composer = composer;
+      this.bloomPass = bloom;
+    }
+
+    // OrbitControls only enabled when user switches into 'overview' mode
     const controls = new OrbitControls(this.camera, webgl.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.minPolarAngle = 0.28;
-    controls.maxPolarAngle = 1.32;
-    controls.minDistance = 9;
-    controls.maxDistance = 110;
-    controls.target.set(-2, 0.8, 2);
-    controls.update();
+    controls.minPolarAngle = 0.2;
+    controls.maxPolarAngle = 1.38;
+    controls.minDistance = 8;
+    controls.maxDistance = 125;
+    controls.enabled = false;
     this.controls = controls;
 
+    // Click entity picker
     this.picker = new InputPicker(
       webgl.domElement,
       this.camera,
@@ -488,10 +499,47 @@ export class WorldScene {
         structures: this.structureRenderer.structuresGroup,
       },
       (entity) => {
+        if (this.pointerLocked) return;
         this.callbacks.onSelectEntity?.(entity);
       },
     );
 
+    // Load self-hosted CC0 HDRI + PBR textures + Mixamo rigged humanoid + cranes + photogrammetry rocks!
+    this.assets.loadAll(webgl, this.softwareMode, {
+      onTexturesReady: (sets) => {
+        this.structureRenderer.setPbrSets(sets, !this.softwareMode);
+        if (this.pendingInit && !this.terrainBuilt) {
+          this.buildWorldFromInit(this.pendingInit.payload, this.pendingInit.state);
+        }
+      },
+      onHdriReady: (envMap, backgroundTex) => {
+        if (envMap) {
+          this.scene.environment = envMap;
+          this.scene.environmentIntensity = 0.88;
+        }
+        // Display genuine 1K Poly Haven HDRI cloudscape directly on skySphere (zero cubemap overhead!)
+        this.skySphereMat.map = backgroundTex;
+        this.skySphereMat.needsUpdate = true;
+        this.skySphere.visible = true;
+        this.hasHdriBackground = true;
+      },
+      onCultivatorRigReady: (rig) => {
+        this.agentRenderer.setCultivatorRig(rig);
+      },
+      onCraneModelReady: (crane) => {
+        this.terrainMesh.applyCraneModel(crane);
+      },
+      onMossyRocksReady: (rocks) => {
+        this.terrainMesh.applyMossyRocks(rocks);
+      },
+    });
+
+    // PUBG-style mouse-look & PointerLock listeners
+    webgl.domElement.addEventListener('pointerdown', this.handleCanvasPointerDown);
+    webgl.domElement.addEventListener('dblclick', this.handleCanvasDoubleClick);
+    window.addEventListener('pointermove', this.handleWindowPointerMove);
+    window.addEventListener('pointerup', this.handleWindowPointerUp);
+    document.addEventListener('pointerlockchange', this.handlePointerLockChange);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleWindowBlur);
@@ -508,13 +556,13 @@ export class WorldScene {
 
     this.lastFrameMs = performance.now();
     if (this.softwareMode) {
-      // Let initial React HUD mount & paint cleanly before software WebGL shader compilation
+      // Let initial React HUD & WebSocket world_init paint cleanly before software WebGL shader compilation
       this.softwareTimerId = window.setTimeout(() => {
         this.softwareTimerId = null;
         if (!this.disposed) {
           this.rafId = window.requestAnimationFrame(this.animate);
         }
-      }, 120);
+      }, 750);
     } else {
       this.rafId = window.requestAnimationFrame(this.animate);
     }
@@ -522,18 +570,34 @@ export class WorldScene {
 
   applyWorldInit(payload: WorldInitPayload, state: WorldState): void {
     this.currentWorldTime = { ...payload.worldTime };
+    this.pendingInit = { payload, state };
     if (!this.renderer) return;
-    if (!this.texPack) {
-      this.texPack = createMedievalTexturePack(this.softwareMode ? 1 : 4);
-      this.structureRenderer.setTexturePack(this.texPack, !this.softwareMode);
+    if (this.assets.getPbrSets()) {
+      this.buildWorldFromInit(payload, state);
     }
+  }
+
+  private buildWorldFromInit(payload: WorldInitPayload, state: WorldState): void {
+    const pbrSets = this.assets.getPbrSets();
+    if (!pbrSets || !this.renderer) return;
+
+    this.terrainBuilt = true;
     this.terrainMesh.build(
       payload.terrain,
       state.resources.values(),
       state.structures.values(),
-      this.texPack,
+      pbrSets,
       this.softwareMode,
     );
+
+    const rocks = this.assets.getMossyRocks();
+    if (rocks) {
+      this.terrainMesh.applyMossyRocks(rocks);
+    }
+    const crane = this.assets.getCraneModel();
+    if (crane) {
+      this.terrainMesh.applyCraneModel(crane);
+    }
 
     const samplerFn = (x: number, z: number): number => this.terrainMesh.sampleHeight(x, z);
     this.structureRenderer.setHeightSampler(samplerFn);
@@ -547,43 +611,13 @@ export class WorldScene {
       this.renderer.shadowMap.needsUpdate = true;
     }
 
-    // Frame the grand medieval city-state plaza / bridgehead / civic cluster at an Anno-style 3/4 vista
-    if (!this.hasInitialFramed && this.controls) {
-      this.hasInitialFramed = true;
-      let fx = 0;
-      let fz = 0;
-      const structures = Array.from(state.structures.values());
-      const civicHeart = structures.find(
-        (s) =>
-          s.blueprint === 'market_hall' || s.blueprint === 'bank' || s.blueprint === 'treasury',
-      );
-      if (civicHeart) {
-        fx = civicHeart.x;
-        fz = civicHeart.z;
-      } else if (payload.terrain.fords.length > 0) {
-        const midFord = payload.terrain.fords[Math.floor(payload.terrain.fords.length / 2)]!;
-        const half = (payload.terrain.gridSize * payload.terrain.tileSize) / 2;
-        fx = (midFord.gx + 0.5) * payload.terrain.tileSize - half;
-        fz = (midFord.gz + 0.5) * payload.terrain.tileSize - half;
-      } else {
-        const awake = Array.from(state.agents.values()).filter((a) => a.status === 'awake');
-        if (awake[0]) {
-          fx = awake[0].x;
-          fz = awake[0].z;
-        }
-      }
-      this.defaultFocusX = fx;
-      this.defaultFocusZ = fz;
-      const gy = this.terrainMesh.sampleHeight(fx, fz);
-      this.controls.target.set(fx, gy + 1.1, fz - 1.5);
-      this.camera.position.set(fx - 15.5, gy + 14.2, fz + 23.5);
-      this.controls.update();
-    }
+    // Spawn 1st-person camera directly on the 太南仙坊 Mountain Gate arrival avenue!
+    this.placeAtArrivalVista();
   }
 
   applyWorldTick(payload: WorldTickPayload, state: WorldState): void {
     this.currentWorldTime = { ...payload.worldTime };
-    if (!this.renderer) return;
+    if (!this.renderer || !this.terrainBuilt) return;
 
     if (payload.resourcesDelta.length > 0) {
       this.terrainMesh.updateResourceAmounts(payload.resourcesDelta);
@@ -617,55 +651,191 @@ export class WorldScene {
     this.agentRenderer.setOwnedAgentIds(ids);
   }
 
-  setFollowAgent(agentId: string | null): void {
-    this.followAgentId = agentId;
+  getCameraMode(): CameraMode {
+    return this.cameraMode;
   }
 
-  flyTo(x: number, z: number, distance = 22): void {
-    if (!this.controls) return;
+  setCameraMode(mode: CameraMode, targetAgentId?: string | null): void {
+    if (targetAgentId !== undefined) {
+      this.followAgentId = targetAgentId;
+    }
+    if ((mode === 'spectate_tps' || mode === 'spectate_fps') && !this.followAgentId) {
+      this.cameraMode = 'fps';
+    } else {
+      this.cameraMode = mode;
+    }
+
+    if (this.cameraMode === 'overview') {
+      this.exitPointerLock();
+      this.isFlying = false;
+      this.agentRenderer.setFirstPersonHiddenAgent(null);
+      this.agentRenderer.setSpectatedAgent(null);
+      if (this.controls) {
+        const vista = this.terrainMesh.getArrivalVista();
+        this.controls.target.set(vista.lookAt.x, vista.lookAt.y, vista.lookAt.z + 3);
+        this.camera.position.set(vista.lookAt.x - 16, vista.lookAt.y + 18, vista.lookAt.z + 28);
+        this.camera.fov = 50;
+        this.camera.updateProjectionMatrix();
+        this.controls.enabled = true;
+        this.controls.update();
+      }
+    } else {
+      if (this.controls) {
+        this.controls.enabled = false;
+      }
+      this.camera.fov = this.cameraMode === 'spectate_fps' ? 72 : 64;
+      this.camera.updateProjectionMatrix();
+      this.agentRenderer.setFirstPersonHiddenAgent(
+        this.cameraMode === 'spectate_fps' ? this.followAgentId : null,
+      );
+      this.agentRenderer.setSpectatedAgent(
+        this.cameraMode === 'spectate_tps' || this.cameraMode === 'spectate_fps'
+          ? this.followAgentId
+          : null,
+      );
+      if (this.cameraMode === 'fps') {
+        this.followAgentId = null;
+      }
+    }
+    this.emitTelemetry(true);
+  }
+
+  cycleCameraMode(): void {
+    if (this.followAgentId) {
+      if (this.cameraMode === 'spectate_tps') {
+        this.setCameraMode('spectate_fps', this.followAgentId);
+      } else if (this.cameraMode === 'spectate_fps') {
+        this.setCameraMode('fps', null);
+        this.callbacks.onFollowStopped?.();
+      } else {
+        this.setCameraMode('spectate_tps', this.followAgentId);
+      }
+      return;
+    }
+    if (this.cameraMode === 'fps') {
+      this.setCameraMode('overview');
+    } else {
+      this.setCameraMode('fps');
+    }
+  }
+
+  toggleFlight(): void {
+    if (this.cameraMode !== 'fps') {
+      this.setCameraMode('fps', null);
+      this.callbacks.onFollowStopped?.();
+    }
+    this.isFlying = !this.isFlying;
+    if (
+      this.isFlying &&
+      this.fpsPos.y < this.terrainMesh.sampleHeight(this.fpsPos.x, this.fpsPos.z) + 4
+    ) {
+      this.fpsPos.y += 3.5;
+    }
+    this.fpsVelY = 0;
+    this.emitTelemetry(true);
+  }
+
+  requestPointerLock(): void {
+    if (!this.renderer) return;
+    if (this.cameraMode === 'overview') {
+      this.setCameraMode('fps', null);
+    }
+    try {
+      this.renderer.domElement.requestPointerLock?.();
+    } catch {
+      // Headless browsers may ignore PointerLock
+    }
+  }
+
+  exitPointerLock(): void {
+    if (document.pointerLockElement) {
+      try {
+        document.exitPointerLock?.();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  setFollowAgent(agentId: string | null): void {
+    this.followAgentId = agentId;
+    if (agentId) {
+      this.spectateYawOffset = 0;
+      this.spectatePitch = 0.14;
+      if (this.cameraMode !== 'spectate_fps') {
+        this.setCameraMode('spectate_tps', agentId);
+      } else {
+        this.agentRenderer.setFirstPersonHiddenAgent(agentId);
+        this.agentRenderer.setSpectatedAgent(agentId);
+      }
+    } else {
+      this.agentRenderer.setFirstPersonHiddenAgent(null);
+      this.agentRenderer.setSpectatedAgent(null);
+      if (this.cameraMode === 'spectate_tps' || this.cameraMode === 'spectate_fps') {
+        this.setCameraMode('fps', null);
+      }
+    }
+  }
+
+  flyTo(x: number, z: number, altitudeOffset = 0): void {
     this.followAgentId = null;
+    this.agentRenderer.setFirstPersonHiddenAgent(null);
 
-    const clampedX = Math.max(-WORLD_HALF_EXTENT + 4, Math.min(WORLD_HALF_EXTENT - 4, x));
-    const clampedZ = Math.max(-WORLD_HALF_EXTENT + 4, Math.min(WORLD_HALF_EXTENT - 4, z));
-    const groundY = this.terrainMesh.sampleHeight(clampedX, clampedZ);
-    const endTarget = new THREE.Vector3(clampedX, groundY + 0.9, clampedZ);
+    const cx = Math.max(-WORLD_HALF_EXTENT + 3, Math.min(WORLD_HALF_EXTENT - 3, x));
+    const cz = Math.max(-WORLD_HALF_EXTENT + 3, Math.min(WORLD_HALF_EXTENT - 3, z));
+    const gy = this.terrainMesh.sampleHeight(cx, cz);
 
-    const offset = this.camera.position.clone().sub(this.controls.target);
-    if (offset.lengthSq() < 1) {
-      offset.set(-10, 14, 18);
-    }
-    offset.normalize().multiplyScalar(Math.max(12, Math.min(72, distance)));
-    if (offset.y < 8) {
-      offset.y = Math.max(9.5, distance * 0.5);
+    if (this.cameraMode === 'overview' && this.controls) {
+      this.controls.target.set(cx, gy + 1.2, cz);
+      this.camera.position.set(cx - 12, gy + 15, cz + 18);
+      this.controls.update();
+      return;
     }
 
-    this.flyAnim = {
-      startTarget: this.controls.target.clone(),
-      endTarget,
-      startPos: this.camera.position.clone(),
-      endPos: endTarget.clone().add(offset),
-      elapsed: 0,
-      duration: 0.72,
-    };
+    // Teleport smoothly to street-level eye height facing the target spot!
+    const standZ = Math.min(WORLD_HALF_EXTENT - 2, cz + 6.5);
+    const standY = this.terrainMesh.sampleHeight(cx, standZ);
+    this.cameraMode = 'fps';
+    this.isFlying = altitudeOffset > 3;
+    this.fpsPos.set(cx, standY + EYE_HEIGHT + altitudeOffset, standZ);
+    this.fpsYaw = Math.atan2(cx - this.fpsPos.x, -(cz - this.fpsPos.z));
+    this.fpsPitch = -0.05;
+    this.fpsVelY = 0;
+    this.emitTelemetry(true);
   }
 
   resetCamera(): void {
     this.followAgentId = null;
-    if (!this.controls) return;
-    const gy = this.terrainMesh.sampleHeight(this.defaultFocusX, this.defaultFocusZ);
-    this.flyAnim = {
-      startTarget: this.controls.target.clone(),
-      endTarget: new THREE.Vector3(this.defaultFocusX, gy + 1.1, this.defaultFocusZ - 1.5),
-      startPos: this.camera.position.clone(),
-      endPos: new THREE.Vector3(this.defaultFocusX - 15.5, gy + 14.2, this.defaultFocusZ + 23.5),
-      elapsed: 0,
-      duration: 0.75,
-    };
+    this.agentRenderer.setFirstPersonHiddenAgent(null);
+    this.isFlying = false;
+    this.cameraMode = 'fps';
+    if (this.controls) {
+      this.controls.enabled = false;
+    }
+    this.camera.fov = 64;
+    this.camera.updateProjectionMatrix();
+    this.placeAtArrivalVista();
+    this.emitTelemetry(true);
+  }
+
+  private placeAtArrivalVista(): void {
+    const vista = this.terrainMesh.getArrivalVista();
+    this.fpsPos.copy(vista.pos);
+    const dx = vista.lookAt.x - vista.pos.x;
+    const dy = vista.lookAt.y - vista.pos.y;
+    const dz = vista.lookAt.z - vista.pos.z;
+    const horiz = Math.max(0.001, Math.hypot(dx, dz));
+    this.fpsYaw = Math.atan2(-dx, -dz);
+    this.fpsPitch = Math.atan2(dy, horiz);
+    this.camera.position.copy(this.fpsPos);
+    this.tmpEuler.set(this.fpsPitch, this.fpsYaw, 0, 'YXZ');
+    this.camera.quaternion.setFromEuler(this.tmpEuler);
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.exitPointerLock();
 
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
@@ -676,43 +846,51 @@ export class WorldScene {
       this.softwareTimerId = null;
     }
 
+    window.removeEventListener('pointermove', this.handleWindowPointerMove);
+    window.removeEventListener('pointerup', this.handleWindowPointerUp);
+    document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleWindowBlur);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     window.removeEventListener('resize', this.handleResize);
 
+    if (this.renderer) {
+      this.renderer.domElement.removeEventListener('pointerdown', this.handleCanvasPointerDown);
+      this.renderer.domElement.removeEventListener('dblclick', this.handleCanvasDoubleClick);
+    }
+
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
-
     this.picker?.dispose();
     this.picker = null;
-
     this.controls?.dispose();
     this.controls = null;
 
     this.terrainMesh.dispose();
     this.structureRenderer.dispose();
     this.agentRenderer.dispose();
-    this.texPack?.dispose();
-    this.texPack = null;
+    this.assets.dispose();
 
     this.sunLight.dispose();
     this.hemiLight.dispose();
 
-    this.skyDome.geometry.dispose();
-    disposeMaterial(this.skyMat);
-
-    this.cloudInstanced.dispose();
-    this.cloudInstanced.geometry.dispose();
-    disposeMaterial(this.cloudMat);
+    this.skySphere.geometry.dispose();
+    disposeMaterial(this.skySphereMat);
 
     this.starPoints.geometry.dispose();
     disposeMaterial(this.starMat);
+    this.spiritMotes.geometry.dispose();
+    disposeMaterial(this.spiritMat);
     this.snowPoints.geometry.dispose();
     disposeMaterial(this.snowMat);
     this.rainLines.geometry.dispose();
     disposeMaterial(this.rainMat);
+
+    this.bloomPass?.dispose();
+    this.composer?.dispose();
+    this.bloomPass = null;
+    this.composer = null;
 
     if (this.renderer) {
       this.renderer.dispose();
@@ -732,24 +910,74 @@ export class WorldScene {
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(this.softwareMode ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height);
+    this.composer?.setSize(width, height);
+  };
+
+  private readonly handleCanvasPointerDown = (e: PointerEvent): void => {
+    if (this.cameraMode === 'overview') return;
+    if (e.button === 0 || e.button === 2) {
+      this.mouseLooking = true;
+      this.lastMouseX = e.clientX;
+      this.lastMouseY = e.clientY;
+    }
+  };
+
+  private readonly handleCanvasDoubleClick = (): void => {
+    if (this.cameraMode !== 'overview') {
+      this.requestPointerLock();
+    }
+  };
+
+  private readonly handleWindowPointerMove = (e: PointerEvent): void => {
+    if (this.cameraMode === 'overview') return;
+    let dx = 0;
+    let dy = 0;
+    if (this.pointerLocked) {
+      dx = e.movementX;
+      dy = e.movementY;
+    } else if (this.mouseLooking) {
+      dx = e.clientX - this.lastMouseX;
+      dy = e.clientY - this.lastMouseY;
+      this.lastMouseX = e.clientX;
+      this.lastMouseY = e.clientY;
+    } else {
+      return;
+    }
+
+    const sens = this.pointerLocked ? 0.0022 : 0.0034;
+    if (this.cameraMode === 'fps') {
+      this.fpsYaw -= dx * sens;
+      this.fpsPitch = Math.max(-1.28, Math.min(1.22, this.fpsPitch - dy * sens));
+    } else if (this.cameraMode === 'spectate_tps' || this.cameraMode === 'spectate_fps') {
+      this.spectateYawOffset -= dx * sens;
+      this.spectatePitch = Math.max(-0.55, Math.min(0.85, this.spectatePitch + dy * sens));
+    }
+  };
+
+  private readonly handleWindowPointerUp = (): void => {
+    this.mouseLooking = false;
+  };
+
+  private readonly handlePointerLockChange = (): void => {
+    this.pointerLocked = Boolean(
+      this.renderer && document.pointerLockElement === this.renderer.domElement,
+    );
+    this.emitTelemetry(true);
   };
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (isTypingTarget(event.target)) return;
     const key = event.key.toLowerCase();
-    if (
-      key === 'w' ||
-      key === 'a' ||
-      key === 's' ||
-      key === 'd' ||
-      key === 'arrowup' ||
-      key === 'arrowdown' ||
-      key === 'arrowleft' ||
-      key === 'arrowright'
-    ) {
-      this.pressedKeys.add(key);
-      this.flyAnim = null;
+    this.pressedKeys.add(key);
+
+    if (key === 'v') {
+      this.cycleCameraMode();
+    } else if (key === 'f') {
+      this.toggleFlight();
+    } else if (key === ' ' && this.cameraMode === 'fps' && !this.isFlying && this.fpsGrounded) {
+      this.fpsVelY = 6.2;
+      this.fpsGrounded = false;
     }
   };
 
@@ -759,11 +987,13 @@ export class WorldScene {
 
   private readonly handleWindowBlur = (): void => {
     this.pressedKeys.clear();
+    this.mouseLooking = false;
   };
 
   private readonly handleVisibilityChange = (): void => {
     if (document.hidden) {
       this.pressedKeys.clear();
+      this.mouseLooking = false;
     }
   };
 
@@ -776,250 +1006,338 @@ export class WorldScene {
     this.elapsedSec += dt;
 
     this.updateAtmosphere(dt);
-    this.updateClouds(dt);
-    this.updateWeatherParticles(dt, this.currentWorldTime.weather);
-    this.terrainMesh.update(dt, this.currentNightMix);
+    this.updateParticles(dt, this.currentWorldTime.weather);
+    this.terrainMesh.update(
+      dt,
+      this.currentNightMix,
+      ATMOSPHERE_BY_PHASE[this.currentWorldTime.phase].cloudTint,
+      this.sunLight.color,
+    );
     this.structureRenderer.update(dt, this.camera);
     this.agentRenderer.update(dt, this.camera);
-    this.updateCameraMotion(dt);
+    this.updateCamera(dt);
+    this.updateCenterLookAt(dt);
+    this.emitTelemetry(false, dt);
 
-    this.controls?.update();
     if (this.softwareMode) {
       this.softwareFrameCounter += 1;
       if (this.softwareFrameCounter % 15 === 0) {
         this.renderer.shadowMap.needsUpdate = true;
       }
-    }
-    this.renderer.render(this.scene, this.camera);
-
-    if (this.softwareMode) {
-      // Yield CPU briefly on software WebGL (SwiftShader/llvmpipe) so UI & DOM remain snappy
+      this.renderer.render(this.scene, this.camera);
       this.softwareTimerId = window.setTimeout(() => {
         this.softwareTimerId = null;
         if (!this.disposed) {
           this.rafId = window.requestAnimationFrame(this.animate);
         }
-      }, 220);
+      }, 360);
+    } else if (this.composer) {
+      this.composer.render();
+      this.rafId = window.requestAnimationFrame(this.animate);
     } else {
+      this.renderer.render(this.scene, this.camera);
       this.rafId = window.requestAnimationFrame(this.animate);
     }
   };
 
-  private updateClouds(dt: number): void {
-    for (const c of this.clouds) {
-      c.x += c.speed * dt;
-      if (c.x > 135) {
-        c.x = -135;
-      }
-    }
-    this.updateCloudMatrices();
-  }
-
-  private updateCloudMatrices(): void {
-    for (let i = 0; i < this.cloudPuffs.length; i += 1) {
-      const puff = this.cloudPuffs[i]!;
-      const c = this.clouds[puff.cloudIdx]!;
-      const bobY = Math.sin(this.elapsedSec * 0.4 + c.phase) * 0.45;
-      this.cloudDummy.position.set(
-        c.x + puff.offsetX,
-        c.baseY + bobY + puff.offsetY,
-        c.z + puff.offsetZ,
-      );
-      this.cloudDummy.scale.set(puff.scaleX, puff.scaleY, puff.scaleZ);
-      this.cloudDummy.updateMatrix();
-      this.cloudInstanced.setMatrixAt(i, this.cloudDummy.matrix);
-    }
-    this.cloudInstanced.instanceMatrix.needsUpdate = true;
-  }
-
-  private updateCameraMotion(dt: number): void {
-    if (!this.controls) return;
-
-    if (this.flyAnim) {
-      this.flyAnim.elapsed += dt;
-      const t = Math.min(1, this.flyAnim.elapsed / this.flyAnim.duration);
-      const ease = 1 - Math.pow(1 - t, 3);
-      this.controls.target.lerpVectors(this.flyAnim.startTarget, this.flyAnim.endTarget, ease);
-      this.camera.position.lerpVectors(this.flyAnim.startPos, this.flyAnim.endPos, ease);
-      if (t >= 1) {
-        this.flyAnim = null;
+  private updateCamera(dt: number): void {
+    if (this.cameraMode === 'overview') {
+      if (this.controls) {
+        const panSpeed = 24 * dt;
+        this.camera.getWorldDirection(this.tmpForward);
+        this.tmpForward.y = 0;
+        if (this.tmpForward.lengthSq() > 1e-4) this.tmpForward.normalize();
+        this.tmpRight.crossVectors(this.tmpForward, THREE.Object3D.DEFAULT_UP).normalize();
+        this.tmpMove.set(0, 0, 0);
+        if (this.pressedKeys.has('w') || this.pressedKeys.has('arrowup'))
+          this.tmpMove.add(this.tmpForward);
+        if (this.pressedKeys.has('s') || this.pressedKeys.has('arrowdown'))
+          this.tmpMove.sub(this.tmpForward);
+        if (this.pressedKeys.has('d') || this.pressedKeys.has('arrowright'))
+          this.tmpMove.add(this.tmpRight);
+        if (this.pressedKeys.has('a') || this.pressedKeys.has('arrowleft'))
+          this.tmpMove.sub(this.tmpRight);
+        if (this.tmpMove.lengthSq() > 0) {
+          this.tmpMove.normalize().multiplyScalar(panSpeed);
+          this.controls.target.add(this.tmpMove);
+          this.camera.position.add(this.tmpMove);
+        }
+        this.controls.update();
       }
       return;
     }
 
+    if (this.cameraMode === 'fps') {
+      const sprint = this.pressedKeys.has('shift');
+      const speed = this.isFlying ? (sprint ? 34 : 20) : sprint ? 13 : 6.8;
+
+      // Forward direction from yaw (0 = -Z North)
+      this.tmpForward.set(-Math.sin(this.fpsYaw), 0, -Math.cos(this.fpsYaw));
+      this.tmpRight.set(Math.cos(this.fpsYaw), 0, -Math.sin(this.fpsYaw));
+      this.tmpMove.set(0, 0, 0);
+
+      if (this.pressedKeys.has('w') || this.pressedKeys.has('arrowup'))
+        this.tmpMove.add(this.tmpForward);
+      if (this.pressedKeys.has('s') || this.pressedKeys.has('arrowdown'))
+        this.tmpMove.sub(this.tmpForward);
+      if (this.pressedKeys.has('d') || this.pressedKeys.has('arrowright'))
+        this.tmpMove.add(this.tmpRight);
+      if (this.pressedKeys.has('a') || this.pressedKeys.has('arrowleft'))
+        this.tmpMove.sub(this.tmpRight);
+
+      const isMoving = this.tmpMove.lengthSq() > 0.0001;
+      if (isMoving) {
+        this.tmpMove.normalize().multiplyScalar(speed * dt);
+        this.fpsPos.x = Math.max(
+          -WORLD_HALF_EXTENT + 2,
+          Math.min(WORLD_HALF_EXTENT - 2, this.fpsPos.x + this.tmpMove.x),
+        );
+        this.fpsPos.z = Math.max(
+          -WORLD_HALF_EXTENT + 2,
+          Math.min(WORLD_HALF_EXTENT - 2, this.fpsPos.z + this.tmpMove.z),
+        );
+      }
+
+      const groundY = Math.max(-0.15, this.terrainMesh.sampleHeight(this.fpsPos.x, this.fpsPos.z));
+      if (this.isFlying) {
+        // 3D Xianxia Sword-Flight (`御剑飞行`)
+        if (this.pressedKeys.has(' ')) this.fpsPos.y += speed * 0.72 * dt;
+        if (this.pressedKeys.has('c') || this.pressedKeys.has('q'))
+          this.fpsPos.y -= speed * 0.72 * dt;
+        this.fpsPos.y = Math.max(groundY + EYE_HEIGHT, Math.min(72, this.fpsPos.y));
+        this.fpsGrounded = false;
+      } else {
+        this.fpsVelY -= 18 * dt;
+        this.fpsPos.y += this.fpsVelY * dt;
+        const floorEye = groundY + EYE_HEIGHT;
+        if (this.fpsPos.y <= floorEye) {
+          this.fpsPos.y = floorEye;
+          this.fpsVelY = 0;
+          this.fpsGrounded = true;
+        }
+      }
+
+      // Subtle footsteps head-bob when walking on ground
+      let bobY = 0;
+      if (!this.isFlying && this.fpsGrounded && isMoving) {
+        this.headBobPhase += dt * (sprint ? 12.5 : 8.5);
+        bobY = Math.sin(this.headBobPhase) * 0.045;
+      }
+
+      this.camera.position.set(this.fpsPos.x, this.fpsPos.y + bobY, this.fpsPos.z);
+      this.tmpEuler.set(this.fpsPitch, this.fpsYaw, 0, 'YXZ');
+      this.camera.quaternion.setFromEuler(this.tmpEuler);
+      return;
+    }
+
+    // Spectate modes: PUBG Over-the-Shoulder (`spectate_tps`) or 1st-Person Eyes (`spectate_fps`)
     if (this.followAgentId) {
-      const pos = this.agentRenderer.getAgentWorldPosition(this.followAgentId, this.tmpFollowPos);
-      if (pos) {
-        this.tmpFollowTarget.set(pos.x, pos.y + 1.15, pos.z);
-        this.tmpFollowDelta.subVectors(this.tmpFollowTarget, this.controls.target);
-        const step = Math.min(1, dt * 6.5);
-        this.controls.target.addScaledVector(this.tmpFollowDelta, step);
-        this.camera.position.addScaledVector(this.tmpFollowDelta, step);
+      const pose = this.agentRenderer.getAgentPose(this.followAgentId);
+      if (!pose) {
+        this.setCameraMode('fps', null);
+        this.callbacks.onFollowStopped?.();
+        return;
+      }
+
+      // Gently re-center manual orbit offset when idle
+      if (!this.mouseLooking && !this.pointerLocked) {
+        this.spectateYawOffset +=
+          shortestAngleDelta(this.spectateYawOffset, 0) * Math.min(1, dt * 1.4);
+      }
+
+      const yaw = pose.facing + this.spectateYawOffset;
+      const fwdX = Math.sin(yaw);
+      const fwdZ = Math.cos(yaw);
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+
+      if (this.cameraMode === 'spectate_tps') {
+        // PUBG close Over-the-Shoulder right-side framing!
+        const dist = 3.85;
+        const shoulderRight = 0.62;
+        const camX = pose.x - fwdX * dist + rightX * shoulderRight;
+        const camZ = pose.z - fwdZ * dist + rightZ * shoulderRight;
+        const camGround = this.terrainMesh.sampleHeight(camX, camZ);
+        const camY = Math.max(camGround + 0.65, pose.y + 2.08 + Math.sin(this.spectatePitch) * 2.1);
+
+        this.tmpDesiredCam.set(camX, camY, camZ);
+        this.tmpDesiredLook.set(
+          pose.x + fwdX * 5.2 + rightX * 0.35,
+          pose.y + 1.52 - Math.sin(this.spectatePitch) * 1.2,
+          pose.z + fwdZ * 5.2 + rightZ * 0.35,
+        );
+        const lerpT = Math.min(1, dt * 7.5);
+        this.camera.position.lerp(this.tmpDesiredCam, lerpT);
+        this.camera.lookAt(this.tmpDesiredLook);
+      } else {
+        // True 1st-Person Cultivator Eye POV (`spectate_fps`)
+        this.camera.position.set(pose.x + fwdX * 0.12, pose.y + 1.66, pose.z + fwdZ * 0.12);
+        this.tmpDesiredLook.set(
+          pose.x + fwdX * 14,
+          pose.y + 1.66 - Math.sin(this.spectatePitch) * 6,
+          pose.z + fwdZ * 14,
+        );
+        this.camera.lookAt(this.tmpDesiredLook);
       }
     }
+  }
 
-    if (this.pressedKeys.size > 0) {
-      let forwardAmt = 0;
-      let rightAmt = 0;
-      if (this.pressedKeys.has('w') || this.pressedKeys.has('arrowup')) forwardAmt += 1;
-      if (this.pressedKeys.has('s') || this.pressedKeys.has('arrowdown')) forwardAmt -= 1;
-      if (this.pressedKeys.has('d') || this.pressedKeys.has('arrowright')) rightAmt += 1;
-      if (this.pressedKeys.has('a') || this.pressedKeys.has('arrowleft')) rightAmt -= 1;
+  private updateCenterLookAt(dt: number): void {
+    if (this.cameraMode === 'overview') {
+      this.lastLookAt = null;
+      return;
+    }
+    this.lookAtCooldown -= dt;
+    if (this.lookAtCooldown > 0) return;
+    this.lookAtCooldown = 0.14;
 
-      if (forwardAmt !== 0 || rightAmt !== 0) {
-        if (this.followAgentId !== null) {
-          this.followAgentId = null;
-          this.callbacks.onFollowStopped?.();
-        }
-        this.camera.getWorldDirection(this.tmpForward);
-        this.tmpForward.y = 0;
-        if (this.tmpForward.lengthSq() > 0.0001) {
-          this.tmpForward.normalize();
-        }
-        this.tmpRight.crossVectors(this.tmpForward, THREE.Object3D.DEFAULT_UP).normalize();
-
-        const camDist = this.camera.position.distanceTo(this.controls.target);
-        const speed = Math.max(16, Math.min(62, camDist * 0.9)) * dt;
-        this.tmpPan
-          .set(0, 0, 0)
-          .addScaledVector(this.tmpForward, forwardAmt)
-          .addScaledVector(this.tmpRight, rightAmt)
-          .normalize()
-          .multiplyScalar(speed);
-
-        const nextTargetX = Math.max(
-          -WORLD_HALF_EXTENT,
-          Math.min(WORLD_HALF_EXTENT, this.controls.target.x + this.tmpPan.x),
-        );
-        const nextTargetZ = Math.max(
-          -WORLD_HALF_EXTENT,
-          Math.min(WORLD_HALF_EXTENT, this.controls.target.z + this.tmpPan.z),
-        );
-        const appliedX = nextTargetX - this.controls.target.x;
-        const appliedZ = nextTargetZ - this.controls.target.z;
-
-        this.controls.target.x = nextTargetX;
-        this.controls.target.z = nextTargetZ;
-        this.camera.position.x += appliedX;
-        this.camera.position.z += appliedZ;
+    this.centerRaycaster.setFromCamera(this.centerNdc, this.camera);
+    this.centerRaycaster.far = 48;
+    const hits = this.centerRaycaster.intersectObjects(
+      [
+        this.agentRenderer.group,
+        this.structureRenderer.structuresGroup,
+        this.structureRenderer.caravansGroup,
+        this.structureRenderer.lootGroup,
+      ],
+      true,
+    );
+    for (const hit of hits) {
+      const entity = findTaggedEntity(hit.object);
+      if (entity && !(this.cameraMode === 'spectate_fps' && entity.id === this.followAgentId)) {
+        this.lastLookAt = { entity, distance: Math.round(hit.distance) };
+        return;
       }
     }
+    this.lastLookAt = null;
+  }
+
+  private emitTelemetry(force: boolean, dt = 0): void {
+    if (!this.callbacks.onCameraTelemetry) return;
+    if (!force) {
+      this.telemetryCooldown -= dt;
+      if (this.telemetryCooldown > 0) return;
+    }
+    this.telemetryCooldown = 0.08;
+
+    this.camera.getWorldDirection(this.tmpForward);
+    // Bearing: 0 deg = North (-Z), 90 = East (+X), 180 = South (+Z), 270 = West (-X)
+    const rawRad = Math.atan2(this.tmpForward.x, -this.tmpForward.z);
+    const yawDeg = Math.round(((rawRad * 180) / Math.PI + 360) % 360);
+    const altitude = Math.max(0, Math.round(this.camera.position.y));
+    const lookSig = this.lastLookAt
+      ? `${this.lastLookAt.entity.kind}:${this.lastLookAt.entity.id}:${this.lastLookAt.distance}`
+      : 'none';
+    const sig = `${this.cameraMode}|${this.isFlying ? 1 : 0}|${this.pointerLocked ? 1 : 0}|${yawDeg}|${altitude}|${lookSig}`;
+    if (!force && sig === this.lastTelemetrySig) return;
+    this.lastTelemetrySig = sig;
+
+    this.callbacks.onCameraTelemetry({
+      mode: this.cameraMode,
+      isFlying: this.isFlying,
+      pointerLocked: this.pointerLocked,
+      yawDeg,
+      altitude,
+      lookAt: this.lastLookAt,
+    });
   }
 
   private updateAtmosphere(dt: number): void {
     const preset = ATMOSPHERE_BY_PHASE[this.currentWorldTime.phase];
     const weather = this.currentWorldTime.weather;
-    const lerpSpeed = Math.min(1, dt * 1.8);
+    const lerpSpeed = Math.min(1, dt * 1.4);
 
-    this.tmpTargetZenith.copy(preset.skyZenith);
-    this.tmpTargetHorizon.copy(preset.skyHorizon);
     this.tmpTargetFog.copy(preset.fog);
     let targetFogDensity = preset.fogDensity;
-    let targetSunIntensity = preset.sunIntensity;
-
     if (weather === 'blizzard') {
-      this.tmpTargetZenith.lerp(BLIZZARD_FOG_COLOR, 0.6);
-      this.tmpTargetHorizon.lerp(BLIZZARD_FOG_COLOR, 0.78);
-      this.tmpTargetFog.lerp(BLIZZARD_FOG_COLOR, 0.76);
-      targetFogDensity = 0.0098;
-      targetSunIntensity *= 0.62;
+      this.tmpTargetFog.lerp(BLIZZARD_FOG_COLOR, 0.55);
+      targetFogDensity = 0.011;
     } else if (weather === 'rain') {
-      this.tmpTargetZenith.lerp(RAIN_FOG_COLOR, 0.55);
-      this.tmpTargetHorizon.lerp(RAIN_FOG_COLOR, 0.6);
-      this.tmpTargetFog.lerp(RAIN_FOG_COLOR, 0.55);
-      targetFogDensity = Math.max(targetFogDensity, 0.0064);
-      targetSunIntensity *= 0.74;
+      this.tmpTargetFog.lerp(RAIN_FOG_COLOR, 0.45);
+      targetFogDensity = 0.0072;
     } else if (weather === 'cloudy') {
-      targetFogDensity *= 1.15;
-      targetSunIntensity *= 0.88;
+      targetFogDensity *= 1.18;
     }
 
-    this.skyZenith.lerp(this.tmpTargetZenith, lerpSpeed);
-    this.skyHorizon.lerp(this.tmpTargetHorizon, lerpSpeed);
     this.fog.color.lerp(this.tmpTargetFog, lerpSpeed);
     this.fog.density += (targetFogDensity - this.fog.density) * lerpSpeed;
+
+    if (this.hasHdriBackground) {
+      const targetVal = preset.hdriIntensity;
+      this.tmpSkyTint.setRGB(targetVal, targetVal, targetVal);
+      this.skySphereMat.color.lerp(this.tmpSkyTint, lerpSpeed);
+      this.scene.environmentIntensity +=
+        (preset.envIntensity - this.scene.environmentIntensity) * lerpSpeed;
+    } else {
+      this.fallbackSkyColor.lerp(preset.skyHorizon, lerpSpeed);
+    }
 
     this.hemiLight.color.lerp(preset.hemiSky, lerpSpeed);
     this.hemiLight.groundColor.lerp(preset.hemiGround, lerpSpeed);
     this.hemiLight.intensity += (preset.hemiIntensity - this.hemiLight.intensity) * lerpSpeed;
-
     this.sunLight.color.lerp(preset.sunColor, lerpSpeed);
-    this.sunLight.intensity += (targetSunIntensity - this.sunLight.intensity) * lerpSpeed;
-    this.cloudMat.color.lerp(preset.cloudTint, lerpSpeed);
+
+    const weatherSunScale =
+      weather === 'blizzard' ? 0.76 : weather === 'rain' ? 0.78 : weather === 'cloudy' ? 0.88 : 1;
+    this.sunLight.intensity +=
+      (preset.sunIntensity * weatherSunScale - this.sunLight.intensity) * lerpSpeed;
+
+    const hourAngle = ((this.currentWorldTime.hour - 6) / 24) * Math.PI * 2;
+    const sunElev = Math.max(18, Math.sin(hourAngle) * 62 + 22);
+    this.sunLight.position.set(Math.cos(hourAngle) * 78, sunElev, Math.sin(hourAngle) * 32 + 28);
+
+    this.starMat.opacity += (preset.starOpacity - this.starMat.opacity) * lerpSpeed;
     this.currentNightMix += (preset.nightMix - this.currentNightMix) * lerpSpeed;
-
-    const targetStarOpacity = weather === 'blizzard' || weather === 'rain' ? 0 : preset.starOpacity;
-    this.starMat.opacity += (targetStarOpacity - this.starMat.opacity) * lerpSpeed;
-    this.starPoints.visible = this.starMat.opacity > 0.02;
-
-    const hour = this.currentWorldTime.hour;
-    const isNight = hour < 5.5 || hour >= 20.0;
-    const angle = isNight
-      ? ((hour >= 20 ? hour - 20 : hour + 4) / 9.5) * Math.PI
-      : ((hour - 5.5) / 14.5) * Math.PI;
-    const radius = 88;
-    const sx = Math.cos(angle) * radius;
-    const sy = Math.max(24, Math.sin(angle) * radius);
-    const sz = isNight ? -34 : 32;
-    this.sunLight.position.set(sx, sy, sz);
-    this.tmpSunDir.set(sx, sy, sz).normalize();
-    const sunGlow = this.skyMat.uniforms['uSunGlowColor'];
-    if (sunGlow && sunGlow.value instanceof THREE.Color) {
-      sunGlow.value.copy(preset.sunColor);
-    }
   }
 
-  private updateWeatherParticles(dt: number, weather: WeatherType): void {
-    const isBlizzard = weather === 'blizzard';
-    const isRain = weather === 'rain';
+  private updateParticles(dt: number, weather: WeatherType): void {
+    // Gently float ambient Spirit-Qi golden-jade motes around the camera
+    const spiritPos = this.spiritMotes.geometry.attributes['position'] as THREE.BufferAttribute;
+    for (let i = 0; i < SPIRIT_MOTE_COUNT; i += 1) {
+      let y = this.spiritPositions[i * 3 + 1]! + dt * 0.42;
+      if (y > 16) y = 0.6;
+      this.spiritPositions[i * 3 + 1] = y;
+      this.spiritPositions[i * 3] =
+        (this.spiritPositions[i * 3] ?? 0) + Math.sin(this.elapsedSec * 0.7 + i) * dt * 0.22;
+    }
+    spiritPos.needsUpdate = true;
 
-    this.snowPoints.visible = isBlizzard;
-    this.rainLines.visible = isRain;
-
-    if (isBlizzard) {
-      const posAttr = this.snowPoints.geometry.getAttribute('position');
-      if (posAttr instanceof THREE.BufferAttribute) {
-        const arr = this.snowPositions;
-        const vel = this.snowVelocities;
-        for (let i = 0; i < SNOW_PARTICLE_COUNT; i += 1) {
-          const i3 = i * 3;
-          let x = (arr[i3] ?? 0) + (vel[i3] ?? 10) * dt;
-          let y = (arr[i3 + 1] ?? 0) + (vel[i3 + 1] ?? -8) * dt;
-          let z = (arr[i3 + 2] ?? 0) + (vel[i3 + 2] ?? 4) * dt;
-          if (y < -1) y = 44;
-          if (x > 72) x -= 144;
-          if (z > 72) z -= 144;
-          arr[i3] = x;
-          arr[i3 + 1] = y;
-          arr[i3 + 2] = z;
-        }
-        posAttr.needsUpdate = true;
+    this.snowPoints.visible = weather === 'blizzard';
+    if (this.snowPoints.visible) {
+      const posAttr = this.snowPoints.geometry.attributes['position'] as THREE.BufferAttribute;
+      for (let i = 0; i < SNOW_PARTICLE_COUNT; i += 1) {
+        let x = this.snowPositions[i * 3]! + this.snowVelocities[i * 3]! * dt;
+        let y = this.snowPositions[i * 3 + 1]! + this.snowVelocities[i * 3 + 1]! * dt;
+        let z = this.snowPositions[i * 3 + 2]! + this.snowVelocities[i * 3 + 2]! * dt;
+        if (y < 0) y = 44;
+        if (x > 72) x -= 144;
+        if (z > 72) z -= 144;
+        this.snowPositions[i * 3] = x;
+        this.snowPositions[i * 3 + 1] = y;
+        this.snowPositions[i * 3 + 2] = z;
       }
+      posAttr.needsUpdate = true;
     }
 
-    if (isRain) {
-      const posAttr = this.rainLines.geometry.getAttribute('position');
-      if (posAttr instanceof THREE.BufferAttribute) {
-        const arr = this.rainPositions;
-        for (let i = 0; i < RAIN_STREAK_COUNT; i += 1) {
-          const i6 = i * 6;
-          const spd = this.rainSpeeds[i] ?? 28;
-          let y0 = (arr[i6 + 1] ?? 0) - spd * dt;
-          let x0 = (arr[i6] ?? 0) - 3.2 * dt;
-          const z0 = arr[i6 + 2] ?? 0;
-          if (y0 < 0) {
-            y0 = 42 + Math.random() * 6;
-            x0 = (Math.random() - 0.5) * 140;
-          }
-          arr[i6] = x0;
-          arr[i6 + 1] = y0;
-          arr[i6 + 2] = z0;
-          arr[i6 + 3] = x0 - 0.22;
-          arr[i6 + 4] = y0 - 1.35;
-          arr[i6 + 5] = z0 - 0.12;
+    this.rainLines.visible = weather === 'rain';
+    if (this.rainLines.visible) {
+      const posAttr = this.rainLines.geometry.attributes['position'] as THREE.BufferAttribute;
+      for (let i = 0; i < RAIN_STREAK_COUNT; i += 1) {
+        const drop = this.rainSpeeds[i]! * dt;
+        let x = this.rainPositions[i * 6]! - drop * 0.12;
+        let y = this.rainPositions[i * 6 + 1]! - drop;
+        const z = this.rainPositions[i * 6 + 2]!;
+        if (y < 0) {
+          y = 40 + Math.random() * 6;
+          x = (Math.random() - 0.5) * 140;
         }
-        posAttr.needsUpdate = true;
+        this.rainPositions[i * 6] = x;
+        this.rainPositions[i * 6 + 1] = y;
+        this.rainPositions[i * 6 + 3] = x - 0.22;
+        this.rainPositions[i * 6 + 4] = y - 1.35;
+        this.rainPositions[i * 6 + 5] = z - 0.12;
       }
+      posAttr.needsUpdate = true;
     }
   }
 }

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, Feather, MessageSquare, ScrollText } from 'lucide-react';
+import { ChevronDown, ChevronUp, MessageSquare, ScrollText, Sparkles } from 'lucide-react';
 import { type WorldState } from '../store/worldStore.js';
 
 export interface LiveFeedOverlayProps {
@@ -28,16 +28,16 @@ export function LiveFeedOverlay({ worldState, onFlyTo }: LiveFeedOverlayProps) {
       out.push({
         id: `sp_${s.agentId}_${s.tick}_${i}`,
         kind: 'speech',
-        tag: speaker?.name ?? s.agentName ?? '城邦市民',
+        tag: speaker?.name ?? s.agentName ?? '修士',
         title: `“${s.text}”`,
         x: speaker ? speaker.x : null,
         z: speaker ? speaker.z : null,
       });
     }
 
-    const recentChronicles = worldState.chronicles.slice(-4).reverse();
+    const recentChronicles = worldState.chronicles.slice(-3).reverse();
     for (const c of recentChronicles) {
-      if (out.length >= 4) break;
+      if (out.length >= 3) break;
       out.push({
         id: `ch_${c.id}`,
         kind: 'chronicle',
@@ -47,22 +47,22 @@ export function LiveFeedOverlay({ worldState, onFlyTo }: LiveFeedOverlayProps) {
         z: c.z ?? null,
       });
     }
-    return out.slice(0, 4);
+    return out.slice(0, 3);
   }, [worldState.speeches, worldState.chronicles, worldState.agents]);
 
   if (items.length === 0) return null;
 
   return (
-    <section className="live-feed-shell" aria-label="帝国史官实况卷报">
+    <section className="live-feed-shell" aria-label="界内传音实况">
       <button
         type="button"
         className="live-feed-toggle"
         onClick={() => setCollapsed((v) => !v)}
-        title={collapsed ? '展开史官速报' : '收起史官速报'}
+        title={collapsed ? '展开传音实况' : '收起传音实况'}
       >
-        <Feather size={11} color="#e5bc66" />
-        <span>史官速报</span>
-        {collapsed ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
+        <Sparkles size={11} color="#7be3cf" />
+        <span>传音实况</span>
+        {collapsed ? <ChevronDown size={11} /> : <ChevronUp size={11} />}
       </button>
 
       {!collapsed && (
@@ -80,10 +80,10 @@ export function LiveFeedOverlay({ worldState, onFlyTo }: LiveFeedOverlayProps) {
                     onFlyTo(item.x, item.z);
                   }
                 }}
-                title={hasLoc ? '点击飞往事发地点' : item.title}
+                title={hasLoc ? '点击瞬移至事发地' : item.title}
               >
                 <span className="live-feed-tag">
-                  {item.kind === 'speech' ? <MessageSquare size={10} /> : <ScrollText size={10} />}
+                  {item.kind === 'speech' ? <MessageSquare size={9} /> : <ScrollText size={9} />}
                   {item.tag}
                 </span>
                 <span className="live-feed-title">{item.title}</span>

@@ -9,10 +9,15 @@ import {
   type PublicStructureSummary,
   type TribeEntity,
 } from '@world/shared';
+import { type PbrSetKey, type PbrTextureSet } from './AssetLibrary.js';
 import { disableRaycast, disposeMaterial, disposeObject3D } from './dispose.js';
-import { type MedievalTexturePack } from './MedievalTextures.js';
+import {
+  createCalligraphyPlaqueTexture,
+  createCurvedXianxiaRoofGeometry,
+  createOctagonalPagodaRoofGeometry,
+} from './XianxiaGeometry.js';
 
-const POINT_LIGHT_POOL_SIZE = 8;
+const POINT_LIGHT_POOL_SIZE = 10;
 const MAX_COMBAT_EFFECTS = 64;
 
 interface LightCandidate {
@@ -34,13 +39,14 @@ interface StructureVisualRecord {
   flameOuter?: THREE.Mesh;
   flameInner?: THREE.Mesh;
   smokePuffs?: THREE.Mesh[];
+  floatingOrb?: THREE.Object3D;
   lockBadge?: THREE.Mesh;
   gateLeaf?: THREE.Group;
   territoryLine?: THREE.LineLoop;
   territoryLineMat?: THREE.LineBasicMaterial;
   steleRuneMat?: THREE.MeshStandardMaterial;
   bankBannerMat?: THREE.MeshStandardMaterial;
-  wheatGroup?: THREE.Group;
+  herbGroup?: THREE.Group;
   hpBarBg?: THREE.Mesh;
   hpBarFill?: THREE.Mesh;
   hpFillMat?: THREE.MeshBasicMaterial;
@@ -69,34 +75,12 @@ interface TransientCombatVisual {
   duration: number;
 }
 
-function createGableRoofGeometry(): THREE.BufferGeometry {
-  // Unit triangular prism roof along Z axis: width=1 (-0.5..0.5), height=1 (0..1), depth=1 (-0.5..0.5)
-  const positions = new Float32Array([
-    // Left roof slope (2 tris)
-    -0.5, 0, -0.5, -0.5, 0, 0.5, 0, 1, 0.5, -0.5, 0, -0.5, 0, 1, 0.5, 0, 1, -0.5,
-    // Right roof slope (2 tris)
-    0.5, 0, 0.5, 0.5, 0, -0.5, 0, 1, -0.5, 0.5, 0, 0.5, 0, 1, -0.5, 0, 1, 0.5,
-    // Front gable triangle
-    -0.5, 0, 0.5, 0.5, 0, 0.5, 0, 1, 0.5,
-    // Back gable triangle
-    0.5, 0, -0.5, -0.5, 0, -0.5, 0, 1, -0.5,
-    // Underside eaves
-    -0.5, 0, 0.5, -0.5, 0, -0.5, 0.5, 0, -0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0, 0.5,
-  ]);
-  const uvs = new Float32Array([
-    0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 0, 1, 0, 0.5, 1, 0,
-    0, 1, 0, 0.5, 1, 0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1,
-  ]);
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geo.computeVertexNormals();
-  return geo;
-}
-
 /**
- * Renders all 16 medieval architectural blueprints, loot satchels, merchant caravans,
- * glowing hearths, and combat effects with authentic Anno 1800 / Manor Lords craftsmanship.
+ * Authentic Tang-Song Daoist / Chinese Xianxia Architecture Renderer (`《凡人修仙传》` inspired).
+ * Renders all 16 building blueprints at human eye-height scale using real CC0 Poly Haven PBR maps,
+ * sweeping concave flying-eave roofs (`飞檐翘角`), octagonal pagodas (`藏宝阁`), cinnabar lacquered
+ * columns, gilded calligraphy plaques (`匾额`), glowing vermilion palace lanterns (`宫灯`),
+ * spirit-storage pouches (`储物袋`), merchant carriages (`灵车`), and sword-qi combat effects.
  */
 export class StructureRenderer {
   readonly structuresGroup = new THREE.Group();
@@ -106,6 +90,7 @@ export class StructureRenderer {
 
   private readonly sharedGeos = new Set<THREE.BufferGeometry>();
   private readonly sharedMats = new Set<THREE.Material>();
+  private readonly sharedTextures = new Set<THREE.Texture>();
 
   private readonly structures = new Map<string, StructureVisualRecord>();
   private readonly lootBags = new Map<string, LootBagVisualRecord>();
@@ -122,39 +107,43 @@ export class StructureRenderer {
   private sampleHeight: (x: number, z: number) => number = () => 0;
   private elapsed = 0;
 
-  // Shared architectural materials (upgraded with procedural medieval PBR maps via setTexturePack)
-  private readonly matWoodDark: THREE.MeshLambertMaterial;
-  private readonly matWoodWarm: THREE.MeshLambertMaterial;
-  private readonly matHalfTimber: THREE.MeshLambertMaterial;
-  private readonly matRoofTimber: THREE.MeshLambertMaterial;
-  private readonly matRoofSlate: THREE.MeshLambertMaterial;
-  private readonly matStoneLight: THREE.MeshLambertMaterial;
-  private readonly matStoneDark: THREE.MeshLambertMaterial;
-  private readonly matCobble: THREE.MeshLambertMaterial;
-  private readonly matIron: THREE.MeshStandardMaterial;
+  // Shared Tang-Song Xianxia PBR materials (upgraded with real Poly Haven PBR maps via setPbrSets)
+  private readonly matCinnabar: THREE.MeshStandardMaterial;
+  private readonly matDarkTimber: THREE.MeshStandardMaterial;
+  private readonly matPlaster: THREE.MeshStandardMaterial;
+  private readonly matJadeRoof: THREE.MeshStandardMaterial;
+  private readonly matCharcoalRoof: THREE.MeshStandardMaterial;
+  private readonly matMarble: THREE.MeshStandardMaterial;
+  private readonly matGranite: THREE.MeshStandardMaterial;
+  private readonly matBronze: THREE.MeshStandardMaterial;
   private readonly matGold: THREE.MeshStandardMaterial;
+  private readonly matLanternGlow: THREE.MeshStandardMaterial;
   private readonly matWindowGlow: THREE.MeshStandardMaterial;
+  private readonly matSpiritCyan: THREE.MeshStandardMaterial;
   private readonly matFlameOuter: THREE.MeshStandardMaterial;
   private readonly matFlameInner: THREE.MeshStandardMaterial;
-  private readonly matAwningRed: THREE.MeshLambertMaterial;
-  private readonly matAwningCream: THREE.MeshLambertMaterial;
-  private readonly matAwningStriped: THREE.MeshLambertMaterial;
-  private readonly matTerracotta: THREE.MeshLambertMaterial;
-  private readonly matSoil: THREE.MeshLambertMaterial;
-  private readonly matWheat: THREE.MeshLambertMaterial;
-  private readonly matFurnaceGlow: THREE.MeshStandardMaterial;
-  private readonly matSlateBoard: THREE.MeshLambertMaterial;
-  private readonly matLeather: THREE.MeshLambertMaterial;
-  private readonly matCanvas: THREE.MeshLambertMaterial;
-  private readonly matSmoke: THREE.MeshLambertMaterial;
+  private readonly matSilkRed: THREE.MeshStandardMaterial;
+  private readonly matSilkJade: THREE.MeshStandardMaterial;
+  private readonly matSoil: THREE.MeshStandardMaterial;
+  private readonly matSpiritHerb: THREE.MeshStandardMaterial;
+  private readonly matSlateBoard: THREE.MeshStandardMaterial;
+  private readonly matSmoke: THREE.MeshStandardMaterial;
 
-  // Shared geometries
+  // Plaque materials (gilded brushwork)
+  private readonly matPlaqueMarket: THREE.MeshStandardMaterial;
+  private readonly matPlaqueBank: THREE.MeshStandardMaterial;
+  private readonly matPlaqueTreasury: THREE.MeshStandardMaterial;
+  private readonly matPlaqueMint: THREE.MeshStandardMaterial;
+
+  // Shared architectural & curved flying-eave geometries
   private readonly geoUnitBox: THREE.BoxGeometry;
   private readonly geoUnitCyl: THREE.CylinderGeometry;
   private readonly geoUnitCone: THREE.ConeGeometry;
-  private readonly geoGableRoof: THREE.BufferGeometry;
   private readonly geoOcta: THREE.OctahedronGeometry;
   private readonly geoSphere: THREE.IcosahedronGeometry;
+  private readonly geoCurvedRoof: THREE.BufferGeometry;
+  private readonly geoCurvedRoofWide: THREE.BufferGeometry;
+  private readonly geoPagodaRoof: THREE.BufferGeometry;
 
   constructor() {
     this.structuresGroup.name = 'StructuresRoot';
@@ -162,183 +151,181 @@ export class StructureRenderer {
     this.caravansGroup.name = 'CaravansRoot';
     this.effectsGroup.name = 'CombatEffectsRoot';
 
-    this.matWoodDark = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x5c3e26 }));
-    this.matWoodWarm = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x8f663e }));
-    this.matHalfTimber = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xf2e8d5 }));
-    this.matRoofTimber = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x8b442c }));
-    this.matRoofSlate = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x45505e }));
-    this.matStoneLight = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xd6cfc0 }));
-    this.matStoneDark = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x857f76 }));
-    this.matCobble = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xc2b8a3 }));
-    this.matIron = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x3b424a,
-        metalness: 0.72,
-        roughness: 0.36,
-      }),
+    this.geoUnitBox = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
+    this.geoUnitCyl = this.trackGeo(new THREE.CylinderGeometry(0.5, 0.5, 1, 10));
+    this.geoUnitCone = this.trackGeo(new THREE.ConeGeometry(0.5, 1, 8));
+    this.geoOcta = this.trackGeo(new THREE.OctahedronGeometry(0.5, 0));
+    this.geoSphere = this.trackGeo(new THREE.IcosahedronGeometry(0.5, 1));
+    this.geoCurvedRoof = this.trackGeo(createCurvedXianxiaRoofGeometry(1, 1, 0.52, 0.17, 0.45));
+    this.geoCurvedRoofWide = this.trackGeo(createCurvedXianxiaRoofGeometry(1, 1, 0.48, 0.16, 0.58));
+    this.geoPagodaRoof = this.trackGeo(createOctagonalPagodaRoofGeometry(1, 0.72, 0.22));
+
+    // Bright, crisp Tang-Song Xianxia PBR materials (calibrated so dark Poly Haven textures never crush to black!)
+    this.matCinnabar = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xde4b35, roughness: 0.46, metalness: 0.06 }),
+    );
+    this.matDarkTimber = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x8b6144, roughness: 0.72, metalness: 0.04 }),
+    );
+    this.matPlaster = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xf7f1e3, roughness: 0.85, metalness: 0.02 }),
+    );
+    this.matJadeRoof = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x6ba8a2, roughness: 0.42, metalness: 0.16 }),
+    );
+    this.matCharcoalRoof = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x7b8d9c, roughness: 0.46, metalness: 0.12 }),
+    );
+    this.matMarble = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xf0ece2, roughness: 0.7, metalness: 0.04 }),
+    );
+    this.matGranite = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xa6aeb4, roughness: 0.84, metalness: 0.04 }),
+    );
+    this.matBronze = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x8c9e84, roughness: 0.36, metalness: 0.65 }),
     );
     this.matGold = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xe0b04e, roughness: 0.24, metalness: 0.84 }),
+    );
+    this.matLanternGlow = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xddb14c,
-        emissive: 0x5c3e0a,
-        emissiveIntensity: 0.32,
-        metalness: 0.85,
-        roughness: 0.24,
+        color: 0xffd596,
+        emissive: 0xff7b24,
+        emissiveIntensity: 2.35,
+        roughness: 0.28,
       }),
     );
     this.matWindowGlow = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xffe29c,
-        emissive: 0xffa634,
-        emissiveIntensity: 0.95,
-        roughness: 0.35,
+        color: 0xffe4b0,
+        emissive: 0xf59e3d,
+        emissiveIntensity: 1.55,
+        roughness: 0.32,
+      }),
+    );
+    this.matSpiritCyan = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xaef8ff,
+        emissive: 0x22d3ee,
+        emissiveIntensity: 1.85,
+        roughness: 0.18,
+        metalness: 0.3,
       }),
     );
     this.matFlameOuter = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xff7b29,
+        color: 0xff922b,
         emissive: 0xff5a1f,
-        emissiveIntensity: 1.4,
-        flatShading: true,
-        roughness: 0.3,
+        emissiveIntensity: 2.2,
+        roughness: 0.25,
       }),
     );
     this.matFlameInner = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xffe066,
-        emissive: 0xffc300,
-        emissiveIntensity: 1.8,
-        flatShading: true,
-        roughness: 0.2,
+        color: 0xfff3bf,
+        emissive: 0xfacc15,
+        emissiveIntensity: 2.5,
+        roughness: 0.18,
       }),
     );
-    this.matAwningRed = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x962b24 }));
-    this.matAwningCream = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xede0c2 }));
-    this.matAwningStriped = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
-    this.matTerracotta = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xc8653c }));
-    this.matSoil = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x5c462a }));
-    this.matWheat = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xd9b048 }));
-    this.matFurnaceGlow = this.trackMat(
+    this.matSilkRed = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x9e2420, roughness: 0.76, side: THREE.DoubleSide }),
+    );
+    this.matSilkJade = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x246b60, roughness: 0.72, side: THREE.DoubleSide }),
+    );
+    this.matSoil = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x4b3828, roughness: 0.96 }),
+    );
+    this.matSpiritHerb = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xff8b3d,
-        emissive: 0xff4500,
-        emissiveIntensity: 1.35,
-        roughness: 0.3,
+        color: 0x6ee7b7,
+        emissive: 0x10b981,
+        emissiveIntensity: 0.72,
+        roughness: 0.45,
       }),
     );
-    this.matSlateBoard = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x262f3a }));
-    this.matLeather = this.trackMat(new THREE.MeshLambertMaterial({ color: 0x7e4d29 }));
-    this.matCanvas = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xe8ddc4 }));
+    this.matSlateBoard = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x1f2830, roughness: 0.78 }),
+    );
     this.matSmoke = this.trackMat(
-      new THREE.MeshLambertMaterial({
-        color: 0xebe6dc,
+      new THREE.MeshStandardMaterial({
+        color: 0xe6edf2,
         transparent: true,
-        opacity: 0.34,
+        opacity: 0.36,
         depthWrite: false,
       }),
     );
 
-    this.geoUnitBox = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
-    this.geoUnitCyl = this.trackGeo(new THREE.CylinderGeometry(0.5, 0.5, 1, 8));
-    this.geoUnitCone = this.trackGeo(new THREE.ConeGeometry(0.5, 1, 8));
-    this.geoGableRoof = this.trackGeo(createGableRoofGeometry());
-    this.geoOcta = this.trackGeo(new THREE.OctahedronGeometry(0.5, 0));
-    this.geoSphere = this.trackGeo(new THREE.IcosahedronGeometry(0.5, 0));
+    // Gilded Chinese calligraphy plaques (`匾额`)
+    const makePlaqueMat = (text: string, color = '#f4d078'): THREE.MeshStandardMaterial => {
+      const tex = createCalligraphyPlaqueTexture(text, color);
+      this.sharedTextures.add(tex);
+      return this.trackMat(
+        new THREE.MeshStandardMaterial({ map: tex, roughness: 0.35, metalness: 0.25 }),
+      );
+    };
+    this.matPlaqueMarket = makePlaqueMat('万宝楼');
+    this.matPlaqueBank = makePlaqueMat('聚宝钱庄');
+    this.matPlaqueTreasury = makePlaqueMat('藏宝阁', '#a5f3fc');
+    this.matPlaqueMint = makePlaqueMat('炼丹阁');
 
-    const selGeo = new THREE.RingGeometry(1.22, 1.46, 32);
+    // Selection beacon ring
+    const selGeo = new THREE.RingGeometry(1.65, 1.98, 36);
     selGeo.rotateX(-Math.PI / 2);
     const selMat = new THREE.MeshBasicMaterial({
-      color: 0xdba948,
-      side: THREE.DoubleSide,
+      color: 0x67e8f9,
       transparent: true,
       opacity: 0.92,
+      side: THREE.DoubleSide,
     });
     this.selectionRing = new THREE.Mesh(selGeo, selMat);
     this.selectionRing.visible = false;
-    this.selectionRing.name = 'StructureSelectionRing';
     disableRaycast(this.selectionRing);
     this.structuresGroup.add(this.selectionRing);
+  }
 
-    // Fixed-size always-visible PointLight pool (idle lights stay visible=true with intensity=0)
-    // so NUM_POINT_LIGHTS never changes and Three.js never triggers PBR shader recompilation.
-    for (let i = 0; i < POINT_LIGHT_POOL_SIZE; i += 1) {
-      const light = new THREE.PointLight(0xff9a44, 0, 15, 1.65);
-      light.visible = true;
+  /**
+   * Initializes the pooled palace-lantern & brazier PointLights (10 on hardware GPU, 2 on software WebGL
+   * so SwiftShader compiles 5x faster PBR shaders without visual compromise).
+   */
+  initLightPool(softwareMode: boolean): void {
+    if (this.lightPool.length > 0) return;
+    const count = softwareMode ? 2 : POINT_LIGHT_POOL_SIZE;
+    for (let i = 0; i < count; i += 1) {
+      const light = new THREE.PointLight(0xffaa4d, 0, 14, 1.7);
       light.castShadow = false;
+      light.visible = false;
       this.lightPool.push(light);
       this.structuresGroup.add(light);
     }
   }
 
   /**
-   * Binds the shared procedural medieval PBR textures to all architectural materials.
+   * Attaches real downloaded Poly Haven CC0 PBR textures (Diffuse + Normal + Roughness)
+   * onto all Tang-Song Xianxia architectural materials!
    */
-  setTexturePack(texPack: MedievalTexturePack, useBump = true): void {
-    this.matStoneLight.map = texPack.stoneAshlarMap;
-    this.matStoneLight.bumpMap = useBump ? texPack.stoneAshlarBump : null;
-    this.matStoneLight.bumpScale = 0.08;
-    this.matStoneLight.color.setHex(0xffffff);
-    this.matStoneLight.needsUpdate = true;
+  setPbrSets(pbrSets: Record<PbrSetKey, PbrTextureSet>, enableNormalMaps = true): void {
+    const bind = (
+      mat: THREE.MeshStandardMaterial,
+      set: PbrTextureSet,
+      normalStrength = 0.8,
+    ): void => {
+      mat.map = set.map;
+      mat.normalMap = enableNormalMaps ? set.normalMap : null;
+      mat.normalScale.set(normalStrength, normalStrength);
+      mat.roughnessMap = enableNormalMaps ? set.roughnessMap : null;
+      mat.needsUpdate = true;
+    };
 
-    this.matStoneDark.map = texPack.stoneDarkMap;
-    this.matStoneDark.bumpMap = useBump ? texPack.stoneAshlarBump : null;
-    this.matStoneDark.bumpScale = 0.09;
-    this.matStoneDark.color.setHex(0xffffff);
-    this.matStoneDark.needsUpdate = true;
-
-    this.matHalfTimber.map = texPack.halfTimberMap;
-    this.matHalfTimber.bumpMap = useBump ? texPack.halfTimberBump : null;
-    this.matHalfTimber.bumpScale = 0.07;
-    this.matHalfTimber.color.setHex(0xffffff);
-    this.matHalfTimber.needsUpdate = true;
-
-    this.matTerracotta.map = texPack.terracottaRoofMap;
-    this.matTerracotta.bumpMap = useBump ? texPack.terracottaRoofBump : null;
-    this.matTerracotta.bumpScale = 0.08;
-    this.matTerracotta.color.setHex(0xffffff);
-    this.matTerracotta.needsUpdate = true;
-
-    this.matRoofTimber.map = texPack.terracottaRoofMap;
-    this.matRoofTimber.bumpMap = useBump ? texPack.terracottaRoofBump : null;
-    this.matRoofTimber.bumpScale = 0.07;
-    this.matRoofTimber.color.setHex(0xe8d5c2);
-    this.matRoofTimber.needsUpdate = true;
-
-    this.matRoofSlate.map = texPack.slateRoofMap;
-    this.matRoofSlate.bumpMap = useBump ? texPack.terracottaRoofBump : null;
-    this.matRoofSlate.bumpScale = 0.06;
-    this.matRoofSlate.color.setHex(0xffffff);
-    this.matRoofSlate.needsUpdate = true;
-
-    this.matWoodDark.map = texPack.agedOakMap;
-    this.matWoodDark.bumpMap = useBump ? texPack.agedOakBump : null;
-    this.matWoodDark.bumpScale = 0.06;
-    this.matWoodDark.color.setHex(0xc8b29b);
-    this.matWoodDark.needsUpdate = true;
-
-    this.matWoodWarm.map = texPack.agedOakMap;
-    this.matWoodWarm.bumpMap = useBump ? texPack.agedOakBump : null;
-    this.matWoodWarm.bumpScale = 0.05;
-    this.matWoodWarm.color.setHex(0xf2dec2);
-    this.matWoodWarm.needsUpdate = true;
-
-    this.matCobble.map = texPack.cobbleMap;
-    this.matCobble.bumpMap = useBump ? texPack.cobbleBump : null;
-    this.matCobble.bumpScale = 0.06;
-    this.matCobble.color.setHex(0xffffff);
-    this.matCobble.needsUpdate = true;
-
-    this.matWindowGlow.map = texPack.windowLitMap;
-    this.matWindowGlow.emissiveMap = texPack.windowLitMap;
-    this.matWindowGlow.color.setHex(0xffffff);
-    this.matWindowGlow.needsUpdate = true;
-
-    this.matAwningStriped.map = texPack.awningStripedMap;
-    this.matAwningStriped.needsUpdate = true;
-
-    this.matSoil.map = texPack.wheatMap;
-    this.matSoil.color.setHex(0xffffff);
-    this.matSoil.needsUpdate = true;
+    bind(this.matCinnabar, pbrSets.plaster, 0.35);
+    bind(this.matDarkTimber, pbrSets.wood, 0.65);
+    bind(this.matPlaster, pbrSets.plaster, 0.55);
+    bind(this.matJadeRoof, pbrSets.roof, 0.85);
+    bind(this.matCharcoalRoof, pbrSets.roof, 0.8);
+    bind(this.matMarble, pbrSets.flagstone, 0.5);
+    bind(this.matGranite, pbrSets.cliff, 0.75);
   }
 
   setHeightSampler(sampler: (x: number, z: number) => number): void {
@@ -359,26 +346,22 @@ export class StructureRenderer {
   ): void {
     for (const [id, rec] of this.structures.entries()) {
       if (!structures.has(id)) {
-        this.structuresGroup.remove(rec.root);
-        disposeObject3D(rec.root, {
-          skipSharedGeometries: this.sharedGeos,
-          skipSharedMaterials: this.sharedMats,
-        });
+        this.disposeStructureRecord(rec);
         this.structures.delete(id);
       }
     }
 
     for (const s of structures.values()) {
       const existing = this.structures.get(s.id);
-      const tribeColor = s.tribeId ? (tribes.get(s.tribeId)?.color ?? '#e6a84c') : '#9aa2aa';
-      if (!existing) {
-        const rec = this.createStructureVisual(s, tribeColor);
+      if (!existing || existing.blueprint !== s.blueprint) {
+        if (existing) {
+          this.disposeStructureRecord(existing);
+        }
+        const rec = this.createStructureVisual(s, tribes);
         this.structures.set(s.id, rec);
         this.structuresGroup.add(rec.root);
       } else {
-        existing.data = s;
-        existing.root.position.set(s.x, this.sampleHeight(s.x, s.z), s.z);
-        this.updateStructureVisualState(existing, tribeColor);
+        this.updateStructureVisual(existing, s, tribes);
       }
     }
   }
@@ -395,44 +378,38 @@ export class StructureRenderer {
       }
     }
 
-    let idx = 0;
     for (const bag of lootBags.values()) {
-      idx += 1;
-      const y = this.sampleHeight(bag.x, bag.z);
+      const groundY = this.sampleHeight(bag.x, bag.z);
       const existing = this.lootBags.get(bag.id);
       if (!existing) {
         const root = new THREE.Group();
         root.userData = { entityKind: 'loot', entityId: bag.id };
 
-        const pouch = new THREE.Mesh(this.geoSphere, this.matLeather);
-        pouch.scale.set(0.65, 0.52, 0.65);
-        pouch.position.y = 0.28;
+        // Xianxia embroidered Spirit-Storage Pouch (`储物袋`) with glowing jade drawstring
+        const pouch = new THREE.Mesh(this.geoSphere, this.matSilkJade);
+        pouch.scale.set(0.42, 0.48, 0.36);
+        pouch.position.y = 0.32;
         pouch.castShadow = true;
-        root.add(pouch);
 
-        const tie = new THREE.Mesh(this.geoUnitCone, this.matGold);
-        tie.scale.set(0.32, 0.26, 0.32);
+        const tie = new THREE.Mesh(this.geoUnitCyl, this.matGold);
+        tie.scale.set(0.24, 0.08, 0.24);
         tie.position.y = 0.56;
-        root.add(tie);
 
-        const glowGeo = new THREE.RingGeometry(0.45, 0.62, 16);
-        glowGeo.rotateX(-Math.PI / 2);
-        const glowMat = new THREE.MeshBasicMaterial({
-          color: 0xf6c453,
-          transparent: true,
-          opacity: 0.7,
-          side: THREE.DoubleSide,
-        });
-        const glow = new THREE.Mesh(glowGeo, glowMat);
-        glow.position.y = 0.05;
-        disableRaycast(glow);
-        root.add(glow);
+        const beacon = new THREE.Mesh(this.geoOcta, this.matSpiritCyan);
+        beacon.scale.setScalar(0.2);
+        beacon.position.y = 0.92;
 
-        root.position.set(bag.x, y, bag.z);
+        root.add(pouch, tie, beacon);
+        root.position.set(bag.x, groundY, bag.z);
         this.lootGroup.add(root);
-        this.lootBags.set(bag.id, { id: bag.id, root, baseY: y, phase: idx * 1.1 });
+        this.lootBags.set(bag.id, {
+          id: bag.id,
+          root,
+          baseY: groundY,
+          phase: (bag.x * 0.7 + bag.z * 1.1) % (Math.PI * 2),
+        });
       } else {
-        existing.baseY = y;
+        existing.baseY = groundY;
         existing.root.position.x = bag.x;
         existing.root.position.z = bag.z;
       }
@@ -451,91 +428,103 @@ export class StructureRenderer {
       }
     }
 
-    for (const c of caravans.values()) {
-      const y = this.sampleHeight(c.x, c.z);
-      const existing = this.caravans.get(c.id);
+    for (const caravan of caravans.values()) {
+      const groundY = this.sampleHeight(caravan.x, caravan.z);
+      const existing = this.caravans.get(caravan.id);
       if (!existing) {
-        const rec = this.createCaravanVisual(c);
-        rec.root.position.set(c.x, y, c.z);
-        this.caravansGroup.add(rec.root);
-        this.caravans.set(c.id, rec);
+        const root = new THREE.Group();
+        root.userData = { entityKind: 'caravan', entityId: caravan.id };
+
+        // Ornate Chinese Xianxia Merchant Spirit-Carriage (`商会灵车`) with curved canopy roof & lanterns
+        const chassis = new THREE.Mesh(this.geoUnitBox, this.matDarkTimber);
+        chassis.scale.set(1.7, 0.38, 2.75);
+        chassis.position.y = 0.75;
+        chassis.castShadow = true;
+        root.add(chassis);
+
+        const cabin = new THREE.Mesh(this.geoUnitBox, this.matCinnabar);
+        cabin.scale.set(1.5, 1.05, 1.95);
+        cabin.position.y = 1.45;
+        cabin.castShadow = true;
+        root.add(cabin);
+
+        const roof = new THREE.Mesh(this.geoCurvedRoof, this.matJadeRoof);
+        roof.scale.set(2.15, 0.78, 2.65);
+        roof.position.y = 1.98;
+        roof.castShadow = true;
+        root.add(roof);
+
+        for (const wx of [-0.92, 0.92] as const) {
+          for (const wz of [-0.9, 0.9] as const) {
+            const wheel = new THREE.Mesh(this.geoUnitCyl, this.matDarkTimber);
+            wheel.scale.set(0.84, 0.16, 0.84);
+            wheel.rotation.z = Math.PI / 2;
+            wheel.position.set(wx, 0.44, wz);
+            root.add(wheel);
+          }
+        }
+
+        const lantern = this.buildPalaceLantern(0.75);
+        lantern.position.set(0, 1.75, 1.42);
+        root.add(lantern);
+
+        const pole = new THREE.Mesh(this.geoUnitCyl, this.matGold);
+        pole.scale.set(0.06, 2.6, 0.06);
+        pole.position.set(-0.78, 2.05, -1.05);
+        const pennant = new THREE.Mesh(this.geoUnitBox, this.matSilkRed);
+        pennant.scale.set(0.05, 0.65, 0.95);
+        pennant.position.set(-0.78, 2.95, -0.58);
+        root.add(pole, pennant);
+
+        root.position.set(caravan.x, groundY, caravan.z);
+        this.caravansGroup.add(root);
+        this.caravans.set(caravan.id, { id: caravan.id, root, pennant });
       } else {
-        existing.root.position.set(c.x, y, c.z);
+        existing.root.position.set(caravan.x, groundY, caravan.z);
       }
     }
   }
 
   ingestCombatEffects(effects: readonly CombatEffect[]): void {
-    // Avoid queuing transient meshes while background tab rAF is paused
-    if (typeof document !== 'undefined' && document.hidden) {
-      return;
-    }
-
     for (const fx of effects) {
       if (this.seenEffectIds.has(fx.id)) continue;
       this.seenEffectIds.add(fx.id);
-      if (this.seenEffectIds.size > 200) {
+      if (this.seenEffectIds.size > 400) {
         const first = this.seenEffectIds.values().next().value;
         if (first !== undefined) this.seenEffectIds.delete(first);
       }
 
-      // Enforce hard queue cap so burst combat never grows unbounded
-      while (this.effects.length >= MAX_COMBAT_EFFECTS) {
-        const oldest = this.effects.shift();
-        if (oldest) {
-          this.effectsGroup.remove(oldest.root);
-          disposeObject3D(oldest.root, {
-            skipSharedGeometries: this.sharedGeos,
-            skipSharedMaterials: this.sharedMats,
-          });
-        }
-      }
-
-      const fromY = this.sampleHeight(fx.fromX, fx.fromZ) + (fx.kind === 'arrow' ? 3.2 : 1.0);
-      const toY = this.sampleHeight(fx.toX, fx.toZ) + 0.9;
+      const fromY = this.sampleHeight(fx.fromX, fx.fromZ) + 1.25;
+      const toY = this.sampleHeight(fx.toX, fx.toZ) + 1.15;
       const from = new THREE.Vector3(fx.fromX, fromY, fx.fromZ);
       const to = new THREE.Vector3(fx.toX, toY, fx.toZ);
 
       const root = new THREE.Group();
+      disableRaycast(root);
+
       if (fx.kind === 'melee') {
-        const ringGeo = new THREE.RingGeometry(0.2, 0.55, 16);
-        ringGeo.rotateX(-Math.PI / 2);
-        const ringMat = new THREE.MeshBasicMaterial({
-          color: 0xff5a45,
+        // Luminous Xianxia Sword-Qi Crescent Arc (`剑气斩`)
+        const slashMat = new THREE.MeshBasicMaterial({
+          color: 0x67e8f9,
           transparent: true,
           opacity: 0.92,
           side: THREE.DoubleSide,
         });
-        const slash = new THREE.Mesh(ringGeo, ringMat);
-        slash.position.copy(to);
+        const slashGeo = new THREE.RingGeometry(0.45, 1.05, 16, 1, -Math.PI * 0.42, Math.PI * 0.84);
+        const slash = new THREE.Mesh(slashGeo, slashMat);
+        slash.rotation.x = -Math.PI / 2;
         root.add(slash);
-
-        const spark = new THREE.Mesh(
-          this.geoOcta,
-          new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.95 }),
-        );
-        spark.scale.setScalar(0.38);
-        spark.position.copy(to);
-        root.add(spark);
+        root.position.copy(from).lerp(to, 0.68);
+        root.lookAt(to.x, root.position.y, to.z);
       } else {
-        const shaft = new THREE.Mesh(
-          this.geoUnitCyl,
-          new THREE.MeshBasicMaterial({ color: 0xffe066 }),
-        );
-        shaft.scale.set(0.08, 0.9, 0.08);
-        shaft.rotation.x = Math.PI / 2;
-        const arrowPivot = new THREE.Group();
-        arrowPivot.add(shaft);
-        arrowPivot.position.copy(from);
-        root.add(arrowPivot);
-
-        const lineGeo = new THREE.BufferGeometry().setFromPoints([from, to]);
-        const lineMat = new THREE.LineBasicMaterial({
-          color: 0xffb703,
-          transparent: true,
-          opacity: 0.75,
-        });
-        root.add(new THREE.Line(lineGeo, lineMat));
+        // Flying Sword-Qi Spirit Bolt (`飞剑流光`)
+        const boltMat = new THREE.MeshBasicMaterial({ color: 0xfde68a });
+        const boltGeo = new THREE.ConeGeometry(0.09, 1.15, 6);
+        boltGeo.rotateX(Math.PI / 2);
+        const bolt = new THREE.Mesh(boltGeo, boltMat);
+        root.add(bolt);
+        root.position.copy(from);
+        root.lookAt(to);
       }
 
       this.effectsGroup.add(root);
@@ -546,8 +535,16 @@ export class StructureRenderer {
         from,
         to,
         age: 0,
-        duration: fx.kind === 'arrow' ? 0.36 : 0.45,
+        duration: fx.kind === 'melee' ? 0.34 : 0.42,
       });
+
+      while (this.effects.length > MAX_COMBAT_EFFECTS) {
+        const oldest = this.effects.shift();
+        if (oldest) {
+          this.effectsGroup.remove(oldest.root);
+          disposeObject3D(oldest.root);
+        }
+      }
     }
   }
 
@@ -556,188 +553,174 @@ export class StructureRenderer {
     this.lightCandidates.length = 0;
 
     for (const rec of this.structures.values()) {
-      if (rec.blueprint === 'campfire' && rec.flameOuter && rec.flameInner) {
-        const isLit = rec.data.lit && rec.data.fuel > 0;
-        rec.flameOuter.visible = isLit;
-        rec.flameInner.visible = isLit;
-        if (isLit) {
-          const flicker =
-            0.88 +
-            Math.sin(this.elapsed * 13.5 + rec.data.gx) * 0.14 +
-            Math.cos(this.elapsed * 21) * 0.07;
-          rec.flameOuter.scale.set(0.52 * flicker, 0.82 * flicker, 0.52 * flicker);
-          rec.flameInner.scale.set(0.32 * flicker, 0.56 * flicker, 0.32 * flicker);
-          rec.flameOuter.rotation.y = this.elapsed * 2.1;
+      const s = rec.data;
 
-          const lx = rec.root.position.x;
-          const ly = rec.root.position.y + 1.05;
-          const lz = rec.root.position.z;
-          const dx = lx - camera.position.x;
-          const dz = lz - camera.position.z;
+      // Animate bronze brazier / alchemy cauldron flames & smoke
+      if (rec.flameOuter && rec.flameInner) {
+        const active =
+          (s.blueprint === 'campfire' && s.lit && s.fuel > 0) || s.blueprint === 'mint';
+        rec.flameOuter.visible = active;
+        rec.flameInner.visible = active;
+        if (active) {
+          const flick = 0.88 + Math.sin(this.elapsed * 11 + s.x) * 0.14;
+          rec.flameOuter.scale.set(0.45 * flick, 0.82 * flick, 0.45 * flick);
+          rec.flameOuter.rotation.y = this.elapsed * 2.1;
+          rec.flameInner.scale.set(0.26 * flick, 0.54 * flick, 0.26 * flick);
+
+          const dx = rec.root.position.x - camera.position.x;
+          const dz = rec.root.position.z - camera.position.z;
           this.lightCandidates.push({
-            x: lx,
-            y: ly,
-            z: lz,
-            color: 0xff8c38,
-            intensity: 4.5 * flicker,
-            distance: 13,
+            x: rec.root.position.x,
+            y: rec.root.position.y + 1.9,
+            z: rec.root.position.z,
+            color: s.blueprint === 'mint' ? 0x67e8f9 : 0xff9f45,
+            intensity: (s.blueprint === 'mint' ? 3.2 : 3.8) * flick,
+            distance: 15,
             decay: 1.7,
             distSq: dx * dx + dz * dz,
           });
         }
-        if (rec.smokePuffs) {
-          for (let p = 0; p < rec.smokePuffs.length; p += 1) {
-            const puff = rec.smokePuffs[p]!;
-            puff.visible = isLit;
-            if (!isLit) continue;
-            const cycle = (this.elapsed * 0.42 + p * 0.333 + rec.data.gx * 0.17) % 1;
-            const sway = Math.sin(this.elapsed * 1.4 + p * 2.1) * 0.22 * cycle;
+      }
+
+      // Warm palace-lantern glow pools for major Xianxia civic halls
+      if (
+        s.blueprint === 'market_hall' ||
+        s.blueprint === 'bank' ||
+        s.blueprint === 'treasury' ||
+        s.blueprint === 'shop_stall'
+      ) {
+        const dx = rec.root.position.x - camera.position.x;
+        const dz = rec.root.position.z - camera.position.z;
+        this.lightCandidates.push({
+          x: rec.root.position.x,
+          y: rec.root.position.y + 3.2,
+          z: rec.root.position.z + 1.4,
+          color: s.blueprint === 'treasury' ? 0x5eead4 : 0xffb357,
+          intensity: 3.1,
+          distance: 16,
+          decay: 1.65,
+          distSq: dx * dx + dz * dz,
+        });
+      }
+
+      // Floating glowing spirit-array orb / formation crystal
+      if (rec.floatingOrb) {
+        rec.floatingOrb.rotation.y = this.elapsed * 1.1;
+        rec.floatingOrb.position.y =
+          ((rec.floatingOrb.userData['baseY'] as number | undefined) ?? 3.0) +
+          Math.sin(this.elapsed * 2.4 + s.x) * 0.14;
+      }
+
+      if (rec.smokePuffs) {
+        const showSmoke =
+          (s.blueprint === 'campfire' && s.lit && s.fuel > 0) || s.blueprint === 'mint';
+        for (let i = 0; i < rec.smokePuffs.length; i += 1) {
+          const puff = rec.smokePuffs[i]!;
+          puff.visible = showSmoke;
+          if (showSmoke) {
+            const cycle = (this.elapsed * 0.42 + i / rec.smokePuffs.length) % 1;
             puff.position.set(
-              sway,
-              1.05 + cycle * 2.9,
-              Math.cos(this.elapsed * 1.1 + p) * 0.14 * cycle,
+              Math.sin(cycle * 6 + i) * 0.22,
+              1.6 + cycle * 2.8,
+              Math.cos(cycle * 5 + i) * 0.18,
             );
-            const s = (0.24 + cycle * 0.56) * Math.sin(cycle * Math.PI);
-            puff.scale.setScalar(Math.max(0.01, s));
-            puff.rotation.y = this.elapsed * 0.6 + p;
+            puff.scale.setScalar(0.18 + cycle * 0.44);
           }
         }
       }
 
-      if (rec.blueprint === 'boundary_stone' && rec.territoryLineMat) {
-        rec.territoryLineMat.opacity = 0.44 + Math.sin(this.elapsed * 2.0 + rec.data.gx) * 0.14;
+      if (rec.steleRuneMat) {
+        rec.steleRuneMat.emissiveIntensity = 1.0 + Math.sin(this.elapsed * 2.5 + s.z) * 0.35;
       }
 
-      if (rec.blueprint === 'gate' && rec.gateLeaf) {
-        const targetAngle = rec.data.gateOpen ? -Math.PI * 0.48 : 0;
-        rec.gateLeaf.rotation.y += (targetAngle - rec.gateLeaf.rotation.y) * Math.min(1, dt * 8);
-      }
-
-      if (rec.blueprint === 'farm_plot' && rec.wheatGroup) {
-        rec.wheatGroup.rotation.z = Math.sin(this.elapsed * 1.9 + rec.data.gx) * 0.05;
-      }
-
-      if (rec.blueprint === 'bank' && rec.bankBannerMat && rec.data.insolvent) {
-        const pulse = 0.55 + Math.sin(this.elapsed * 5.2) * 0.45;
-        rec.bankBannerMat.emissiveIntensity = 0.8 + pulse * 0.9;
-      }
-
-      if (rec.hpBarBg && rec.hpBarBg.visible) {
-        rec.hpBarBg.lookAt(camera.position);
+      // Only show damaged structure HP bars when actively under siege (< 75% HP) AND within 18m (billboarded)
+      if (rec.hpBarBg && rec.hpBarFill) {
+        const ratio = s.maxHp > 0 ? Math.max(0, Math.min(1, s.hp / s.maxHp)) : 1;
+        const distSq =
+          (rec.root.position.x - camera.position.x) ** 2 +
+          (rec.root.position.z - camera.position.z) ** 2;
+        const showHp = ratio < 0.75 && distSq < 18 * 18;
+        rec.hpBarBg.visible = showHp;
+        rec.hpBarFill.visible = showHp;
+        if (showHp) {
+          rec.hpBarBg.quaternion.copy(camera.quaternion);
+          rec.hpBarFill.quaternion.copy(camera.quaternion);
+        }
       }
     }
 
-    for (const bag of this.lootBags.values()) {
-      bag.root.position.y = bag.baseY + Math.sin(this.elapsed * 2.8 + bag.phase) * 0.08;
-      bag.root.rotation.y = this.elapsed * 0.85 + bag.phase;
-    }
-
-    for (const c of this.caravans.values()) {
-      if (c.pennant) {
-        c.pennant.rotation.y = Math.sin(this.elapsed * 3.1) * 0.25;
-      }
-      const lx = c.root.position.x;
-      const ly = c.root.position.y + 1.65;
-      const lz = c.root.position.z + 1.55;
-      const dx = lx - camera.position.x;
-      const dz = lz - camera.position.z;
-      this.lightCandidates.push({
-        x: lx,
-        y: ly,
-        z: lz,
-        color: 0xffbe55,
-        intensity: 3.2 + Math.sin(this.elapsed * 7.4) * 0.4,
-        distance: 16,
-        decay: 1.6,
-        distSq: dx * dx + dz * dz,
-      });
-    }
-
-    // Assign closest active heat/lantern sources to the fixed PointLight pool
-    if (this.lightCandidates.length > POINT_LIGHT_POOL_SIZE) {
-      this.lightCandidates.sort((a, b) => a.distSq - b.distSq);
-    }
+    // Assign pooled lights to closest active lanterns/braziers
+    this.lightCandidates.sort((a, b) => a.distSq - b.distSq);
     for (let i = 0; i < this.lightPool.length; i += 1) {
       const light = this.lightPool[i]!;
       const cand = this.lightCandidates[i];
-      if (cand) {
+      if (cand && cand.distSq < 95 * 95) {
+        light.visible = true;
         light.position.set(cand.x, cand.y, cand.z);
         light.color.setHex(cand.color);
         light.intensity = cand.intensity;
         light.distance = cand.distance;
         light.decay = cand.decay;
       } else {
+        light.visible = false;
         light.intensity = 0;
       }
     }
 
-    // Update transient combat effects
+    // Bob Spirit-Storage Pouches
+    for (const bag of this.lootBags.values()) {
+      bag.root.position.y = bag.baseY + Math.sin(this.elapsed * 3.1 + bag.phase) * 0.08;
+      bag.root.rotation.y = this.elapsed * 0.9 + bag.phase;
+    }
+
+    // Flutter merchant caravan silk pennants
+    for (const caravan of this.caravans.values()) {
+      if (caravan.pennant) {
+        caravan.pennant.rotation.y = Math.sin(this.elapsed * 5.2) * 0.22;
+      }
+    }
+
+    // Advance sword-qi combat effects
     for (let i = this.effects.length - 1; i >= 0; i -= 1) {
       const fx = this.effects[i]!;
       fx.age += dt;
       const t = Math.min(1, fx.age / fx.duration);
-      if (fx.kind === 'melee') {
-        const slash = fx.root.children[0];
-        if (slash instanceof THREE.Mesh) {
-          slash.scale.setScalar(1 + t * 2.2);
-          if (slash.material instanceof THREE.MeshBasicMaterial) {
-            slash.material.opacity = 1 - t;
-          }
-        }
-        const spark = fx.root.children[1];
-        if (spark instanceof THREE.Mesh) {
-          spark.position.y = fx.to.y + t * 0.9;
-          spark.rotation.y += dt * 10;
-          if (spark.material instanceof THREE.MeshBasicMaterial) {
-            spark.material.opacity = 1 - t;
-          }
-        }
+      if (fx.kind === 'arrow') {
+        fx.root.position.lerpVectors(fx.from, fx.to, t);
+        fx.root.position.y += Math.sin(t * Math.PI) * 0.55;
       } else {
-        const arrowPivot = fx.root.children[0];
-        if (arrowPivot) {
-          arrowPivot.position.lerpVectors(fx.from, fx.to, t);
-          arrowPivot.position.y += Math.sin(t * Math.PI) * 1.4;
-          arrowPivot.lookAt(fx.to);
-        }
-        const line = fx.root.children[1];
-        if (line instanceof THREE.Line && line.material instanceof THREE.LineBasicMaterial) {
-          line.material.opacity = (1 - t) * 0.7;
-        }
+        fx.root.scale.setScalar(0.8 + t * 0.85);
       }
-
       if (fx.age >= fx.duration) {
         this.effectsGroup.remove(fx.root);
-        disposeObject3D(fx.root, {
-          skipSharedGeometries: this.sharedGeos,
-          skipSharedMaterials: this.sharedMats,
-        });
+        disposeObject3D(fx.root);
         this.effects.splice(i, 1);
       }
     }
 
-    // Update selection highlight ring
+    // Selection beacon
     if (this.selectedKind && this.selectedId) {
       let targetObj: THREE.Object3D | undefined;
-      let scale = 1.0;
+      let scale = 1.2;
       if (this.selectedKind === 'structure') {
         targetObj = this.structures.get(this.selectedId)?.root;
-        scale = 1.15;
+        scale = 1.65;
       } else if (this.selectedKind === 'caravan') {
         targetObj = this.caravans.get(this.selectedId)?.root;
-        scale = 1.8;
+        scale = 1.35;
       } else if (this.selectedKind === 'loot') {
         targetObj = this.lootBags.get(this.selectedId)?.root;
-        scale = 0.75;
+        scale = 0.65;
       }
       if (targetObj) {
         this.selectionRing.visible = true;
         this.selectionRing.position.set(
           targetObj.position.x,
-          targetObj.position.y + 0.08,
+          targetObj.position.y + 0.09,
           targetObj.position.z,
         );
-        const pulse = 1 + Math.sin(this.elapsed * 4.5) * 0.06;
-        this.selectionRing.scale.setScalar(scale * pulse);
+        const pulse = scale * (1 + Math.sin(this.elapsed * 4.2) * 0.06);
+        this.selectionRing.scale.setScalar(pulse);
       } else {
         this.selectionRing.visible = false;
       }
@@ -746,14 +729,12 @@ export class StructureRenderer {
 
   dispose(): void {
     for (const rec of this.structures.values()) {
-      disposeObject3D(rec.root, {
-        skipSharedGeometries: this.sharedGeos,
-        skipSharedMaterials: this.sharedMats,
-      });
+      this.disposeStructureRecord(rec);
     }
     this.structures.clear();
 
     for (const rec of this.lootBags.values()) {
+      this.lootGroup.remove(rec.root);
       disposeObject3D(rec.root, {
         skipSharedGeometries: this.sharedGeos,
         skipSharedMaterials: this.sharedMats,
@@ -762,6 +743,7 @@ export class StructureRenderer {
     this.lootBags.clear();
 
     for (const rec of this.caravans.values()) {
+      this.caravansGroup.remove(rec.root);
       disposeObject3D(rec.root, {
         skipSharedGeometries: this.sharedGeos,
         skipSharedMaterials: this.sharedMats,
@@ -770,26 +752,29 @@ export class StructureRenderer {
     this.caravans.clear();
 
     for (const fx of this.effects) {
-      disposeObject3D(fx.root, {
-        skipSharedGeometries: this.sharedGeos,
-        skipSharedMaterials: this.sharedMats,
-      });
+      this.effectsGroup.remove(fx.root);
+      disposeObject3D(fx.root);
     }
     this.effects.length = 0;
 
+    this.selectionRing.geometry.dispose();
+    disposeMaterial(this.selectionRing.material);
+
     for (const light of this.lightPool) {
-      this.structuresGroup.remove(light);
       light.dispose();
     }
     this.lightPool.length = 0;
 
-    this.selectionRing.geometry.dispose();
-    disposeMaterial(this.selectionRing.material);
+    for (const tex of this.sharedTextures) {
+      tex.dispose();
+    }
+    this.sharedTextures.clear();
 
     for (const geo of this.sharedGeos) {
       geo.dispose();
     }
     this.sharedGeos.clear();
+
     for (const mat of this.sharedMats) {
       disposeMaterial(mat);
     }
@@ -806,35 +791,79 @@ export class StructureRenderer {
     return mat;
   }
 
-  private addPart(
+  private disposeStructureRecord(rec: StructureVisualRecord): void {
+    this.structuresGroup.remove(rec.root);
+    disposeObject3D(rec.root, {
+      skipSharedGeometries: this.sharedGeos,
+      skipSharedMaterials: this.sharedMats,
+    });
+  }
+
+  private buildPalaceLantern(scale = 1): THREE.Group {
+    const g = new THREE.Group();
+    const top = new THREE.Mesh(this.geoUnitCone, this.matGold);
+    top.scale.set(0.36, 0.14, 0.36);
+    top.position.y = 0.24;
+    const body = new THREE.Mesh(this.geoUnitCyl, this.matLanternGlow);
+    body.scale.set(0.34, 0.36, 0.34);
+    const bot = new THREE.Mesh(this.geoUnitCyl, this.matCinnabar);
+    bot.scale.set(0.24, 0.08, 0.24);
+    bot.position.y = -0.22;
+    const tassel = new THREE.Mesh(this.geoUnitCyl, this.matSilkRed);
+    tassel.scale.set(0.06, 0.22, 0.06);
+    tassel.position.y = -0.36;
+    g.add(top, body, bot, tassel);
+    g.scale.setScalar(scale);
+    return g;
+  }
+
+  private addBox(
     parent: THREE.Object3D,
-    geo: THREE.BufferGeometry,
     mat: THREE.Material,
-    pos: readonly [number, number, number],
-    scale: readonly [number, number, number],
-    rot?: readonly [number, number, number],
+    w: number,
+    h: number,
+    d: number,
+    x: number,
+    y: number,
+    z: number,
     castShadow = true,
   ): THREE.Mesh {
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(pos[0], pos[1], pos[2]);
-    mesh.scale.set(scale[0], scale[1], scale[2]);
-    if (rot) {
-      mesh.rotation.set(rot[0], rot[1], rot[2]);
-    }
-    mesh.castShadow = castShadow;
-    mesh.receiveShadow = true;
-    parent.add(mesh);
-    return mesh;
+    const m = new THREE.Mesh(this.geoUnitBox, mat);
+    m.scale.set(w, h, d);
+    m.position.set(x, y, z);
+    m.castShadow = castShadow;
+    m.receiveShadow = true;
+    parent.add(m);
+    return m;
+  }
+
+  private addCyl(
+    parent: THREE.Object3D,
+    mat: THREE.Material,
+    diameter: number,
+    h: number,
+    x: number,
+    y: number,
+    z: number,
+    castShadow = true,
+  ): THREE.Mesh {
+    const m = new THREE.Mesh(this.geoUnitCyl, mat);
+    m.scale.set(diameter, h, diameter);
+    m.position.set(x, y, z);
+    m.castShadow = castShadow;
+    m.receiveShadow = true;
+    parent.add(m);
+    return m;
   }
 
   private createStructureVisual(
     s: PublicStructureSummary,
-    tribeColor: string,
+    tribes: ReadonlyMap<string, TribeEntity>,
   ): StructureVisualRecord {
     const root = new THREE.Group();
     root.userData = { entityKind: 'structure', entityId: s.id };
-    const y = this.sampleHeight(s.x, s.z);
-    root.position.set(s.x, y, s.z);
+    const groundY = this.sampleHeight(s.x, s.z);
+    root.position.set(s.x, groundY, s.z);
 
     const rec: StructureVisualRecord = {
       id: s.id,
@@ -844,888 +873,633 @@ export class StructureRenderer {
     };
 
     switch (s.blueprint) {
-      case 'campfire': {
-        for (let i = 0; i < 6; i += 1) {
-          const ang = (i / 6) * Math.PI * 2;
-          this.addPart(
-            root,
-            this.geoSphere,
-            this.matStoneDark,
-            [Math.cos(ang) * 0.55, 0.14, Math.sin(ang) * 0.55],
-            [0.32, 0.22, 0.32],
-          );
-        }
-        this.addPart(
-          root,
-          this.geoUnitCyl,
-          this.matWoodDark,
-          [0, 0.16, 0],
-          [0.16, 0.85, 0.16],
-          [Math.PI / 2, 0, 0.4],
-        );
-        this.addPart(
-          root,
-          this.geoUnitCyl,
-          this.matWoodDark,
-          [0, 0.16, 0],
-          [0.16, 0.85, 0.16],
-          [Math.PI / 2, 0, -0.5],
-        );
-        rec.flameOuter = this.addPart(
-          root,
-          this.geoUnitCone,
-          this.matFlameOuter,
-          [0, 0.56, 0],
-          [0.52, 0.82, 0.52],
-          undefined,
-          false,
-        );
-        rec.flameInner = this.addPart(
-          root,
-          this.geoUnitCone,
-          this.matFlameInner,
-          [0, 0.48, 0],
-          [0.32, 0.56, 0.32],
-          undefined,
-          false,
-        );
-        const puffs: THREE.Mesh[] = [];
-        for (let p = 0; p < 3; p += 1) {
-          const puff = this.addPart(
-            root,
-            this.geoSphere,
-            this.matSmoke,
-            [0, 1.2 + p * 0.7, 0],
-            [0.32, 0.28, 0.32],
-            undefined,
-            false,
-          );
-          disableRaycast(puff);
-          puffs.push(puff);
-        }
-        rec.smokePuffs = puffs;
+      case 'market_hall':
+        this.buildWanbaoPavilion(root);
         break;
-      }
-      case 'shelter': {
-        // Authentic Medieval Half-Timbered Tudor/Fachwerk Townhouse (Manor Lords style)
-        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.05, 0], [2.28, 0.1, 2.18]);
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.34, 0], [1.88, 0.52, 1.74]);
-        // Jettying overhanging Fachwerk upper story
-        this.addPart(root, this.geoUnitBox, this.matHalfTimber, [0, 1.12, 0], [2.02, 1.06, 1.88]);
-        // Overhanging pitched terracotta clay-tile gable roof + oak ridge beam
-        this.addPart(root, this.geoGableRoof, this.matTerracotta, [0, 1.62, 0], [2.36, 1.18, 2.22]);
-        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 2.78, 0], [0.14, 0.14, 2.3]);
-        // Dressed stone chimney
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matStoneLight,
-          [0.58, 2.32, -0.42],
-          [0.36, 1.35, 0.36],
-        );
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matStoneDark,
-          [0.58, 3.02, -0.42],
-          [0.44, 0.1, 0.44],
-        );
-        // Arched oak portal + glowing diamond-leaded cottage windows
-        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 0.56, 0.89], [0.48, 0.82, 0.08]);
-        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 1.02, 0.96], [0.68, 0.1, 0.24]);
-        for (const [wx, wy, wz] of [
-          [-0.56, 1.18, 0.95],
-          [0.56, 1.18, 0.95],
-          [-0.56, 1.18, -0.95],
-          [0.56, 1.18, -0.95],
-        ] as const) {
-          this.addPart(
-            root,
-            this.geoUnitBox,
-            this.matWindowGlow,
-            [wx, wy, wz],
-            [0.36, 0.42, 0.06],
-            undefined,
-            false,
-          );
-        }
-        // Timber side barrel
-        this.addPart(
-          root,
-          this.geoUnitCyl,
-          this.matWoodWarm,
-          [-1.08, 0.28, 0.45],
-          [0.3, 0.44, 0.3],
-        );
-        rec.lockBadge = this.addPart(
-          root,
-          this.geoOcta,
-          this.matGold,
-          [0, 1.62, 1.02],
-          [0.2, 0.24, 0.12],
-          undefined,
-          false,
-        );
+      case 'bank':
+        this.buildJubaoBank(root, rec);
         break;
-      }
-      case 'storage': {
-        // Timber-framed Granary & Guild Warehouse with pitched slate roof & cargo sacks
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.2, 0], [2.05, 0.4, 1.9]);
-        this.addPart(root, this.geoUnitBox, this.matHalfTimber, [0, 0.98, 0], [1.92, 1.18, 1.76]);
-        this.addPart(root, this.geoGableRoof, this.matRoofSlate, [0, 1.54, 0], [2.22, 0.95, 2.08]);
-        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 0.72, 0.9], [0.78, 0.96, 0.08]);
-        this.addPart(root, this.geoUnitBox, this.matIron, [0, 0.72, 0.95], [0.82, 0.12, 0.04]);
-        this.addPart(
-          root,
-          this.geoUnitCyl,
-          this.matWoodWarm,
-          [-0.74, 0.34, 1.05],
-          [0.34, 0.48, 0.34],
-        );
-        this.addPart(root, this.geoUnitBox, this.matCanvas, [0.68, 0.32, 1.02], [0.46, 0.42, 0.42]);
-        rec.lockBadge = this.addPart(
-          root,
-          this.geoOcta,
-          this.matGold,
-          [0, 1.38, 0.96],
-          [0.22, 0.26, 0.12],
-          undefined,
-          false,
-        );
+      case 'treasury':
+        this.buildCangbaoPagoda(root, rec);
         break;
-      }
-      case 'wall': {
-        // Medieval Crenellated Ashlar Stone Rampart with merlons & timber wall-walk
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.28, 0], [2.0, 0.56, 1.02]);
-        this.addPart(root, this.geoUnitBox, this.matStoneLight, [0, 1.15, 0], [2.0, 1.24, 0.84]);
-        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 1.62, -0.35], [1.98, 0.14, 0.42]);
-        for (const mx of [-0.72, 0, 0.72]) {
-          this.addPart(
-            root,
-            this.geoUnitBox,
-            this.matStoneLight,
-            [mx, 1.96, 0.28],
-            [0.44, 0.42, 0.28],
-          );
-        }
+      case 'watchtower':
+        this.buildStarWatchPagoda(root, rec);
         break;
-      }
-      case 'gate': {
-        // Fortified Medieval City Gatehouse with flanking crenellated bastions
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matStoneLight,
-          [-0.88, 1.25, 0],
-          [0.58, 2.5, 0.96],
-        );
-        this.addPart(root, this.geoUnitBox, this.matStoneLight, [0.88, 1.25, 0], [0.58, 2.5, 0.96]);
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 2.3, 0], [2.36, 0.48, 0.96]);
-        for (const mx of [-0.88, -0.3, 0.3, 0.88]) {
-          this.addPart(
-            root,
-            this.geoUnitBox,
-            this.matStoneLight,
-            [mx, 2.72, 0.34],
-            [0.36, 0.38, 0.26],
-          );
-        }
-
-        const gatePivot = new THREE.Group();
-        gatePivot.position.set(-0.58, 0.1, 0);
-        this.addPart(
-          gatePivot,
-          this.geoUnitBox,
-          this.matWoodDark,
-          [0.58, 0.96, 0],
-          [1.18, 1.9, 0.24],
-        );
-        this.addPart(gatePivot, this.geoUnitBox, this.matIron, [0.58, 0.56, 0], [1.22, 0.14, 0.28]);
-        this.addPart(gatePivot, this.geoUnitBox, this.matIron, [0.58, 1.38, 0], [1.22, 0.14, 0.28]);
-        root.add(gatePivot);
-        rec.gateLeaf = gatePivot;
-        rec.lockBadge = this.addPart(
-          root,
-          this.geoOcta,
-          this.matGold,
-          [0, 2.34, 0.56],
-          [0.24, 0.28, 0.14],
-          undefined,
-          false,
-        );
+      case 'mint':
+        this.buildAlchemyHall(root, rec);
         break;
-      }
-      case 'watchtower': {
-        // Tapered Medieval Stone Keep Tower with cantilevered timber hoardings & conical slate spire
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.46, 0], [1.82, 0.92, 1.82]);
-        this.addPart(root, this.geoUnitBox, this.matStoneLight, [0, 2.02, 0], [1.42, 2.28, 1.42]);
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matWindowGlow,
-          [0, 2.2, 0.72],
-          [0.18, 0.52, 0.06],
-          undefined,
-          false,
-        );
-        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 3.24, 0], [1.86, 0.22, 1.86]);
-        this.addPart(root, this.geoUnitBox, this.matHalfTimber, [0, 3.74, 0], [1.74, 0.82, 1.74]);
-        this.addPart(
-          root,
-          this.geoUnitCone,
-          this.matRoofSlate,
-          [0, 4.78, 0],
-          [2.25, 1.35, 2.25],
-          [0, Math.PI / 4, 0],
-        );
-        this.addPart(root, this.geoUnitCyl, this.matIron, [0, 5.65, 0], [0.06, 0.65, 0.06]);
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matAwningRed,
-          [0.28, 5.82, 0],
-          [0.56, 0.24, 0.04],
-          undefined,
-          false,
-        );
-        this.addPart(
-          root,
-          this.geoOcta,
-          this.matFlameOuter,
-          [0, 3.74, 0.96],
-          [0.22, 0.28, 0.22],
-          undefined,
-          false,
-        );
+      case 'shelter':
+        this.buildDaoistCourtyard(root);
         break;
-      }
-      case 'boundary_stone': {
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.22, 0], [1.2, 0.44, 1.2]);
-        this.addPart(root, this.geoUnitCyl, this.matStoneLight, [0, 1.35, 0], [0.58, 2.1, 0.58]);
-        this.addPart(root, this.geoUnitCone, this.matStoneLight, [0, 2.65, 0], [0.6, 0.55, 0.6]);
-
-        const tColor = new THREE.Color(tribeColor);
-        const runeMat = new THREE.MeshStandardMaterial({
-          color: tColor,
-          emissive: tColor,
-          emissiveIntensity: 0.9,
-          flatShading: true,
-        });
-        this.addPart(
-          root,
-          this.geoOcta,
-          runeMat,
-          [0, 1.6, 0],
-          [0.64, 0.75, 0.64],
-          undefined,
-          false,
-        );
-        rec.steleRuneMat = runeMat;
-
-        // Terrain-conforming glowing territory perimeter line (no muddy solid disc)
-        const segments = 72;
-        const radius = BOUNDARY_RADIUS * TILE_SIZE;
-        const linePositions = new Float32Array(segments * 3);
-        const baseGroundY = this.sampleHeight(s.x, s.z);
-        for (let i = 0; i < segments; i += 1) {
-          const ang = (i / segments) * Math.PI * 2;
-          const lx = Math.cos(ang) * radius;
-          const lz = Math.sin(ang) * radius;
-          const sampleY = this.sampleHeight(s.x + lx, s.z + lz);
-          linePositions[i * 3] = lx;
-          linePositions[i * 3 + 1] = Math.max(-0.1, sampleY - baseGroundY) + 0.24;
-          linePositions[i * 3 + 2] = lz;
-        }
-        const lineGeo = new THREE.BufferGeometry();
-        lineGeo.setAttribute('position', new THREE.BufferAttribute(linePositions, 3));
-        const lineMat = new THREE.LineBasicMaterial({
-          color: tColor,
-          transparent: true,
-          opacity: 0.48,
-          depthWrite: false,
-        });
-        const territoryLine = new THREE.LineLoop(lineGeo, lineMat);
-        disableRaycast(territoryLine);
-        root.add(territoryLine);
-
-        rec.territoryLine = territoryLine;
-        rec.territoryLineMat = lineMat;
+      case 'shop_stall':
+        this.buildXianxiaStall(root);
         break;
-      }
-      case 'law_stele': {
-        // Carved Royal City Charter Obelisk & Brass Edict Plaque on stepped stone plinth
-        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.1, 0], [1.9, 0.2, 1.9]);
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.36, 0], [1.45, 0.34, 1.2]);
-        this.addPart(root, this.geoUnitBox, this.matStoneLight, [0, 1.62, 0], [1.02, 2.2, 0.52]);
-        this.addPart(root, this.geoGableRoof, this.matStoneDark, [0, 2.72, 0], [1.18, 0.52, 0.66]);
-        this.addPart(
-          root,
-          this.geoOcta,
-          this.matGold,
-          [0, 3.42, 0],
-          [0.24, 0.32, 0.24],
-          undefined,
-          false,
-        );
-        const steleMat = new THREE.MeshStandardMaterial({
-          color: 0xe6be62,
-          emissive: 0x996b18,
-          emissiveIntensity: s.lawId ? 0.9 : 0.25,
-          metalness: 0.72,
-          roughness: 0.3,
-        });
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          steleMat,
-          [0, 1.65, 0.28],
-          [0.72, 1.05, 0.05],
-          undefined,
-          false,
-        );
-        rec.steleRuneMat = steleMat;
+      case 'price_board':
+        this.buildPriceKiosk(root);
         break;
-      }
-      case 'farm_plot': {
-        // Enclosed Medieval Cropland with furrowed soil, golden wheat sheaves & split-rail oak fence
-        this.addPart(root, this.geoUnitBox, this.matSoil, [0, 0.06, 0], [2.1, 0.12, 2.1]);
-        for (const [fx, fz] of [
-          [-1.02, -1.02],
-          [1.02, -1.02],
-          [-1.02, 1.02],
-          [1.02, 1.02],
-        ] as const) {
-          this.addPart(root, this.geoUnitBox, this.matWoodDark, [fx, 0.26, fz], [0.1, 0.52, 0.1]);
-        }
-        this.addPart(root, this.geoUnitBox, this.matWoodWarm, [0, 0.32, 1.02], [2.08, 0.08, 0.06]);
-        this.addPart(root, this.geoUnitBox, this.matWoodWarm, [0, 0.32, -1.02], [2.08, 0.08, 0.06]);
-        this.addPart(root, this.geoUnitBox, this.matWoodWarm, [1.02, 0.32, 0], [0.06, 0.08, 2.08]);
-        this.addPart(root, this.geoUnitBox, this.matWoodWarm, [-1.02, 0.32, 0], [0.06, 0.08, 2.08]);
-        const wheatGroup = new THREE.Group();
-        for (let row = -1; row <= 1; row += 1) {
-          for (let col = -1; col <= 1; col += 1) {
-            this.addPart(
-              wheatGroup,
-              this.geoUnitCone,
-              this.matWheat,
-              [col * 0.56, 0.44, row * 0.56],
-              [0.42, 0.72, 0.42],
-              undefined,
-              false,
-            );
-          }
-        }
-        root.add(wheatGroup);
-        rec.wheatGroup = wheatGroup;
+      case 'law_stele':
+        this.buildLawStele(root, rec);
         break;
-      }
-      case 'workbench': {
-        // Covered Medieval Artisan Workshop Lean-To with anvil, workbench & timber shed roof
-        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.05, 0], [2.0, 0.1, 1.85]);
-        for (const [px, pz] of [
-          [-0.86, -0.76],
-          [0.86, -0.76],
-          [-0.86, 0.76],
-          [0.86, 0.76],
-        ] as const) {
-          this.addPart(root, this.geoUnitBox, this.matWoodDark, [px, 0.92, pz], [0.14, 1.8, 0.14]);
-        }
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matRoofTimber,
-          [0, 1.86, 0],
-          [2.08, 0.16, 1.88],
-          [0.16, 0, 0],
-        );
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matWoodWarm,
-          [-0.18, 0.68, -0.15],
-          [1.35, 0.14, 0.75],
-        );
-        this.addPart(root, this.geoUnitBox, this.matIron, [0.46, 0.52, 0.32], [0.44, 0.34, 0.28]);
-        this.addPart(
-          root,
-          this.geoUnitCyl,
-          this.matWoodDark,
-          [0.46, 0.22, 0.32],
-          [0.42, 0.36, 0.42],
-        );
+      case 'campfire':
+        this.buildSpiritBrazier(root, rec);
         break;
-      }
-      case 'mint': {
-        // Royal Coinage Foundry & Forge with ashlar walls, glowing furnace, smokestack & golden coin crest
-        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.06, 0], [2.35, 0.12, 2.25]);
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.92, 0], [1.96, 1.66, 1.86]);
-        this.addPart(root, this.geoGableRoof, this.matRoofSlate, [0, 1.72, 0], [2.25, 1.05, 2.18]);
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matStoneLight,
-          [0.64, 2.38, -0.48],
-          [0.54, 1.72, 0.54],
-        );
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matFurnaceGlow,
-          [0, 0.56, 0.95],
-          [0.76, 0.66, 0.08],
-          undefined,
-          false,
-        );
-        this.addPart(
-          root,
-          this.geoUnitCyl,
-          this.matGold,
-          [0, 2.15, 0.96],
-          [0.52, 0.12, 0.52],
-          [Math.PI / 2, 0, 0],
-        );
-        rec.lockBadge = this.addPart(
-          root,
-          this.geoOcta,
-          this.matGold,
-          [-0.72, 1.15, 0.96],
-          [0.2, 0.24, 0.12],
-          undefined,
-          false,
-        );
+      case 'farm_plot':
+        this.buildSpiritHerbField(root, rec);
         break;
-      }
-      case 'shop_stall': {
-        // Cobblestone Medieval Guild Stall with striped woven awning & cargo barrels
-        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.05, 0], [2.15, 0.1, 2.0]);
-        this.addPart(root, this.geoUnitBox, this.matWoodWarm, [0, 0.48, 0.34], [1.78, 0.84, 0.72]);
-        for (const [px, pz] of [
-          [-0.82, -0.62],
-          [0.82, -0.62],
-          [-0.82, 0.66],
-          [0.82, 0.66],
-        ] as const) {
-          this.addPart(root, this.geoUnitBox, this.matWoodDark, [px, 1.04, pz], [0.13, 1.96, 0.13]);
-        }
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matAwningStriped,
-          [0, 2.02, 0.04],
-          [1.98, 0.12, 1.72],
-          [0.18, 0, 0],
-        );
-        this.addPart(
-          root,
-          this.geoUnitCyl,
-          this.matWoodDark,
-          [-0.55, 0.36, -0.32],
-          [0.36, 0.52, 0.36],
-        );
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matCanvas,
-          [0.46, 0.34, -0.34],
-          [0.48, 0.44, 0.42],
-        );
-        this.addPart(root, this.geoUnitBox, this.matGold, [-0.34, 1.02, 0.34], [0.32, 0.24, 0.3]);
-        rec.lockBadge = this.addPart(
-          root,
-          this.geoOcta,
-          this.matGold,
-          [0, 1.42, 0.78],
-          [0.2, 0.24, 0.12],
-          undefined,
-          false,
-        );
+      case 'workbench':
+        this.buildForgePavilion(root);
         break;
-      }
-      case 'market_hall': {
-        // Grand Medieval Guildhall & Market Exchange (Anno 1800 / Manor Lords centerpiece!)
-        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.08, 0], [3.35, 0.16, 3.1]);
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.3, 0], [2.85, 0.32, 2.55]);
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matStoneLight,
-          [0, 0.98, -0.18],
-          [2.45, 1.12, 1.75],
-        );
-        for (const px of [-1.1, -0.38, 0.38, 1.1]) {
-          this.addPart(
-            root,
-            this.geoUnitCyl,
-            this.matStoneLight,
-            [px, 1.02, 1.02],
-            [0.24, 1.16, 0.24],
-          );
-        }
-        this.addPart(root, this.geoUnitBox, this.matHalfTimber, [0, 2.02, 0], [2.78, 1.08, 2.38]);
-        for (const wx of [-0.78, 0, 0.78]) {
-          this.addPart(
-            root,
-            this.geoUnitBox,
-            this.matWindowGlow,
-            [wx, 2.04, 1.21],
-            [0.38, 0.48, 0.06],
-            undefined,
-            false,
-          );
-          this.addPart(
-            root,
-            this.geoUnitBox,
-            this.matWindowGlow,
-            [wx, 2.04, -1.21],
-            [0.38, 0.48, 0.06],
-            undefined,
-            false,
-          );
-        }
-        this.addPart(
-          root,
-          this.geoGableRoof,
-          this.matTerracotta,
-          [0, 2.52, 0],
-          [3.16, 1.45, 2.72],
-          [0, Math.PI / 2, 0],
-        );
-        this.addPart(root, this.geoUnitBox, this.matStoneLight, [0, 4.18, 0], [0.68, 0.85, 0.68]);
-        this.addPart(
-          root,
-          this.geoUnitCone,
-          this.matRoofSlate,
-          [0, 4.98, 0],
-          [0.95, 0.88, 0.95],
-          [0, Math.PI / 4, 0],
-        );
-        this.addPart(
-          root,
-          this.geoOcta,
-          this.matGold,
-          [0, 5.56, 0],
-          [0.26, 0.36, 0.26],
-          undefined,
-          false,
-        );
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matAwningRed,
-          [-1.25, 1.98, 1.24],
-          [0.24, 0.78, 0.04],
-          undefined,
-          false,
-        );
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matAwningRed,
-          [1.25, 1.98, 1.24],
-          [0.24, 0.78, 0.04],
-          undefined,
-          false,
-        );
+      case 'storage':
+        this.buildSpiritWarehouse(root);
         break;
-      }
-      case 'price_board': {
-        // Roofed Town Crier's Market Quotation Kiosk
-        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.05, 0], [1.75, 0.1, 1.0]);
-        this.addPart(root, this.geoUnitBox, this.matWoodDark, [-0.62, 0.95, 0], [0.14, 1.85, 0.14]);
-        this.addPart(root, this.geoUnitBox, this.matWoodDark, [0.62, 0.95, 0], [0.14, 1.85, 0.14]);
-        this.addPart(root, this.geoUnitBox, this.matSlateBoard, [0, 1.32, 0], [1.38, 0.98, 0.12]);
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matGold,
-          [0, 1.54, 0.08],
-          [0.96, 0.08, 0.03],
-          undefined,
-          false,
-        );
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matAwningCream,
-          [0, 1.3, 0.08],
-          [0.88, 0.07, 0.03],
-          undefined,
-          false,
-        );
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matAwningCream,
-          [0, 1.08, 0.08],
-          [0.78, 0.07, 0.03],
-          undefined,
-          false,
-        );
-        this.addPart(
-          root,
-          this.geoGableRoof,
-          this.matRoofTimber,
-          [0, 1.86, 0],
-          [0.64, 0.36, 1.72],
-          [0, Math.PI / 2, 0],
-        );
+      case 'wall':
+        this.buildSectWall(root);
         break;
-      }
-      case 'bank': {
-        // Fortified Florentine / Hanseatic Stone Merchant Bank with classical colonnade & gilded crest
-        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.07, 0], [2.95, 0.14, 2.75]);
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.34, 0], [2.52, 0.44, 2.32]);
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matStoneLight,
-          [0, 1.48, -0.14],
-          [2.32, 1.88, 1.86],
-        );
-        for (const px of [-0.92, -0.34, 0.34, 0.92]) {
-          this.addPart(
-            root,
-            this.geoUnitCyl,
-            this.matStoneLight,
-            [px, 1.45, 0.96],
-            [0.24, 1.82, 0.24],
-          );
-        }
-        this.addPart(root, this.geoUnitBox, this.matIron, [0, 1.15, 0.81], [0.64, 1.18, 0.12]);
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matWindowGlow,
-          [-0.74, 1.72, 0.81],
-          [0.34, 0.44, 0.06],
-          undefined,
-          false,
-        );
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matWindowGlow,
-          [0.74, 1.72, 0.81],
-          [0.34, 0.44, 0.06],
-          undefined,
-          false,
-        );
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 2.48, 0.04], [2.56, 0.2, 2.34]);
-        this.addPart(
-          root,
-          this.geoGableRoof,
-          this.matRoofSlate,
-          [0, 2.58, 0.02],
-          [2.58, 1.12, 2.36],
-        );
-        const bankBannerMat = new THREE.MeshStandardMaterial({
-          color: s.insolvent ? 0xc92a2a : 0xdba948,
-          emissive: s.insolvent ? 0x8a1515 : 0x5c400a,
-          emissiveIntensity: s.insolvent ? 1.1 : 0.35,
-          metalness: 0.78,
-          roughness: 0.28,
-        });
-        this.addPart(
-          root,
-          this.geoUnitCyl,
-          bankBannerMat,
-          [0, 3.04, 1.24],
-          [0.58, 0.12, 0.58],
-          [Math.PI / 2, 0, 0],
-        );
-        rec.bankBannerMat = bankBannerMat;
-        rec.lockBadge = this.addPart(
-          root,
-          this.geoOcta,
-          this.matGold,
-          [0, 1.92, 1.1],
-          [0.22, 0.26, 0.14],
-          undefined,
-          false,
-        );
+      case 'gate':
+        this.buildSectGate(root, rec);
         break;
-      }
-      case 'treasury': {
-        // Citadel Stone Keep Vault with crenellated battlements, four corner turrets & royal vault wheel
-        this.addPart(root, this.geoUnitBox, this.matCobble, [0, 0.07, 0], [2.85, 0.14, 2.85]);
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 0.38, 0], [2.42, 0.52, 2.42]);
-        this.addPart(root, this.geoUnitBox, this.matStoneLight, [0, 1.56, 0], [2.14, 1.92, 2.14]);
-        for (const [tx, tz] of [
-          [-1.02, -1.02],
-          [1.02, -1.02],
-          [-1.02, 1.02],
-          [1.02, 1.02],
-        ] as const) {
-          this.addPart(
-            root,
-            this.geoUnitCyl,
-            this.matStoneDark,
-            [tx, 1.72, tz],
-            [0.58, 2.55, 0.58],
-          );
-          this.addPart(
-            root,
-            this.geoUnitCone,
-            this.matRoofSlate,
-            [tx, 3.35, tz],
-            [0.72, 0.78, 0.72],
-          );
-        }
-        this.addPart(root, this.geoUnitBox, this.matStoneDark, [0, 2.62, 0], [2.26, 0.24, 2.26]);
-        this.addPart(root, this.geoUnitBox, this.matIron, [0, 1.15, 1.08], [0.78, 1.24, 0.12]);
-        this.addPart(
-          root,
-          this.geoUnitCyl,
-          this.matGold,
-          [0, 1.15, 1.16],
-          [0.58, 0.1, 0.58],
-          [Math.PI / 2, 0, 0],
-        );
-        this.addPart(root, this.geoUnitCyl, this.matIron, [0, 3.25, 0], [0.06, 1.1, 0.06]);
-        this.addPart(
-          root,
-          this.geoUnitBox,
-          this.matGold,
-          [0.34, 3.56, 0],
-          [0.68, 0.34, 0.05],
-          undefined,
-          false,
-        );
-        rec.lockBadge = this.addPart(
-          root,
-          this.geoOcta,
-          this.matGold,
-          [0.62, 1.88, 1.12],
-          [0.2, 0.24, 0.12],
-          undefined,
-          false,
-        );
+      case 'boundary_stone':
+        this.buildFormationPillar(root, rec, tribes);
         break;
-      }
     }
 
-    // Floating damage HP bar (visible only when damaged!)
-    const hpBgGeo = new THREE.PlaneGeometry(1.5, 0.16);
-    const hpBgMat = new THREE.MeshBasicMaterial({ color: 0x0f1722, side: THREE.DoubleSide });
-    const hpBg = new THREE.Mesh(hpBgGeo, hpBgMat);
-    hpBg.position.set(0, 3.2, 0);
+    // Subtle HP bar (only visible when damaged)
+    const hpBgMat = new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.DoubleSide });
+    const hpFillMat = new THREE.MeshBasicMaterial({ color: 0x34d399, side: THREE.DoubleSide });
+    const hpBg = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 0.16), hpBgMat);
+    const hpFill = new THREE.Mesh(new THREE.PlaneGeometry(1.74, 0.11), hpFillMat);
+    hpBg.position.set(0, 6.2, 0);
+    hpFill.position.set(0, 6.2, 0.01);
     hpBg.visible = false;
+    hpFill.visible = false;
     disableRaycast(hpBg);
-
-    const hpFillGeo = new THREE.PlaneGeometry(1.42, 0.1);
-    const hpFillMat = new THREE.MeshBasicMaterial({ color: 0x4ade80, side: THREE.DoubleSide });
-    const hpFill = new THREE.Mesh(hpFillGeo, hpFillMat);
-    hpFill.position.z = 0.01;
     disableRaycast(hpFill);
-    hpBg.add(hpFill);
-    root.add(hpBg);
+    root.add(hpBg, hpFill);
     rec.hpBarBg = hpBg;
     rec.hpBarFill = hpFill;
     rec.hpFillMat = hpFillMat;
 
-    this.updateStructureVisualState(rec, tribeColor);
+    this.updateStructureVisual(rec, s, tribes);
     return rec;
   }
 
-  private updateStructureVisualState(rec: StructureVisualRecord, tribeColor: string): void {
-    const s = rec.data;
-    if (rec.lockBadge) {
-      rec.lockBadge.visible = s.locked;
-    }
+  /** `market_hall` → 万宝楼 (Grand 2-Story Tang-Song Flying-Eave Exchange Pavilion, ~8.2m tall!) */
+  private buildWanbaoPavilion(root: THREE.Group): void {
+    // Double-stepped carved white-marble terrace plinth (`须弥座台基`)
+    this.addBox(root, this.matMarble, 6.4, 0.48, 5.4, 0, 0.24, 0);
+    this.addBox(root, this.matMarble, 5.7, 0.36, 4.7, 0, 0.66, 0);
+    // Front marble ceremonial stairs
+    this.addBox(root, this.matMarble, 2.2, 0.24, 0.9, 0, 0.12, 3.05);
+    this.addBox(root, this.matMarble, 2.0, 0.48, 0.55, 0, 0.36, 2.75);
 
-    if (rec.blueprint === 'campfire') {
-      const isLit = s.lit && s.fuel > 0;
-      if (rec.flameOuter) rec.flameOuter.visible = isLit;
-      if (rec.flameInner) rec.flameInner.visible = isLit;
-    }
+    // 1st floor recessed white plaster hall + warm glowing lattice doors/windows
+    this.addBox(root, this.matPlaster, 4.2, 2.6, 3.2, 0, 2.14, 0);
+    this.addBox(root, this.matWindowGlow, 1.85, 1.95, 3.3, 0, 1.95, 0, false);
+    this.addBox(root, this.matDarkTimber, 0.12, 2.0, 3.34, 0, 1.95, 0, false);
 
-    if (rec.blueprint === 'boundary_stone' && rec.territoryLineMat && rec.steleRuneMat) {
-      const c = new THREE.Color(tribeColor);
-      rec.territoryLineMat.color.copy(c);
-      rec.steleRuneMat.color.copy(c);
-      rec.steleRuneMat.emissive.copy(c);
-    }
-
-    if (rec.blueprint === 'law_stele' && rec.steleRuneMat) {
-      rec.steleRuneMat.emissiveIntensity = s.lawId ? 1.15 : 0.2;
-    }
-
-    if (rec.blueprint === 'bank' && rec.bankBannerMat) {
-      if (s.insolvent) {
-        rec.bankBannerMat.color.setHex(0xe03131);
-        rec.bankBannerMat.emissive.setHex(0xb01a1a);
-      } else {
-        rec.bankBannerMat.color.setHex(0xd4a437);
-        rec.bankBannerMat.emissive.setHex(0x523b08);
-        rec.bankBannerMat.emissiveIntensity = 0.35;
+    // 8 Cinnabar-red lacquered outer colonnade pillars (`朱漆回廊柱`)
+    for (const px of [-2.45, -0.95, 0.95, 2.45] as const) {
+      for (const pz of [-1.95, 1.95] as const) {
+        this.addCyl(root, this.matCinnabar, 0.28, 2.75, px, 2.2, pz);
       }
+    }
+
+    // 1st-tier sweeping concave flying-eave roof (`重檐歇山顶`)
+    const lowerRoof = new THREE.Mesh(this.geoCurvedRoofWide, this.matJadeRoof);
+    lowerRoof.scale.set(6.8, 1.45, 5.6);
+    lowerRoof.position.set(0, 3.45, 0);
+    lowerRoof.castShadow = true;
+    lowerRoof.receiveShadow = true;
+    root.add(lowerRoof);
+
+    // 2nd floor gallery chamber + gilded glowing windows
+    this.addBox(root, this.matCinnabar, 3.6, 2.05, 2.7, 0, 4.95, 0);
+    this.addBox(root, this.matWindowGlow, 2.6, 1.15, 2.8, 0, 5.05, 0, false);
+    this.addBox(root, this.matWindowGlow, 3.7, 1.15, 1.7, 0, 5.05, 0, false);
+
+    // 2nd-tier majestic flying-eave crown roof + gilded golden ridge & finial (`宝顶`)
+    const upperRoof = new THREE.Mesh(this.geoCurvedRoofWide, this.matJadeRoof);
+    upperRoof.scale.set(5.4, 1.85, 4.5);
+    upperRoof.position.set(0, 5.95, 0);
+    upperRoof.castShadow = true;
+    root.add(upperRoof);
+
+    this.addBox(root, this.matGold, 2.7, 0.22, 0.22, 0, 7.82, 0, false);
+    const finial = new THREE.Mesh(this.geoOcta, this.matGold);
+    finial.scale.set(0.32, 0.56, 0.32);
+    finial.position.set(0, 8.18, 0);
+    root.add(finial);
+
+    // Gilded Calligraphy Plaque (`万宝楼`) hanging prominently above front entrance
+    this.addBox(root, this.matGold, 2.1, 0.78, 0.14, 0, 3.55, 2.38, false);
+    const plaque = new THREE.Mesh(new THREE.PlaneGeometry(1.98, 0.68), this.matPlaqueMarket);
+    plaque.position.set(0, 3.55, 2.46);
+    root.add(plaque);
+
+    // 4 Glowing Palace Lanterns under the lower eaves
+    for (const lx of [-2.45, 2.45] as const) {
+      for (const lz of [-2.05, 2.05] as const) {
+        const ltn = this.buildPalaceLantern(0.85);
+        ltn.position.set(lx, 3.12, lz);
+        root.add(ltn);
+      }
+    }
+  }
+
+  /** `bank` → 聚宝钱庄 (Fortified Granite & Cinnabar Spirit-Stone Vault Hall, ~6.4m tall) */
+  private buildJubaoBank(root: THREE.Group, rec: StructureVisualRecord): void {
+    this.addBox(root, this.matMarble, 5.4, 0.65, 4.6, 0, 0.32, 0);
+    this.addBox(root, this.matGranite, 4.6, 2.95, 3.8, 0, 2.12, 0);
+
+    // Cinnabar-red corner timber pilasters & gilded trim
+    for (const px of [-2.32, 2.32] as const) {
+      for (const pz of [-1.92, 1.92] as const) {
+        this.addCyl(root, this.matCinnabar, 0.28, 3.05, px, 2.15, pz);
+      }
+    }
+
+    // Iron-studded vermilion vault gates + golden lion knockers
+    this.addBox(root, this.matCinnabar, 1.65, 2.25, 0.18, 0, 1.78, 1.92);
+    this.addBox(root, this.matGold, 0.18, 0.18, 0.24, -0.35, 1.85, 1.95, false);
+    this.addBox(root, this.matGold, 0.18, 0.18, 0.24, 0.35, 1.85, 1.95, false);
+
+    // Sweeping dark-jade flying-eave roof
+    const roof = new THREE.Mesh(this.geoCurvedRoofWide, this.matJadeRoof);
+    roof.scale.set(6.0, 1.95, 5.2);
+    roof.position.set(0, 3.6, 0);
+    roof.castShadow = true;
+    root.add(roof);
+    this.addBox(root, this.matGold, 2.9, 0.2, 0.2, 0, 5.56, 0, false);
+
+    // Gilded Plaque (`聚宝钱庄`)
+    this.addBox(root, this.matGold, 1.95, 0.72, 0.12, 0, 3.4, 2.12, false);
+    const plaque = new THREE.Mesh(new THREE.PlaneGeometry(1.84, 0.62), this.matPlaqueBank);
+    plaque.position.set(0, 3.4, 2.19);
+    root.add(plaque);
+
+    // Hanging sect silk banners flanking gate
+    const bannerMat = new THREE.MeshStandardMaterial({
+      color: 0xc28a2e,
+      roughness: 0.7,
+      side: THREE.DoubleSide,
+    });
+    rec.bankBannerMat = bannerMat;
+    for (const bx of [-1.5, 1.5] as const) {
+      const banner = new THREE.Mesh(this.geoUnitBox, bannerMat);
+      banner.scale.set(0.42, 1.55, 0.05);
+      banner.position.set(bx, 2.15, 2.02);
+      root.add(banner);
+    }
+
+    for (const lx of [-2.15, 2.15] as const) {
+      const ltn = this.buildPalaceLantern(0.8);
+      ltn.position.set(lx, 3.1, 2.18);
+      root.add(ltn);
+    }
+  }
+
+  /** `treasury` → 藏宝阁 (3-Story Octagonal Xianxia Pagoda, ~9.4m tall!) */
+  private buildCangbaoPagoda(root: THREE.Group, rec: StructureVisualRecord): void {
+    // Octagonal carved white-marble terrace plinth
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(2.85, 3.1, 0.75, 8), this.matMarble);
+    base.position.y = 0.37;
+    base.castShadow = true;
+    base.receiveShadow = true;
+    root.add(base);
+
+    const tiers = [
+      { y: 0.75, r: 2.15, h: 2.25, roofR: 3.15, roofH: 1.25 },
+      { y: 3.05, r: 1.68, h: 1.9, roofR: 2.52, roofH: 1.15 },
+      { y: 5.05, r: 1.24, h: 1.6, roofR: 1.95, roofH: 1.35 },
+    ];
+
+    for (let i = 0; i < tiers.length; i += 1) {
+      const t = tiers[i]!;
+      const wall = new THREE.Mesh(
+        new THREE.CylinderGeometry(t.r, t.r, t.h, 8),
+        i === 0 ? this.matPlaster : this.matCinnabar,
+      );
+      wall.position.y = t.y + t.h * 0.5;
+      wall.castShadow = true;
+      wall.receiveShadow = true;
+      root.add(wall);
+
+      // Glowing spirit-jade window bands on upper tiers
+      const winBand = new THREE.Mesh(
+        new THREE.CylinderGeometry(t.r + 0.04, t.r + 0.04, 0.62, 8),
+        i === 2 ? this.matSpiritCyan : this.matWindowGlow,
+      );
+      winBand.position.y = t.y + t.h * 0.55;
+      root.add(winBand);
+
+      // Sweeping 8-sided upturned flying-eave pagoda roof
+      const roof = new THREE.Mesh(this.geoPagodaRoof, this.matJadeRoof);
+      roof.scale.set(t.roofR, t.roofH, t.roofR);
+      roof.position.y = t.y + t.h - 0.05;
+      roof.castShadow = true;
+      root.add(roof);
+    }
+
+    // Golden Pagoda Spire (`鎏金刹顶`) + hovering cyan Spirit-Treasure Orb
+    this.addCyl(root, this.matGold, 0.16, 1.35, 0, 8.35, 0, false);
+    const orb = new THREE.Mesh(this.geoOcta, this.matSpiritCyan);
+    orb.scale.setScalar(0.38);
+    orb.position.set(0, 9.25, 0);
+    orb.userData['baseY'] = 9.25;
+    root.add(orb);
+    rec.floatingOrb = orb;
+
+    // Plaque (`藏宝阁`)
+    this.addBox(root, this.matGold, 1.65, 0.62, 0.12, 0, 2.75, 2.28, false);
+    const plaque = new THREE.Mesh(new THREE.PlaneGeometry(1.56, 0.54), this.matPlaqueTreasury);
+    plaque.position.set(0, 2.75, 2.35);
+    root.add(plaque);
+  }
+
+  /** `watchtower` → 观星御剑台 (Tall Stone & Cinnabar Daoist Observatory Tower, ~8.6m tall) */
+  private buildStarWatchPagoda(root: THREE.Group, rec: StructureVisualRecord): void {
+    // Tapered stone citadel plinth
+    const stoneBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.45, 1.95, 4.4, 8),
+      this.matGranite,
+    );
+    stoneBase.position.y = 2.2;
+    stoneBase.castShadow = true;
+    stoneBase.receiveShadow = true;
+    root.add(stoneBase);
+
+    // Timber balcony collar
+    const deck = new THREE.Mesh(new THREE.CylinderGeometry(1.95, 1.6, 0.36, 8), this.matDarkTimber);
+    deck.position.y = 4.48;
+    root.add(deck);
+
+    // 4 Open pavilion cinnabar columns
+    for (let i = 0; i < 4; i += 1) {
+      const ang = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      this.addCyl(
+        root,
+        this.matCinnabar,
+        0.18,
+        2.1,
+        Math.cos(ang) * 1.35,
+        5.65,
+        Math.sin(ang) * 1.35,
+      );
+    }
+
+    // Sweeping octagonal pavilion spire roof
+    const roof = new THREE.Mesh(this.geoPagodaRoof, this.matCharcoalRoof);
+    roof.scale.set(2.45, 1.55, 2.45);
+    roof.position.y = 6.65;
+    roof.castShadow = true;
+    root.add(roof);
+
+    // Hovering luminous Jade Observation Crystal inside open gallery
+    const crystal = new THREE.Mesh(this.geoOcta, this.matSpiritCyan);
+    crystal.scale.set(0.32, 0.52, 0.32);
+    crystal.position.set(0, 5.7, 0);
+    crystal.userData['baseY'] = 5.7;
+    root.add(crystal);
+    rec.floatingOrb = crystal;
+  }
+
+  /** `mint` → 炼丹炼器坊 (Open-Sided Alchemy Pavilion + Glowing Bronze Three-Legged Cauldron!) */
+  private buildAlchemyHall(root: THREE.Group, rec: StructureVisualRecord): void {
+    this.addBox(root, this.matMarble, 4.2, 0.42, 4.2, 0, 0.21, 0);
+
+    for (const px of [-1.75, 1.75] as const) {
+      for (const pz of [-1.75, 1.75] as const) {
+        this.addCyl(root, this.matCinnabar, 0.24, 2.85, px, 1.82, pz);
+      }
+    }
+
+    const roof = new THREE.Mesh(this.geoCurvedRoof, this.matCharcoalRoof);
+    roof.scale.set(4.85, 1.55, 4.85);
+    roof.position.y = 3.2;
+    roof.castShadow = true;
+    root.add(roof);
+
+    // Plaque (`炼丹阁`)
+    this.addBox(root, this.matGold, 1.5, 0.56, 0.12, 0, 3.05, 1.92, false);
+    const plaque = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.48), this.matPlaqueMint);
+    plaque.position.set(0, 3.05, 1.99);
+    root.add(plaque);
+
+    // Central Ornate Bronze Alchemy Cauldron (`青铜炼丹炉`)
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.72, 12, 10), this.matBronze);
+    body.scale.set(1, 0.82, 1);
+    body.position.y = 1.18;
+    body.castShadow = true;
+    root.add(body);
+
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.54, 0.08, 8, 16), this.matGold);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.y = 1.62;
+    root.add(rim);
+
+    const flameOuter = new THREE.Mesh(this.geoUnitCone, this.matSpiritCyan);
+    flameOuter.position.set(0, 2.02, 0);
+    const flameInner = new THREE.Mesh(this.geoUnitCone, this.matFlameInner);
+    flameInner.position.set(0, 1.95, 0);
+    root.add(flameOuter, flameInner);
+    rec.flameOuter = flameOuter;
+    rec.flameInner = flameInner;
+
+    const smokePuffs: THREE.Mesh[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const puff = new THREE.Mesh(this.geoSphere, this.matSmoke);
+      disableRaycast(puff);
+      root.add(puff);
+      smokePuffs.push(puff);
+    }
+    rec.smokePuffs = smokePuffs;
+  }
+
+  /** `shelter` → 青瓦白墙修仙雅舍 (Tang-Song White-Plaster & Dark-Jade Tile Courtyard House) */
+  private buildDaoistCourtyard(root: THREE.Group): void {
+    this.addBox(root, this.matMarble, 4.0, 0.36, 3.4, 0, 0.18, 0);
+    this.addBox(root, this.matPlaster, 3.4, 2.35, 2.75, 0, 1.54, 0);
+
+    // Exposed dark timber corner posts & eaves beam
+    for (const px of [-1.72, 1.72] as const) {
+      for (const pz of [-1.4, 1.4] as const) {
+        this.addCyl(root, this.matDarkTimber, 0.18, 2.4, px, 1.54, pz);
+      }
+    }
+
+    // Carved wooden doorway & glowing warm lattice windows
+    this.addBox(root, this.matCinnabar, 0.92, 1.85, 0.14, 0, 1.28, 1.38);
+    this.addBox(root, this.matWindowGlow, 0.68, 0.72, 0.12, -1.05, 1.68, 1.38, false);
+    this.addBox(root, this.matWindowGlow, 0.68, 0.72, 0.12, 1.05, 1.68, 1.38, false);
+
+    // Sweeping concave dark-jade flying-eave roof
+    const roof = new THREE.Mesh(this.geoCurvedRoofWide, this.matJadeRoof);
+    roof.scale.set(4.55, 1.42, 3.85);
+    roof.position.y = 2.68;
+    roof.castShadow = true;
+    root.add(roof);
+
+    // Warm doorway palace lantern
+    const ltn = this.buildPalaceLantern(0.68);
+    ltn.position.set(0.68, 2.32, 1.68);
+    root.add(ltn);
+  }
+
+  /** `shop_stall` → 坊市灵铺 (Xianxia Silk & Lacquer Stall with Glowing Jade Slips & Elixirs) */
+  private buildXianxiaStall(root: THREE.Group): void {
+    this.addBox(root, this.matDarkTimber, 2.6, 0.95, 1.25, 0, 0.48, 0);
+    for (const px of [-1.25, 1.25] as const) {
+      for (const pz of [-0.58, 0.58] as const) {
+        this.addCyl(root, this.matCinnabar, 0.13, 2.45, px, 1.22, pz);
+      }
+    }
+
+    const roof = new THREE.Mesh(this.geoCurvedRoofWide, this.matSilkRed);
+    roof.scale.set(3.2, 0.85, 2.15);
+    roof.position.y = 2.38;
+    roof.castShadow = true;
+    root.add(roof);
+
+    // Glowing jade slips (`玉简`) & golden elixir gourds on counter
+    for (let i = -2; i <= 2; i += 1) {
+      const slip = new THREE.Mesh(this.geoUnitBox, i % 2 === 0 ? this.matSpiritCyan : this.matGold);
+      slip.scale.set(0.24, 0.08, 0.34);
+      slip.position.set(i * 0.42, 1.0, 0.15);
+      root.add(slip);
+    }
+
+    const ltn = this.buildPalaceLantern(0.65);
+    ltn.position.set(1.22, 2.1, 0.82);
+    root.add(ltn);
+  }
+
+  /** `price_board` → 灵石行情碑亭 (Curved-Eave Timber Notice Kiosk) */
+  private buildPriceKiosk(root: THREE.Group): void {
+    for (const px of [-0.95, 0.95] as const) {
+      this.addCyl(root, this.matCinnabar, 0.15, 2.55, px, 1.28, 0);
+    }
+    this.addBox(root, this.matSlateBoard, 1.75, 1.18, 0.14, 0, 1.62, 0);
+    this.addBox(root, this.matGold, 1.45, 0.08, 0.18, 0, 1.95, 0, false);
+    this.addBox(root, this.matGold, 1.45, 0.06, 0.18, 0, 1.65, 0, false);
+    this.addBox(root, this.matGold, 1.45, 0.06, 0.18, 0, 1.35, 0, false);
+
+    const roof = new THREE.Mesh(this.geoCurvedRoofWide, this.matCharcoalRoof);
+    roof.scale.set(2.55, 0.68, 1.35);
+    roof.position.y = 2.52;
+    roof.castShadow = true;
+    root.add(roof);
+  }
+
+  /** `law_stele` → 宗门律碑 (Carved Jade-Granite Monolith with Luminous Gold Runes) */
+  private buildLawStele(root: THREE.Group, rec: StructureVisualRecord): void {
+    this.addBox(root, this.matMarble, 1.85, 0.42, 1.35, 0, 0.21, 0);
+    this.addBox(root, this.matGranite, 1.18, 2.85, 0.42, 0, 1.82, 0);
+
+    const runeMat = new THREE.MeshStandardMaterial({
+      color: 0xfde68a,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.15,
+      roughness: 0.25,
+    });
+    rec.steleRuneMat = runeMat;
+    for (let r = 0; r < 5; r += 1) {
+      this.addBox(root, runeMat, 0.72, 0.09, 0.46, 0, 1.05 + r * 0.36, 0, false);
+    }
+
+    const cap = new THREE.Mesh(this.geoCurvedRoofWide, this.matJadeRoof);
+    cap.scale.set(1.95, 0.62, 1.18);
+    cap.position.y = 3.22;
+    cap.castShadow = true;
+    root.add(cap);
+  }
+
+  /** `campfire` → 聚灵青铜火鼎 (Ornate Bronze Tripod Brazier with Spirit Flames) */
+  private buildSpiritBrazier(root: THREE.Group, rec: StructureVisualRecord): void {
+    // Carved stone hearth base
+    const hearth = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.12, 0.28, 8), this.matMarble);
+    hearth.position.y = 0.14;
+    hearth.receiveShadow = true;
+    root.add(hearth);
+
+    // Bronze tripod basin (`青铜火鼎`)
+    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.46, 0.62, 10), this.matBronze);
+    bowl.position.y = 0.68;
+    bowl.castShadow = true;
+    root.add(bowl);
+
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.07, 6, 16), this.matGold);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.y = 0.98;
+    root.add(rim);
+
+    const flameOuter = new THREE.Mesh(this.geoUnitCone, this.matFlameOuter);
+    flameOuter.position.set(0, 1.38, 0);
+    const flameInner = new THREE.Mesh(this.geoUnitCone, this.matFlameInner);
+    flameInner.position.set(0, 1.28, 0);
+    root.add(flameOuter, flameInner);
+    rec.flameOuter = flameOuter;
+    rec.flameInner = flameInner;
+
+    const smokePuffs: THREE.Mesh[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const puff = new THREE.Mesh(this.geoSphere, this.matSmoke);
+      disableRaycast(puff);
+      root.add(puff);
+      smokePuffs.push(puff);
+    }
+    rec.smokePuffs = smokePuffs;
+  }
+
+  /** `farm_plot` → 灵草灵田 (Stone-Bordered Terraced Luminous Spirit-Herb Field) */
+  private buildSpiritHerbField(root: THREE.Group, rec: StructureVisualRecord): void {
+    this.addBox(root, this.matMarble, 3.1, 0.24, 3.1, 0, 0.12, 0, false);
+    this.addBox(root, this.matSoil, 2.75, 0.28, 2.75, 0, 0.15, 0, false);
+
+    const herbGroup = new THREE.Group();
+    for (let rz = -1; rz <= 1; rz += 1) {
+      for (let rx = -1; rx <= 1; rx += 1) {
+        const stem = new THREE.Mesh(this.geoUnitCone, this.matSpiritHerb);
+        stem.scale.set(0.32, 0.68, 0.32);
+        stem.position.set(rx * 0.78, 0.56, rz * 0.78);
+        herbGroup.add(stem);
+      }
+    }
+    root.add(herbGroup);
+    rec.herbGroup = herbGroup;
+  }
+
+  /** `workbench` → 炼器锻造台 */
+  private buildForgePavilion(root: THREE.Group): void {
+    this.addBox(root, this.matDarkTimber, 2.2, 0.92, 1.35, 0, 0.46, 0);
+    this.addBox(root, this.matBronze, 0.85, 0.42, 0.52, -0.45, 1.12, 0);
+    this.addBox(root, this.matGold, 0.52, 0.12, 0.18, 0.5, 0.98, 0.12);
+    const canopy = new THREE.Mesh(this.geoCurvedRoofWide, this.matCharcoalRoof);
+    canopy.scale.set(2.9, 0.78, 2.05);
+    canopy.position.y = 2.45;
+    canopy.castShadow = true;
+    root.add(canopy);
+    for (const px of [-1.05, 1.05] as const) {
+      for (const pz of [-0.62, 0.62] as const) {
+        this.addCyl(root, this.matCinnabar, 0.12, 2.45, px, 1.22, pz);
+      }
+    }
+  }
+
+  /** `storage` → 灵材库房 */
+  private buildSpiritWarehouse(root: THREE.Group): void {
+    this.addBox(root, this.matGranite, 3.1, 1.95, 2.6, 0, 0.98, 0);
+    this.addBox(root, this.matCinnabar, 1.1, 1.55, 0.15, 0, 0.8, 1.32);
+    const roof = new THREE.Mesh(this.geoCurvedRoofWide, this.matCharcoalRoof);
+    roof.scale.set(3.85, 1.15, 3.35);
+    roof.position.y = 1.92;
+    roof.castShadow = true;
+    root.add(roof);
+  }
+
+  /** `wall` → 青石宗门城墙 */
+  private buildSectWall(root: THREE.Group): void {
+    this.addBox(root, this.matGranite, 2.1, 2.75, 0.88, 0, 1.38, 0);
+    const cap = new THREE.Mesh(this.geoCurvedRoofWide, this.matJadeRoof);
+    cap.scale.set(2.25, 0.45, 1.25);
+    cap.position.y = 2.72;
+    root.add(cap);
+  }
+
+  /** `gate` → 朱漆宗门城门 */
+  private buildSectGate(root: THREE.Group, rec: StructureVisualRecord): void {
+    this.addBox(root, this.matGranite, 0.72, 3.25, 0.95, -1.15, 1.62, 0);
+    this.addBox(root, this.matGranite, 0.72, 3.25, 0.95, 1.15, 1.62, 0);
+    this.addBox(root, this.matCinnabar, 3.1, 0.46, 0.9, 0, 3.18, 0);
+
+    const roof = new THREE.Mesh(this.geoCurvedRoofWide, this.matJadeRoof);
+    roof.scale.set(3.85, 1.05, 1.85);
+    roof.position.y = 3.4;
+    roof.castShadow = true;
+    root.add(roof);
+
+    const gateLeaf = new THREE.Group();
+    gateLeaf.position.set(-0.78, 0, 0);
+    this.addBox(gateLeaf, this.matCinnabar, 1.52, 2.65, 0.18, 0.76, 1.34, 0);
+    root.add(gateLeaf);
+    rec.gateLeaf = gateLeaf;
+  }
+
+  /** `boundary_stone` → 护山大阵阵石 (Floating Spirit Formation Obelisk + Territory Ring) */
+  private buildFormationPillar(
+    root: THREE.Group,
+    rec: StructureVisualRecord,
+    tribes: ReadonlyMap<string, TribeEntity>,
+  ): void {
+    this.addBox(root, this.matMarble, 1.45, 0.42, 1.45, 0, 0.21, 0);
+    this.addCyl(root, this.matGranite, 0.62, 2.1, 0, 1.45, 0);
+
+    const crystal = new THREE.Mesh(this.geoOcta, this.matSpiritCyan);
+    crystal.scale.set(0.42, 0.78, 0.42);
+    crystal.position.set(0, 3.15, 0);
+    crystal.userData['baseY'] = 3.15;
+    root.add(crystal);
+    rec.floatingOrb = crystal;
+
+    // Subtle territory formation perimeter circle
+    const radius = BOUNDARY_RADIUS * TILE_SIZE;
+    const pts: THREE.Vector3[] = [];
+    for (let i = 0; i < 48; i += 1) {
+      const ang = (i / 48) * Math.PI * 2;
+      pts.push(new THREE.Vector3(Math.cos(ang) * radius, 0.22, Math.sin(ang) * radius));
+    }
+    const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+    const tribeColor = rec.data.tribeId
+      ? (tribes.get(rec.data.tribeId)?.color ?? '#38bdf8')
+      : '#38bdf8';
+    const lineMat = new THREE.LineBasicMaterial({
+      color: tribeColor,
+      transparent: true,
+      opacity: 0.45,
+    });
+    const loop = new THREE.LineLoop(lineGeo, lineMat);
+    disableRaycast(loop);
+    root.add(loop);
+    rec.territoryLine = loop;
+    rec.territoryLineMat = lineMat;
+  }
+
+  private updateStructureVisual(
+    rec: StructureVisualRecord,
+    s: PublicStructureSummary,
+    tribes: ReadonlyMap<string, TribeEntity>,
+  ): void {
+    rec.data = s;
+    const groundY = this.sampleHeight(s.x, s.z);
+    rec.root.position.set(s.x, groundY, s.z);
+
+    if (rec.gateLeaf) {
+      rec.gateLeaf.rotation.y = s.gateOpen ? Math.PI * 0.42 : 0;
+    }
+
+    if (rec.herbGroup) {
+      const vitality = s.maxHp > 0 ? Math.max(0.4, Math.min(1, s.hp / s.maxHp)) : 1;
+      rec.herbGroup.scale.set(1, vitality, 1);
+    }
+
+    if (rec.territoryLineMat && s.tribeId) {
+      const color = tribes.get(s.tribeId)?.color;
+      if (color) rec.territoryLineMat.color.set(color);
+    }
+
+    if (rec.bankBannerMat && s.tribeId) {
+      const color = tribes.get(s.tribeId)?.color;
+      if (color) rec.bankBannerMat.color.set(color);
     }
 
     if (rec.hpBarBg && rec.hpBarFill && rec.hpFillMat) {
       const ratio = s.maxHp > 0 ? Math.max(0, Math.min(1, s.hp / s.maxHp)) : 1;
-      const show = ratio < 0.65;
-      rec.hpBarBg.visible = show;
-      if (show) {
+      const showHp = ratio < 0.75;
+      rec.hpBarBg.visible = showHp;
+      rec.hpBarFill.visible = showHp;
+      if (showHp) {
         rec.hpBarFill.scale.x = Math.max(0.02, ratio);
-        rec.hpBarFill.position.x = -(1 - ratio) * 0.71;
-        rec.hpFillMat.color.setHex(ratio > 0.5 ? 0xfbbf24 : 0xf87171);
+        rec.hpFillMat.color.setHex(ratio > 0.5 ? 0x34d399 : ratio > 0.25 ? 0xfbbf24 : 0xf87171);
       }
     }
-  }
-
-  private createCaravanVisual(c: CaravanEntity): CaravanVisualRecord {
-    const root = new THREE.Group();
-    root.userData = { entityKind: 'caravan', entityId: c.id };
-
-    // Wagon chassis
-    this.addPart(root, this.geoUnitBox, this.matWoodDark, [0, 0.65, 0], [1.6, 0.45, 2.5]);
-    // Covered canvas canopy
-    this.addPart(
-      root,
-      this.geoUnitCyl,
-      this.matCanvas,
-      [0, 1.38, 0],
-      [1.55, 2.35, 1.55],
-      [Math.PI / 2, 0, 0],
-    );
-    this.addPart(root, this.geoUnitBox, this.matAwningRed, [0, 1.85, 0], [0.22, 0.14, 2.42]);
-    // Four wagon wheels
-    for (const [wx, wz] of [
-      [-0.88, -0.78],
-      [0.88, -0.78],
-      [-0.88, 0.78],
-      [0.88, 0.78],
-    ] as const) {
-      this.addPart(
-        root,
-        this.geoUnitCyl,
-        this.matWoodWarm,
-        [wx, 0.42, wz],
-        [0.82, 0.16, 0.82],
-        [0, 0, Math.PI / 2],
-      );
-    }
-    // Hanging trade lantern + pennant mast
-    this.addPart(root, this.geoUnitCyl, this.matWoodDark, [0, 1.9, 1.32], [0.1, 2.6, 0.1]);
-    const pennant = this.addPart(
-      root,
-      this.geoUnitBox,
-      this.matGold,
-      [0.35, 2.95, 1.32],
-      [0.7, 0.36, 0.06],
-      undefined,
-      false,
-    );
-    this.addPart(
-      root,
-      this.geoOcta,
-      this.matWindowGlow,
-      [0, 1.28, 1.52],
-      [0.28, 0.34, 0.28],
-      undefined,
-      false,
-    );
-
-    return { id: c.id, root, pennant };
   }
 }
