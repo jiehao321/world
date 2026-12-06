@@ -187,17 +187,6 @@ const EMISSIVE_KEYS: readonly PixelAssetKey[] = [
 
 export const VISITOR_PORTRAIT_URL = '/assets/modern/portraits/visitor.png';
 
-const PORTRAIT_BY_NAME: Readonly<Record<string, string>> = {
-  林致远: '/assets/modern/portraits/lin_zhiyuan.png',
-  苏青禾: '/assets/modern/portraits/su_qinghe.png',
-  陆沉舟: '/assets/modern/portraits/lu_chenzhou.png',
-  周明轩: '/assets/modern/portraits/zhou_mingxuan.png',
-  雷震岳: '/assets/modern/portraits/lei_zhenyue.png',
-  '赤鸦·K': '/assets/modern/portraits/chiya_k.png',
-  石岩川: '/assets/modern/portraits/shi_yanchuan.png',
-  顾萤火: '/assets/modern/portraits/gu_yinghuo.png',
-};
-
 const PORTRAIT_FALLBACK_POOL: readonly string[] = [
   '/assets/modern/portraits/lin_zhiyuan.png',
   '/assets/modern/portraits/su_qinghe.png',
@@ -209,11 +198,9 @@ const PORTRAIT_FALLBACK_POOL: readonly string[] = [
   '/assets/modern/portraits/gu_yinghuo.png',
 ];
 
-/** Returns the bespoke HD-2D pixel portrait URL for any Star City citizen (zero React deps). */
+/** Returns the HD-2D pixel portrait URL dynamically hashed for any Star City citizen (zero hardcoded NPC names). */
 export function getAgentPortraitUrl(name: string, agentId?: string): string {
-  const exact = PORTRAIT_BY_NAME[name.trim()];
-  if (exact) return exact;
-  const idx = hashAgentToFolkIndex(agentId ?? name);
+  const idx = hashAgentToFolkIndex(agentId && agentId.length > 0 ? agentId : name.trim());
   return PORTRAIT_FALLBACK_POOL[idx % PORTRAIT_FALLBACK_POOL.length] ?? VISITOR_PORTRAIT_URL;
 }
 

@@ -41,10 +41,18 @@ import {
   type TribeInvite,
   type TribeMemberEntry,
   type TribeRole,
+  type UrbanInstitutionCategory,
+  type UrbanInstitutionSummary,
+  type UrbanItemCode,
+  type UrbanJobPosition,
+  type UrbanLedgerEntry,
+  type UrbanNewsArticle,
+  type UrbanVenueInventoryItem,
   type WeatherType,
   type WhisperEntry,
   type WorldMetrics,
 } from '@world/shared';
+import { cosineSimilarity, encodeSemanticVector256 } from './vector-embed.js';
 import {
   createEmptyWorldMetrics,
   type DirtyTracker,
@@ -85,6 +93,15 @@ interface PersistedAgentStateJson {
   dailyTradeRepPairs: Record<string, number>;
   dailySocialPairs?: Record<string, number>;
   insideBuildingId?: string | null;
+  homeBuildingId?: string | null;
+  workBuildingId?: string | null;
+  institutionId?: string | null;
+  jobId?: string | null;
+  occupation?: string;
+  shiftWageSilver?: number;
+  lastShiftTick?: number;
+  shiftsCompleted?: number;
+  dailyPlan?: string;
   equippedWeaponSlotId: string | null;
   equippedWeapon: ItemId | null;
   equippedArmorSlotId: string | null;
@@ -166,6 +183,14 @@ interface PreparedStatements {
   insertMarketTrade: StatementSync;
   upsertContract: StatementSync;
   deleteContract: StatementSync;
+  upsertInstitution: StatementSync;
+  deleteInstitution: StatementSync;
+  upsertJobPosition: StatementSync;
+  deleteJobPosition: StatementSync;
+  upsertVenueInventory: StatementSync;
+  deleteVenueInventory: StatementSync;
+  insertLedgerEntry: StatementSync;
+  insertNewsArticle: StatementSync;
 }
 
 /**
@@ -191,6 +216,7 @@ export class SqliteWorldStorage implements WorldPersister {
     this.db.exec('PRAGMA busy_timeout = 5000;');
 
     this.migrate();
+    this.ensureUrbanTables();
     this.stmts = this.prepareStatements();
   }
 
@@ -513,6 +539,85 @@ export class SqliteWorldStorage implements WorldPersister {
     }
   }
 
+  private ensureUrbanTables(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS institutions (
+        id TEXT NOT NULL,
+        continent_id TEXT NOT NULL,
+        building_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL,
+        treasury_silver INTEGER NOT NULL CHECK (treasury_silver >= 0),
+        tax_rate_bps INTEGER NOT NULL DEFAULT 800,
+        daily_subsidy_silver INTEGER NOT NULL DEFAULT 0,
+        owner_agent_id TEXT,
+        total_revenue_silver INTEGER NOT NULL DEFAULT 0,
+        total_wages_paid_silver INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (continent_id, id)
+      );
+
+      CREATE TABLE IF NOT EXISTS job_positions (
+        id TEXT NOT NULL,
+        continent_id TEXT NOT NULL,
+        institution_id TEXT NOT NULL,
+        building_id TEXT NOT NULL,
+        institution_name TEXT NOT NULL,
+        role_title TEXT NOT NULL,
+        shift_wage_silver INTEGER NOT NULL CHECK (shift_wage_silver >= 0),
+        shift_duration_ticks INTEGER NOT NULL DEFAULT 60,
+        output_item TEXT,
+        output_qty INTEGER NOT NULL DEFAULT 0,
+        max_headcount INTEGER NOT NULL DEFAULT 2,
+        active_agent_ids_json TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY (continent_id, id)
+      );
+
+      CREATE TABLE IF NOT EXISTS venue_inventories (
+        continent_id TEXT NOT NULL,
+        institution_id TEXT NOT NULL,
+        building_id TEXT NOT NULL,
+        item TEXT NOT NULL,
+        label TEXT NOT NULL,
+        stock_qty INTEGER NOT NULL CHECK (stock_qty >= 0),
+        max_stock_qty INTEGER NOT NULL DEFAULT 50,
+        unit_price_silver INTEGER NOT NULL CHECK (unit_price_silver >= 1),
+        hunger_restore REAL NOT NULL DEFAULT 0,
+        hp_restore REAL NOT NULL DEFAULT 0,
+        stamina_restore REAL NOT NULL DEFAULT 0,
+        PRIMARY KEY (continent_id, institution_id, item)
+      );
+
+      CREATE TABLE IF NOT EXISTS ledger_entries (
+        id TEXT PRIMARY KEY,
+        continent_id TEXT NOT NULL,
+        tick INTEGER NOT NULL,
+        day INTEGER NOT NULL,
+        debit_account TEXT NOT NULL,
+        credit_account TEXT NOT NULL,
+        amount_silver INTEGER NOT NULL CHECK (amount_silver >= 0),
+        tax_silver INTEGER NOT NULL DEFAULT 0,
+        entry_type TEXT NOT NULL,
+        memo TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_ledger_entries_order
+        ON ledger_entries(continent_id, tick DESC, id DESC);
+
+      CREATE TABLE IF NOT EXISTS news_articles (
+        id TEXT PRIMARY KEY,
+        continent_id TEXT NOT NULL,
+        tick INTEGER NOT NULL,
+        day INTEGER NOT NULL,
+        author_agent_id TEXT NOT NULL,
+        author_name TEXT NOT NULL,
+        headline TEXT NOT NULL,
+        body TEXT NOT NULL,
+        category TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_news_articles_order
+        ON news_articles(continent_id, tick DESC, id DESC);
+    `);
+  }
+
   private prepareStatements(): PreparedStatements {
     return {
       upsertMeta: this.db.prepare(`
@@ -788,6 +893,69 @@ export class SqliteWorldStorage implements WorldPersister {
           data_json = excluded.data_json
       `),
       deleteContract: this.db.prepare('DELETE FROM contracts WHERE continent_id = ? AND id = ?'),
+
+      upsertInstitution: this.db.prepare(`
+        INSERT INTO institutions (
+          id, continent_id, building_id, name, category, treasury_silver,
+          tax_rate_bps, daily_subsidy_silver, owner_agent_id, total_revenue_silver, total_wages_paid_silver
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(continent_id, id) DO UPDATE SET
+          name = excluded.name,
+          category = excluded.category,
+          treasury_silver = excluded.treasury_silver,
+          tax_rate_bps = excluded.tax_rate_bps,
+          daily_subsidy_silver = excluded.daily_subsidy_silver,
+          owner_agent_id = excluded.owner_agent_id,
+          total_revenue_silver = excluded.total_revenue_silver,
+          total_wages_paid_silver = excluded.total_wages_paid_silver
+      `),
+      deleteInstitution: this.db.prepare(
+        'DELETE FROM institutions WHERE continent_id = ? AND id = ?',
+      ),
+
+      upsertJobPosition: this.db.prepare(`
+        INSERT INTO job_positions (
+          id, continent_id, institution_id, building_id, institution_name,
+          role_title, shift_wage_silver, shift_duration_ticks, output_item, output_qty,
+          max_headcount, active_agent_ids_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(continent_id, id) DO UPDATE SET
+          shift_wage_silver = excluded.shift_wage_silver,
+          shift_duration_ticks = excluded.shift_duration_ticks,
+          output_item = excluded.output_item,
+          output_qty = excluded.output_qty,
+          max_headcount = excluded.max_headcount,
+          active_agent_ids_json = excluded.active_agent_ids_json
+      `),
+      deleteJobPosition: this.db.prepare(
+        'DELETE FROM job_positions WHERE continent_id = ? AND id = ?',
+      ),
+
+      upsertVenueInventory: this.db.prepare(`
+        INSERT INTO venue_inventories (
+          continent_id, institution_id, building_id, item, label,
+          stock_qty, max_stock_qty, unit_price_silver, hunger_restore, hp_restore, stamina_restore
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(continent_id, institution_id, item) DO UPDATE SET
+          stock_qty = excluded.stock_qty,
+          max_stock_qty = excluded.max_stock_qty,
+          unit_price_silver = excluded.unit_price_silver
+      `),
+      deleteVenueInventory: this.db.prepare(
+        'DELETE FROM venue_inventories WHERE continent_id = ? AND institution_id = ? AND item = ?',
+      ),
+
+      insertLedgerEntry: this.db.prepare(`
+        INSERT OR IGNORE INTO ledger_entries (
+          id, continent_id, tick, day, debit_account, credit_account, amount_silver, tax_silver, entry_type, memo
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `),
+
+      insertNewsArticle: this.db.prepare(`
+        INSERT OR IGNORE INTO news_articles (
+          id, continent_id, tick, day, author_agent_id, author_name, headline, body, category
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `),
     };
   }
 
@@ -838,6 +1006,15 @@ export class SqliteWorldStorage implements WorldPersister {
       dailyTradeRepPairs: agent.dailyTradeRepPairs,
       dailySocialPairs: agent.dailySocialPairs,
       insideBuildingId: agent.insideBuildingId,
+      homeBuildingId: agent.homeBuildingId,
+      workBuildingId: agent.workBuildingId,
+      institutionId: agent.institutionId,
+      jobId: agent.jobId,
+      occupation: agent.occupation,
+      shiftWageSilver: agent.shiftWageSilver,
+      lastShiftTick: agent.lastShiftTick,
+      shiftsCompleted: agent.shiftsCompleted,
+      dailyPlan: agent.dailyPlan,
       equippedWeaponSlotId: agent.equippedWeaponSlotId,
       equippedWeapon: agent.equippedWeapon,
       equippedArmorSlotId: agent.equippedArmorSlotId,
@@ -1327,6 +1504,106 @@ export class SqliteWorldStorage implements WorldPersister {
         );
       }
     }
+
+    // Urban economy & media tables
+    for (const id of dirty.buckets.institutions.remove) {
+      this.stmts.deleteInstitution.run(continentId, id);
+    }
+    for (const id of dirty.buckets.institutions.upsert) {
+      const inst = state.institutions.get(id);
+      if (inst) {
+        this.stmts.upsertInstitution.run(
+          inst.id,
+          continentId,
+          inst.buildingId,
+          inst.name,
+          inst.category,
+          inst.treasurySilver,
+          inst.taxRateBps,
+          inst.dailySubsidySilver,
+          inst.ownerAgentId,
+          inst.totalRevenueSilver,
+          inst.totalWagesPaidSilver,
+        );
+      }
+    }
+
+    for (const id of dirty.buckets.jobPositions.remove) {
+      this.stmts.deleteJobPosition.run(continentId, id);
+    }
+    for (const id of dirty.buckets.jobPositions.upsert) {
+      const job = state.jobPositions.get(id);
+      if (job) {
+        this.stmts.upsertJobPosition.run(
+          job.id,
+          continentId,
+          job.institutionId,
+          job.buildingId,
+          job.institutionName,
+          job.roleTitle,
+          job.shiftWageSilver,
+          job.shiftDurationTicks,
+          job.outputItem,
+          job.outputQty,
+          job.maxHeadcount,
+          JSON.stringify(job.activeAgentIds),
+        );
+      }
+    }
+
+    for (const key of dirty.buckets.venueInventories.remove) {
+      const [instId, itemCode] = key.split(':');
+      if (instId && itemCode) {
+        this.stmts.deleteVenueInventory.run(continentId, instId, itemCode);
+      }
+    }
+    for (const key of dirty.buckets.venueInventories.upsert) {
+      const inv = state.venueInventories.get(key);
+      if (inv) {
+        this.stmts.upsertVenueInventory.run(
+          continentId,
+          inv.institutionId,
+          inv.buildingId,
+          inv.item,
+          inv.label,
+          inv.stockQty,
+          inv.maxStockQty,
+          inv.unitPriceSilver,
+          inv.hungerRestore,
+          inv.hpRestore,
+          inv.staminaRestore,
+        );
+      }
+    }
+
+    for (const entry of dirty.newLedgerEntries) {
+      this.stmts.insertLedgerEntry.run(
+        entry.id,
+        continentId,
+        entry.tick,
+        entry.day,
+        entry.debitAccount,
+        entry.creditAccount,
+        entry.amountSilver,
+        entry.taxSilver,
+        entry.entryType,
+        entry.memo,
+      );
+    }
+
+    for (const article of dirty.newNewsArticles) {
+      this.stmts.insertNewsArticle.run(
+        article.id,
+        continentId,
+        article.tick,
+        article.day,
+        article.authorAgentId,
+        article.authorName,
+        article.headline,
+        article.body,
+        article.category,
+      );
+    }
   }
 
   loadWorld(continentId: string): LoadedWorldSnapshot | null {
@@ -1479,6 +1756,15 @@ export class SqliteWorldStorage implements WorldPersister {
         dailyTradeRepPairs: st.dailyTradeRepPairs ?? {},
         dailySocialPairs: st.dailySocialPairs ?? {},
         insideBuildingId: st.insideBuildingId ?? null,
+        homeBuildingId: st.homeBuildingId ?? null,
+        workBuildingId: st.workBuildingId ?? null,
+        institutionId: st.institutionId ?? null,
+        jobId: st.jobId ?? null,
+        occupation: st.occupation ?? '',
+        shiftWageSilver: st.shiftWageSilver ?? 0,
+        lastShiftTick: st.lastShiftTick ?? -10000,
+        shiftsCompleted: st.shiftsCompleted ?? 0,
+        dailyPlan: st.dailyPlan ?? '',
 
         skills: parseJson<AgentSkills>(row.skills_json, createInitialSkills()),
         inventory: parseJson<InventorySlot[]>(row.inventory_json, []),
@@ -1731,6 +2017,97 @@ export class SqliteWorldStorage implements WorldPersister {
         .all(continentId) as SqlRow[]
     ).map((row) => parseJson<ContractEntity>(row.data_json, {} as ContractEntity));
 
+    const institutions: Array<Omit<UrbanInstitutionSummary, 'inventory'>> = (
+      this.db
+        .prepare('SELECT * FROM institutions WHERE continent_id = ?')
+        .all(continentId) as SqlRow[]
+    ).map((row) => ({
+      id: asString(row.id),
+      buildingId: asString(row.building_id),
+      name: asString(row.name),
+      category: asString(row.category, 'food_retail') as UrbanInstitutionCategory,
+      treasurySilver: asNumber(row.treasury_silver, 0),
+      taxRateBps: asNumber(row.tax_rate_bps, 800),
+      dailySubsidySilver: asNumber(row.daily_subsidy_silver, 0),
+      ownerAgentId: asNullableString(row.owner_agent_id),
+      totalRevenueSilver: asNumber(row.total_revenue_silver, 0),
+      totalWagesPaidSilver: asNumber(row.total_wages_paid_silver, 0),
+    }));
+
+    const jobPositions: UrbanJobPosition[] = (
+      this.db
+        .prepare('SELECT * FROM job_positions WHERE continent_id = ?')
+        .all(continentId) as SqlRow[]
+    ).map((row) => ({
+      id: asString(row.id),
+      institutionId: asString(row.institution_id),
+      buildingId: asString(row.building_id),
+      institutionName: asString(row.institution_name),
+      roleTitle: asString(row.role_title),
+      shiftWageSilver: asNumber(row.shift_wage_silver, 0),
+      shiftDurationTicks: asNumber(row.shift_duration_ticks, 60),
+      outputItem: asNullableString(row.output_item) as UrbanItemCode | null,
+      outputQty: asNumber(row.output_qty, 0),
+      maxHeadcount: asNumber(row.max_headcount, 2),
+      activeAgentIds: parseJson<string[]>(row.active_agent_ids_json, []),
+    }));
+
+    const venueInventories: UrbanVenueInventoryItem[] = (
+      this.db
+        .prepare('SELECT * FROM venue_inventories WHERE continent_id = ?')
+        .all(continentId) as SqlRow[]
+    ).map((row) => ({
+      institutionId: asString(row.institution_id),
+      buildingId: asString(row.building_id),
+      item: asString(row.item) as UrbanItemCode,
+      label: asString(row.label),
+      stockQty: asNumber(row.stock_qty, 0),
+      maxStockQty: asNumber(row.max_stock_qty, 50),
+      unitPriceSilver: asNumber(row.unit_price_silver, 1),
+      hungerRestore: asNumber(row.hunger_restore, 0),
+      hpRestore: asNumber(row.hp_restore, 0),
+      staminaRestore: asNumber(row.stamina_restore, 0),
+    }));
+
+    const ledgerEntries: UrbanLedgerEntry[] = (
+      this.db
+        .prepare(
+          'SELECT * FROM ledger_entries WHERE continent_id = ? ORDER BY tick DESC, id DESC LIMIT 120',
+        )
+        .all(continentId) as SqlRow[]
+    )
+      .map((row) => ({
+        id: asString(row.id),
+        tick: asNumber(row.tick),
+        day: asNumber(row.day, 1),
+        debitAccount: asString(row.debit_account),
+        creditAccount: asString(row.credit_account),
+        amountSilver: asNumber(row.amount_silver),
+        taxSilver: asNumber(row.tax_silver),
+        entryType: asString(row.entry_type, 'purchase') as UrbanLedgerEntry['entryType'],
+        memo: asString(row.memo),
+      }))
+      .reverse();
+
+    const newsArticles: UrbanNewsArticle[] = (
+      this.db
+        .prepare(
+          'SELECT * FROM news_articles WHERE continent_id = ? ORDER BY tick DESC, id DESC LIMIT 40',
+        )
+        .all(continentId) as SqlRow[]
+    )
+      .map((row) => ({
+        id: asString(row.id),
+        tick: asNumber(row.tick),
+        day: asNumber(row.day, 1),
+        authorAgentId: asString(row.author_agent_id),
+        authorName: asString(row.author_name),
+        headline: asString(row.headline),
+        body: asString(row.body),
+        category: asString(row.category, 'social') as UrbanNewsArticle['category'],
+      }))
+      .reverse();
+
     return {
       meta,
       agents,
@@ -1747,6 +2124,11 @@ export class SqliteWorldStorage implements WorldPersister {
       marketOrders,
       marketTrades,
       contracts,
+      institutions,
+      jobPositions,
+      venueInventories,
+      ledgerEntries,
+      newsArticles,
     };
   }
 
@@ -1801,6 +2183,40 @@ export class SqliteWorldStorage implements WorldPersister {
       .prepare('SELECT COUNT(*) as cnt FROM chronicles WHERE continent_id = ?')
       .get(continentId) as SqlRow | undefined;
     return asNumber(row?.cnt, 0);
+  }
+
+  async querySemanticMemories(
+    continentId: string,
+    agentId: string,
+    queryText: string,
+    limit = 6,
+  ): Promise<MemoryEntry[]> {
+    if (this.closed) return [];
+    const rows = this.db
+      .prepare('SELECT * FROM agent_memories WHERE continent_id = ? AND agent_id = ?')
+      .all(continentId, agentId) as SqlRow[];
+    if (rows.length === 0) return [];
+    const qVec = encodeSemanticVector256(queryText);
+    return rows
+      .map((row) => {
+        const summary = asString(row.summary);
+        const importance = asNumber(row.importance, 1);
+        const sim = cosineSimilarity(qVec, encodeSemanticVector256(summary));
+        const related = asNullableString(row.related_agent_id);
+        const entry: MemoryEntry = {
+          id: asString(row.id),
+          tick: asNumber(row.tick),
+          day: asNumber(row.day, 1),
+          kind: asString(row.kind, 'observation') as MemoryKind,
+          importance,
+          summary,
+          ...(related !== null ? { relatedAgentId: related } : {}),
+        };
+        return { entry, score: sim + importance * 0.04 };
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, Math.max(1, limit))
+      .map((r) => r.entry);
   }
 
   close(): void {

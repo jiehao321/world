@@ -1,0 +1,55 @@
+services:
+  world-postgres:
+    image: pgvector/pgvector:pg16
+    container_name: world-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-world}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-world_starcity_pg}
+      POSTGRES_DB: ${POSTGRES_DB:-world}
+      TZ: Asia/Shanghai
+    ports:
+      - '127.0.0.1:55432:5432'
+    volumes:
+      - world_pgdata:/var/lib/postgresql/data
+    command:
+      - 'postgres'
+      - '-c'
+      - 'max_connections=200'
+      - '-c'
+      - 'shared_buffers=256MB'
+      - '-c'
+      - 'synchronous_commit=off'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER:-world} -d $${POSTGRES_DB:-world}']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  world-redis:
+    image: redis:8-alpine
+    container_name: world-redis
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:56379:6379'
+    volumes:
+      - world_redisdata:/data
+    command:
+      [
+        'redis-server',
+        '--appendonly',
+        'yes',
+        '--maxmemory',
+        '256mb',
+        '--maxmemory-policy',
+        'allkeys-lru',
+      ]
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  world_pgdata:
+  world_redisdata:

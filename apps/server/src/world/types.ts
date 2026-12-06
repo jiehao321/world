@@ -42,6 +42,11 @@ import {
   type TribeInvite,
   type TribeRole,
   type UlidGenerator,
+  type UrbanInstitutionSummary,
+  type UrbanJobPosition,
+  type UrbanLedgerEntry,
+  type UrbanNewsArticle,
+  type UrbanVenueInventoryItem,
   type WeatherType,
   type WhisperEntry,
   type WorldMetrics,
@@ -60,6 +65,7 @@ export interface WorldConfig {
   marketPublicDelaySec: number;
   persistIntervalSec: number;
   seedInitialCitizens: boolean;
+  urbanMode: boolean;
 }
 
 export const DEFAULT_WORLD_CONFIG: WorldConfig = {
@@ -71,7 +77,8 @@ export const DEFAULT_WORLD_CONFIG: WorldConfig = {
   observerDelaySec: OBSERVER_DELAY_SEC,
   marketPublicDelaySec: MARKET_PUBLIC_DELAY_SEC,
   persistIntervalSec: 1,
-  seedInitialCitizens: true,
+  seedInitialCitizens: false,
+  urbanMode: true,
 };
 
 /** Serializable Mulberry32 PRNG strictly for deterministic simulation (NEVER used for ULIDs). */
@@ -196,6 +203,15 @@ export interface ServerAgentRecord {
   dailyTradeRepPairs: Record<string, number>;
   dailySocialPairs: Record<string, number>;
   insideBuildingId: string | null;
+  homeBuildingId: string | null;
+  workBuildingId: string | null;
+  institutionId: string | null;
+  jobId: string | null;
+  occupation: string;
+  shiftWageSilver: number;
+  lastShiftTick: number;
+  shiftsCompleted: number;
+  dailyPlan: string;
 
   skills: AgentSkills;
   inventory: InventorySlot[];
@@ -251,7 +267,10 @@ export type DirtyBucketName =
   | 'crimes'
   | 'caravans'
   | 'marketOrders'
-  | 'contracts';
+  | 'contracts'
+  | 'institutions'
+  | 'jobPositions'
+  | 'venueInventories';
 
 export interface DirtyBucket {
   upsert: Set<string>;
@@ -276,9 +295,14 @@ export class DirtyTracker {
     caravans: { upsert: new Set(), remove: new Set() },
     marketOrders: { upsert: new Set(), remove: new Set() },
     contracts: { upsert: new Set(), remove: new Set() },
+    institutions: { upsert: new Set(), remove: new Set() },
+    jobPositions: { upsert: new Set(), remove: new Set() },
+    venueInventories: { upsert: new Set(), remove: new Set() },
   };
   readonly newChronicles: ChronicleEntry[] = [];
   readonly newMarketTrades: MarketTradeRecord[] = [];
+  readonly newLedgerEntries: UrbanLedgerEntry[] = [];
+  readonly newNewsArticles: UrbanNewsArticle[] = [];
 
   markMeta(): void {
     this.meta = true;
@@ -302,8 +326,22 @@ export class DirtyTracker {
     this.newMarketTrades.push(entry);
   }
 
+  addLedgerEntry(entry: UrbanLedgerEntry): void {
+    this.newLedgerEntries.push(entry);
+  }
+
+  addNewsArticle(entry: UrbanNewsArticle): void {
+    this.newNewsArticles.push(entry);
+  }
+
   hasChanges(): boolean {
-    if (this.meta || this.newChronicles.length > 0 || this.newMarketTrades.length > 0) {
+    if (
+      this.meta ||
+      this.newChronicles.length > 0 ||
+      this.newMarketTrades.length > 0 ||
+      this.newLedgerEntries.length > 0 ||
+      this.newNewsArticles.length > 0
+    ) {
       return true;
     }
     for (const bucket of Object.values(this.buckets)) {
@@ -318,6 +356,8 @@ export class DirtyTracker {
     this.meta = false;
     this.newChronicles.length = 0;
     this.newMarketTrades.length = 0;
+    this.newLedgerEntries.length = 0;
+    this.newNewsArticles.length = 0;
     for (const bucket of Object.values(this.buckets)) {
       bucket.upsert.clear();
       bucket.remove.clear();
@@ -387,6 +427,11 @@ export interface LoadedWorldSnapshot {
   marketOrders: MarketOrder[];
   marketTrades: MarketTradeRecord[];
   contracts: ContractEntity[];
+  institutions?: Array<Omit<UrbanInstitutionSummary, 'inventory'>>;
+  jobPositions?: UrbanJobPosition[];
+  venueInventories?: UrbanVenueInventoryItem[];
+  ledgerEntries?: UrbanLedgerEntry[];
+  newsArticles?: UrbanNewsArticle[];
 }
 
 export interface WorldPersister {
@@ -403,6 +448,14 @@ export interface WorldPersister {
     continentId: string,
     options?: { cursor?: string; limit?: number },
   ): ChronicleEntry[];
+  querySemanticMemories?(
+    continentId: string,
+    agentId: string,
+    queryText: string,
+    limit?: number,
+  ): Promise<MemoryEntry[]>;
+  drain?(): Promise<void>;
+  closeAsync?(): Promise<void>;
   close(): void;
 }
 
@@ -513,6 +566,11 @@ export interface WorldRuntimeState {
   readonly marketClaims: Map<string, InventorySlot[]>;
   readonly contracts: Map<string, ContractEntity>;
   readonly contractEscrow: Map<string, InventorySlot[]>;
+  readonly institutions: Map<string, Omit<UrbanInstitutionSummary, 'inventory'>>;
+  readonly jobPositions: Map<string, UrbanJobPosition>;
+  readonly venueInventories: Map<string, UrbanVenueInventoryItem>;
+  readonly recentLedgerEntries: UrbanLedgerEntry[];
+  readonly recentNewsArticles: UrbanNewsArticle[];
 
   readonly recentChronicles: ChronicleEntry[];
   readonly speeches: SpeechBubble[];

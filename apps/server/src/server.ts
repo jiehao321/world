@@ -2,17 +2,21 @@ import http from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { BrainRunner } from './brain/runner.js';
 import { loadServerConfig, type ServerConfig } from './config.js';
+import { PostgresWorldStorage } from './db/pg-storage.js';
+import { RedisWorldBus } from './db/redis-bus.js';
 import { SqliteWorldStorage } from './db/storage.js';
 import { createHttpGateway, type HttpGateway } from './gateway/http.js';
 import { WsGateway } from './gateway/ws.js';
 import { SecretCipher } from './security/crypto.js';
 import { parseAndValidateOutboundUrl } from './security/ssrf.js';
 import { WorldEngine } from './world/engine.js';
+import { type WorldPersister } from './world/types.js';
 
 export interface WorldServer {
   readonly config: ServerConfig;
   readonly cipher: SecretCipher;
-  readonly storage: SqliteWorldStorage;
+  readonly storage: WorldPersister;
+  readonly redisBus: RedisWorldBus | null;
   readonly engine: WorldEngine;
   readonly runner: BrainRunner;
   readonly httpGateway: HttpGateway;
@@ -23,19 +27,15 @@ export interface WorldServer {
   getPort(): number;
 }
 
-export function createWorldServer(overrides: Partial<ServerConfig> = {}): WorldServer {
-  const base = loadServerConfig();
-  const config: ServerConfig = {
-    ...base,
-    ...overrides,
-  };
-
-  // Fail-fast SecretCipher initialization (ARCHITECTURE.md §5.1)
+function buildCipherFromConfig(
+  config: ServerConfig,
+  overrides: Partial<ServerConfig>,
+): SecretCipher {
   const useEphemeralOnly =
     config.allowEphemeralSecret &&
     overrides.secretKeyHex === undefined &&
     overrides.secretKeyPath === undefined;
-  const cipher = new SecretCipher(
+  return new SecretCipher(
     useEphemeralOnly
       ? { allowEphemeral: true }
       : {
@@ -46,8 +46,22 @@ export function createWorldServer(overrides: Partial<ServerConfig> = {}): WorldS
           ...(config.allowEphemeralSecret ? { allowEphemeral: true } : {}),
         },
   );
+}
 
-  const storage = new SqliteWorldStorage(config.dbPath);
+function assembleWorldServer(
+  config: ServerConfig,
+  cipher: SecretCipher,
+  storage: WorldPersister,
+  redisBus: RedisWorldBus | null,
+  explicitUrbanMode?: boolean,
+  explicitSeedInitial?: boolean,
+): WorldServer {
+  const resolvedUrbanMode =
+    explicitUrbanMode !== undefined
+      ? explicitUrbanMode
+      : explicitSeedInitial !== undefined
+        ? explicitSeedInitial
+        : config.urbanMode;
 
   const engine = new WorldEngine({
     config: {
@@ -60,14 +74,17 @@ export function createWorldServer(overrides: Partial<ServerConfig> = {}): WorldS
       marketPublicDelaySec: config.marketPublicDelaySec,
       persistIntervalSec: config.persistIntervalSec,
       seedInitialCitizens: config.seedInitialCitizens,
+      urbanMode: resolvedUrbanMode,
     },
     persister: storage,
     cipher,
   });
 
-  // Optionally upgrade seeded citizens to hosted_llm when SEED_LLM_* env is explicitly configured
   if (config.seedLlm) {
     parseAndValidateOutboundUrl(config.seedLlm.baseUrl, config.allowPrivateHosts);
+    if (config.seedLlm.secondary) {
+      parseAndValidateOutboundUrl(config.seedLlm.secondary.baseUrl, config.allowPrivateHosts);
+    }
     for (const agent of engine.state.agents.values()) {
       if (agent.brainMode === 'hosted_heuristic' && agent.llmConfig === null) {
         const encryptedApiKey =
@@ -87,10 +104,13 @@ export function createWorldServer(overrides: Partial<ServerConfig> = {}): WorldS
   const runner = new BrainRunner({
     engine,
     cipher,
+    persister: storage,
     allowPrivateHosts: config.allowPrivateHosts,
     perKeyConcurrency: config.llmPerKeyConcurrency,
     globalMaxConcurrency: config.llmGlobalMaxConcurrency,
     heuristicIntervalMs: config.heuristicIntervalMs,
+    seedLlm: config.seedLlm,
+    autonomousTargetCitizens: config.autonomousTargetCitizens,
     ssrfLookup: config.ssrfLookup,
   });
 
@@ -103,6 +123,7 @@ export function createWorldServer(overrides: Partial<ServerConfig> = {}): WorldS
   const httpGateway = createHttpGateway({
     engine,
     config,
+    redisBus,
     onAgentDeleted: (agentId) => {
       wsGateway.kickAgentSession(agentId, 4000, 'AGENT_DELETED');
       runner.onAgentDeleted(agentId);
@@ -150,7 +171,6 @@ export function createWorldServer(overrides: Partial<ServerConfig> = {}): WorldS
       httpServer.listen(config.port, config.host);
     });
 
-    // 10 Hz deterministic simulation loop + urgent perception flush
     simTimer = setInterval(() => {
       try {
         engine.step(1);
@@ -161,7 +181,6 @@ export function createWorldServer(overrides: Partial<ServerConfig> = {}): WorldS
     }, config.tickMs);
     simTimer.unref();
 
-    // 5 Hz observer broadcast loop (buildWorldTick called ONCE per interval)
     observerTimer = setInterval(() => {
       try {
         wsGateway.broadcastObserverTick();
@@ -171,7 +190,6 @@ export function createWorldServer(overrides: Partial<ServerConfig> = {}): WorldS
     }, config.observerBroadcastMs);
     observerTimer.unref();
 
-    // Periodic AOI perception push for connected external agents
     perceptionTimer = setInterval(() => {
       try {
         wsGateway.pushAgentPerceptions(false);
@@ -181,7 +199,6 @@ export function createWorldServer(overrides: Partial<ServerConfig> = {}): WorldS
     }, config.perceptionIntervalMs);
     perceptionTimer.unref();
 
-    // Hosted brain & external safety net scheduler
     if (config.enableBrainRunner) {
       const brainCadenceMs = Math.max(100, Math.min(250, config.heuristicIntervalMs));
       brainTimer = setInterval(() => {
@@ -194,10 +211,17 @@ export function createWorldServer(overrides: Partial<ServerConfig> = {}): WorldS
       brainTimer.unref();
     }
 
-    // Periodic liveness sweep for silent /ws/agent sockets
     heartbeatSweepTimer = setInterval(() => {
       wsGateway.sweepStaleAgentSessions();
-    }, 5000);
+      if (redisBus) {
+        void redisBus.recordHeartbeat(
+          config.continentId,
+          engine.state.tick,
+          engine.state.agents.size,
+        );
+        void redisBus.cachePulseSnapshot(config.continentId, engine.getCityPulse(), 4);
+      }
+    }, 3000);
     heartbeatSweepTimer.unref();
 
     return { host: config.host, port: getPort() };
@@ -229,13 +253,22 @@ export function createWorldServer(overrides: Partial<ServerConfig> = {}): WorldS
       });
     }
 
-    engine.close();
+    engine.flushSafe();
+    if (storage.closeAsync) {
+      await storage.closeAsync();
+    } else {
+      storage.close();
+    }
+    if (redisBus) {
+      await redisBus.close();
+    }
   };
 
   return {
     config,
     cipher,
     storage,
+    redisBus,
     engine,
     runner,
     httpGateway,
@@ -245,4 +278,78 @@ export function createWorldServer(overrides: Partial<ServerConfig> = {}): WorldS
     stop,
     getPort,
   };
+}
+
+export function createWorldServer(overrides: Partial<ServerConfig> = {}): WorldServer {
+  const base = loadServerConfig();
+  const config: ServerConfig = {
+    ...base,
+    ...overrides,
+  };
+  const cipher = buildCipherFromConfig(config, overrides);
+  const storage = new SqliteWorldStorage(config.dbPath);
+  return assembleWorldServer(
+    config,
+    cipher,
+    storage,
+    null,
+    overrides.urbanMode,
+    overrides.seedInitialCitizens,
+  );
+}
+
+export async function createWorldServerAsync(
+  overrides: Partial<ServerConfig> = {},
+): Promise<WorldServer> {
+  const base = loadServerConfig();
+  const config: ServerConfig = {
+    ...base,
+    ...overrides,
+  };
+  const cipher = buildCipherFromConfig(config, overrides);
+
+  const useMemorySqlite = overrides.dbPath === ':memory:' && overrides.databaseUrl === undefined;
+  let redisBus: RedisWorldBus | null = null;
+  if (!useMemorySqlite && config.redisUrl) {
+    redisBus = await RedisWorldBus.create(config.redisUrl);
+  }
+
+  let storage: WorldPersister;
+  if (!useMemorySqlite && config.databaseUrl) {
+    const pgStorage = await PostgresWorldStorage.create(config.databaseUrl, config.continentId, {
+      onFlushHook: (payload) => {
+        if (!redisBus) return;
+        for (const le of payload.ledgerEntriesInsert) {
+          void redisBus.publishEvent({
+            continentId: payload.continentId,
+            kind: 'ledger',
+            tick: le.tick,
+            summary: le.memo,
+            ts: Date.now(),
+          });
+        }
+        for (const art of payload.newsArticlesInsert) {
+          void redisBus.publishEvent({
+            continentId: payload.continentId,
+            kind: 'news',
+            tick: art.tick,
+            summary: art.headline,
+            ts: Date.now(),
+          });
+        }
+      },
+    });
+    storage = pgStorage;
+  } else {
+    storage = new SqliteWorldStorage(config.dbPath);
+  }
+
+  return assembleWorldServer(
+    config,
+    cipher,
+    storage,
+    redisBus,
+    overrides.urbanMode,
+    overrides.seedInitialCitizens,
+  );
 }

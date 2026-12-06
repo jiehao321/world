@@ -39,12 +39,20 @@ export interface LlmEndpointConfig {
   baseUrl: string;
   apiKey: string;
   model: string;
+  fallbackModel?: string;
+  fallbackEndpoint?: {
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+  };
 }
 
 export interface LlmClientOptions {
   allowPrivateHosts?: boolean;
   timeoutMs?: number;
   maxResponseBytes?: number;
+  maxTokens?: number;
+  temperature?: number;
   lookup?: DnsResolverFn;
 }
 
@@ -57,6 +65,7 @@ export interface LlmTestResult {
 
 const LlmDecisionEnvelopeSchema = z.object({
   thought: z.string().optional(),
+  dailyPlan: z.string().optional(),
   action: AgentActionSchema,
   memoryNote: z.string().optional(),
 });
@@ -67,16 +76,19 @@ const OpenAiChatResponseSchema = z.object({
       z.object({
         message: z
           .object({
-            content: z.union([
-              z.string(),
-              z.array(
-                z.object({
-                  type: z.string().optional(),
-                  text: z.string().optional(),
-                }),
-              ),
-              z.null(),
-            ]),
+            content: z
+              .union([
+                z.string(),
+                z.array(
+                  z.object({
+                    type: z.string().optional(),
+                    text: z.string().optional(),
+                  }),
+                ),
+                z.null(),
+              ])
+              .optional(),
+            reasoning_content: z.string().nullable().optional(),
           })
           .optional(),
       }),
@@ -84,10 +96,38 @@ const OpenAiChatResponseSchema = z.object({
     .min(1),
 });
 
+const OpenAiResponsesEnvelopeSchema = z.object({
+  output_text: z.string().optional(),
+  output: z
+    .array(
+      z.object({
+        type: z.string().optional(),
+        content: z
+          .array(
+            z.object({
+              type: z.string().optional(),
+              text: z.string().optional(),
+            }),
+          )
+          .optional(),
+      }),
+    )
+    .optional(),
+});
+
+export function isResponsesApiUrl(baseUrl: string): boolean {
+  try {
+    const p = new URL(baseUrl.trim()).pathname.replace(/\/+$/, '');
+    return p.endsWith('/responses');
+  } catch {
+    return baseUrl.trim().replace(/\/+$/, '').endsWith('/responses');
+  }
+}
+
 /**
- * Builds the OpenAI-compatible `/chat/completions` URL cleanly:
+ * Builds the OpenAI-compatible `/chat/completions` (or `/responses`) URL cleanly:
  * - Bare origins (`https://api.openai.com`, `http://127.0.0.1:11434`) -> `/v1/chat/completions`
- * - Paths already ending in `/chat/completions` -> preserved as-is
+ * - Paths already ending in `/chat/completions` or `/responses` -> preserved as-is
  * - Versioned prefixes (`/v1`, `/openai/deployments/...`) -> `<prefix>/chat/completions`
  * - Preserves query string (e.g. Azure `api-version`) and strips fragments.
  */
@@ -98,7 +138,7 @@ export function buildChatCompletionsUrl(baseUrl: string): string {
     const cleanPath = parsed.pathname.replace(/\/+$/, '');
     if (cleanPath === '') {
       parsed.pathname = '/v1/chat/completions';
-    } else if (cleanPath.endsWith('/chat/completions')) {
+    } else if (cleanPath.endsWith('/chat/completions') || cleanPath.endsWith('/responses')) {
       parsed.pathname = cleanPath;
     } else {
       parsed.pathname = `${cleanPath}/chat/completions`;
@@ -107,7 +147,9 @@ export function buildChatCompletionsUrl(baseUrl: string): string {
     return parsed.toString();
   } catch {
     const stripped = trimmed.replace(/\/+$/, '');
-    return stripped.endsWith('/chat/completions') ? stripped : `${stripped}/chat/completions`;
+    return stripped.endsWith('/chat/completions') || stripped.endsWith('/responses')
+      ? stripped
+      : `${stripped}/chat/completions`;
   }
 }
 
@@ -130,7 +172,7 @@ function mapHttpStatusToError(status: number): LlmClientError {
   if (status === 401 || status === 403) {
     return new LlmClientError('AUTH_FAILED', '上游大模型鉴权失败，请检查 API Key 或权限配置。');
   }
-  if (status === 429) {
+  if (status === 429 || status === 402) {
     return new LlmClientError('RATE_LIMITED', '上游大模型触发限流或配额不足。');
   }
   return new LlmClientError('UPSTREAM_ERROR', `上游大模型返回异常状态码 (${status})。`);
@@ -155,7 +197,7 @@ function mapSsrfError(err: SsrfFetchError): LlmClientError {
   }
 }
 
-function extractMessageContent(rawBody: string): string {
+export function extractMessageContent(rawBody: string): string {
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(rawBody);
@@ -165,18 +207,45 @@ function extractMessageContent(rawBody: string): string {
 
   const parsedEnvelope = OpenAiChatResponseSchema.safeParse(parsedJson);
   if (!parsedEnvelope.success) {
-    throw new LlmClientError('INVALID_JSON', '上游响应不符合 OpenAI Chat Completions 格式。');
+    const parsedResp = OpenAiResponsesEnvelopeSchema.safeParse(parsedJson);
+    if (parsedResp.success) {
+      if (typeof parsedResp.data.output_text === 'string' && parsedResp.data.output_text.trim()) {
+        return parsedResp.data.output_text.trim();
+      }
+      const chunks: string[] = [];
+      for (const item of parsedResp.data.output ?? []) {
+        for (const c of item.content ?? []) {
+          if (typeof c.text === 'string' && c.text.length > 0) {
+            chunks.push(c.text);
+          }
+        }
+      }
+      if (chunks.length > 0) {
+        return chunks.join('').trim();
+      }
+    }
+    throw new LlmClientError('INVALID_JSON', '上游响应不符合 OpenAI Chat/Responses 格式。');
   }
 
-  const content = parsedEnvelope.data.choices[0]?.message?.content;
-  if (typeof content === 'string') {
+  const msg = parsedEnvelope.data.choices[0]?.message;
+  const content = msg?.content;
+  if (typeof content === 'string' && content.trim().length > 0) {
     return content;
   }
   if (Array.isArray(content)) {
-    return content
+    const joined = content
       .map((part) => (typeof part.text === 'string' ? part.text : ''))
       .join('')
       .trim();
+    if (joined.length > 0) {
+      return joined;
+    }
+  }
+  if (typeof msg?.reasoning_content === 'string' && msg.reasoning_content.trim().length > 0) {
+    return msg.reasoning_content;
+  }
+  if (typeof content === 'string') {
+    return content;
   }
   return '';
 }
@@ -196,7 +265,6 @@ function stripFirstCodeFenceLinear(text: string): string {
   }
 
   let bodyStart = afterTicks;
-  // Skip optional language identifier (e.g. "json") up to newline or whitespace
   const nlIdx = text.indexOf('\n', afterTicks);
   if (nlIdx !== -1 && nlIdx < closeIdx) {
     const header = text.slice(afterTicks, nlIdx).trim();
@@ -231,7 +299,6 @@ export function extractJsonObjectFromModelText(rawText: string): unknown {
   try {
     return JSON.parse(candidate);
   } catch {
-    // Scan for first balanced JSON object ignoring braces inside JSON string literals
     const start = candidate.indexOf('{');
     if (start < 0) {
       throw new LlmClientError('INVALID_JSON', '大模型输出中未包含 JSON 对象。');
@@ -275,35 +342,43 @@ export function extractJsonObjectFromModelText(rawText: string): unknown {
   }
 }
 
-/**
- * Requests a single autonomous agent decision from an OpenAI-compatible chat completions endpoint.
- * Enforces SSRF DNS validation + IP pinning, 20s timeout, 256KB max response, and strict Zod validation.
- */
-export async function requestLlmDecision(
-  endpoint: LlmEndpointConfig,
+async function callChatCompletionOnce(
+  baseUrl: string,
+  apiKey: string,
+  modelName: string,
   systemPrompt: string,
   userPrompt: string,
-  options: LlmClientOptions = {},
-): Promise<BrainDecision> {
-  const targetUrl = buildChatCompletionsUrl(endpoint.baseUrl);
+  options: LlmClientOptions,
+): Promise<string> {
+  const useResponsesApi = isResponsesApiUrl(baseUrl);
+  const targetUrl = buildChatCompletionsUrl(baseUrl);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
+    'User-Agent': useResponsesApi ? 'codex-cli/1.0' : 'WorldServer/1.0',
   };
-  const safeApiKey = sanitizeApiKeyHeaderValue(endpoint.apiKey);
+  const safeApiKey = sanitizeApiKeyHeaderValue(apiKey);
   if (safeApiKey.length > 0) {
     headers.Authorization = `Bearer ${safeApiKey}`;
   }
 
-  const requestBody = JSON.stringify({
-    model: endpoint.model,
-    temperature: 0.7,
-    max_tokens: 450,
-    messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
-    ],
-  });
+  const requestBody = useResponsesApi
+    ? JSON.stringify({
+        model: modelName,
+        instructions: systemPrompt,
+        input: userPrompt,
+        max_output_tokens: options.maxTokens ?? 900,
+      })
+    : JSON.stringify({
+        model: modelName,
+        temperature: options.temperature ?? 0.72,
+        max_tokens: options.maxTokens ?? 900,
+        thinking: { type: 'disabled' },
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      });
 
   let response;
   try {
@@ -327,22 +402,96 @@ export async function requestLlmDecision(
     throw mapHttpStatusToError(response.status);
   }
 
-  const contentText = extractMessageContent(response.body);
-  const extracted = extractJsonObjectFromModelText(contentText);
-  const validated = LlmDecisionEnvelopeSchema.safeParse(extracted);
-  if (!validated.success) {
-    throw new LlmClientError('INVALID_ACTION_SCHEMA', '大模型返回的 action 不符合协议规范。');
+  return extractMessageContent(response.body);
+}
+
+/**
+ * Generic SSRF-pinned structured JSON completion helper with automatic fallback model & cross-provider failover.
+ */
+export async function requestLlmStructuredJson<T>(
+  endpoint: LlmEndpointConfig,
+  systemPrompt: string,
+  userPrompt: string,
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+  options: LlmClientOptions = {},
+): Promise<T> {
+  const attempts: Array<{ baseUrl: string; apiKey: string; model: string }> = [
+    { baseUrl: endpoint.baseUrl, apiKey: endpoint.apiKey, model: endpoint.model },
+  ];
+  if (endpoint.fallbackModel && endpoint.fallbackModel !== endpoint.model) {
+    attempts.push({
+      baseUrl: endpoint.baseUrl,
+      apiKey: endpoint.apiKey,
+      model: endpoint.fallbackModel,
+    });
+  }
+  if (endpoint.fallbackEndpoint) {
+    attempts.push(endpoint.fallbackEndpoint);
   }
 
-  const cleanThought = sanitizeWorldText(validated.data.thought ?? '', THOUGHT_MAX_LENGTH);
+  let lastErr: unknown = null;
+  for (const att of attempts) {
+    try {
+      const contentText = await callChatCompletionOnce(
+        att.baseUrl,
+        att.apiKey,
+        att.model,
+        systemPrompt,
+        userPrompt,
+        options,
+      );
+      const extracted = extractJsonObjectFromModelText(contentText);
+      const validated = schema.safeParse(extracted);
+      if (!validated.success) {
+        throw new LlmClientError('INVALID_ACTION_SCHEMA', '大模型返回的 JSON 结构不符合规范。');
+      }
+      return validated.data;
+    } catch (err: unknown) {
+      lastErr = err;
+      if (
+        err instanceof LlmClientError &&
+        (err.code === 'SSRF_BLOCKED' ||
+          err.code === 'INVALID_URL' ||
+          err.code === 'REDIRECT_BLOCKED' ||
+          (err.code === 'AUTH_FAILED' && attempts.length === 1))
+      ) {
+        throw err;
+      }
+    }
+  }
+  throw lastErr instanceof Error
+    ? lastErr
+    : new LlmClientError('UPSTREAM_ERROR', '大模型结构化调用失败。');
+}
+
+/**
+ * Requests a single autonomous agent decision from an OpenAI-compatible chat completions endpoint.
+ * Enforces SSRF DNS validation + IP pinning, automatic fallback model retry, and strict Zod validation.
+ */
+export async function requestLlmDecision(
+  endpoint: LlmEndpointConfig,
+  systemPrompt: string,
+  userPrompt: string,
+  options: LlmClientOptions = {},
+): Promise<BrainDecision> {
+  const parsed = await requestLlmStructuredJson(
+    endpoint,
+    systemPrompt,
+    userPrompt,
+    LlmDecisionEnvelopeSchema,
+    options,
+  );
+
+  const cleanThought = sanitizeWorldText(parsed.thought ?? '', THOUGHT_MAX_LENGTH);
+  const cleanDailyPlan =
+    parsed.dailyPlan !== undefined ? sanitizeWorldText(parsed.dailyPlan, 160) : '';
   const cleanMemory =
-    validated.data.memoryNote !== undefined
-      ? sanitizeWorldText(validated.data.memoryNote, 200)
-      : '';
+    parsed.memoryNote !== undefined ? sanitizeWorldText(parsed.memoryNote, 200) : '';
 
   return {
-    action: validated.data.action,
+    action: parsed.action,
     thought: cleanThought,
+    ...(cleanDailyPlan.length > 0 ? { dailyPlan: cleanDailyPlan } : {}),
     ...(cleanMemory.length > 0 ? { memoryNote: cleanMemory } : {}),
   };
 }
@@ -359,21 +508,30 @@ export async function testLlmConnection(
   const targetUrl = buildChatCompletionsUrl(endpoint.baseUrl);
 
   try {
+    const useResponsesApi = isResponsesApiUrl(endpoint.baseUrl);
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json',
+      'User-Agent': useResponsesApi ? 'codex-cli/1.0' : 'WorldServer/1.0',
     };
     const safeApiKey = sanitizeApiKeyHeaderValue(endpoint.apiKey);
     if (safeApiKey.length > 0) {
       headers.Authorization = `Bearer ${safeApiKey}`;
     }
 
-    const requestBody = JSON.stringify({
-      model: endpoint.model,
-      temperature: 0,
-      max_tokens: 16,
-      messages: [{ role: 'user', content: 'Reply with OK.' }],
-    });
+    const requestBody = useResponsesApi
+      ? JSON.stringify({
+          model: endpoint.model,
+          input: 'Reply with OK.',
+          max_output_tokens: 64,
+        })
+      : JSON.stringify({
+          model: endpoint.model,
+          temperature: 0,
+          max_tokens: 128,
+          thinking: { type: 'disabled' },
+          messages: [{ role: 'user', content: 'Reply with OK.' }],
+        });
 
     const response = await ssrfPinnedFetch(targetUrl, {
       method: 'POST',

@@ -54,7 +54,7 @@ describe('shared v2 catalog: items, blueprints, recipes, resources & constants',
     expect(AGENT_STATUSES).toEqual(['awake', 'sleeping', 'dead', 'soul']);
     expect(TRIBE_ROLES).toEqual(['leader', 'elder', 'member']);
     expect(CONTRACT_KINDS).toEqual(['loan', 'collateral', 'employment_wage', 'tax_tribute']);
-    expect(AGENT_ACTION_TYPES).toHaveLength(46);
+    expect(AGENT_ACTION_TYPES).toHaveLength(53);
     expect(Object.keys(ERROR_CODES)).toHaveLength(33);
 
     expect(MARKET_PUBLIC_DELAY_SEC).toBe(240);

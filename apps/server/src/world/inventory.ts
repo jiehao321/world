@@ -633,6 +633,9 @@ export function auditMonetaryConservation(state: WorldRuntimeState): MonetaryAud
   for (const escrowSlots of state.contractEscrow.values()) {
     tally(escrowSlots);
   }
+  for (const inst of state.institutions.values()) {
+    silverActual += inst.treasurySilver;
+  }
 
   const silverExpected = computeExpectedCirculatingSupply(state.metrics.silver);
   const goldExpected = computeExpectedCirculatingSupply(state.metrics.gold);

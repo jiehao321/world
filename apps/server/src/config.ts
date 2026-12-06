@@ -18,12 +18,20 @@ export interface SeedLlmConfig {
   baseUrl: string;
   apiKey: string;
   model: string;
+  fallbackModel?: string;
+  secondary?: {
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+  };
 }
 
 export interface ServerConfig {
   host: string;
   port: number;
   dbPath: string;
+  databaseUrl?: string;
+  redisUrl?: string;
   seed: number;
   continentId: string;
   secretKeyHex?: string;
@@ -46,7 +54,9 @@ export interface ServerConfig {
   llmGlobalMaxConcurrency: number;
   corsOrigin: string;
   trustProxy: boolean;
+  urbanMode: boolean;
   seedInitialCitizens: boolean;
+  autonomousTargetCitizens: number;
   enableBrainRunner: boolean;
   heuristicIntervalMs: number;
   seedLlm?: SeedLlmConfig;
@@ -90,19 +100,37 @@ export function loadServerConfig(
 
   const seedLlmBaseUrl = env.SEED_LLM_BASE_URL?.trim();
   const seedLlmModel = env.SEED_LLM_MODEL?.trim();
+  const seedLlmFallbackModel = env.SEED_LLM_FALLBACK_MODEL?.trim() || undefined;
+  const secBaseUrl = env.SEED_LLM_SECONDARY_BASE_URL?.trim();
+  const secModel = env.SEED_LLM_SECONDARY_MODEL?.trim();
+  const secondary =
+    secBaseUrl && secModel
+      ? {
+          baseUrl: secBaseUrl,
+          apiKey: env.SEED_LLM_SECONDARY_API_KEY?.trim() ?? '',
+          model: secModel,
+        }
+      : undefined;
   const seedLlm: SeedLlmConfig | undefined =
     seedLlmBaseUrl && seedLlmModel
       ? {
           baseUrl: seedLlmBaseUrl,
           apiKey: env.SEED_LLM_API_KEY?.trim() ?? '',
           model: seedLlmModel,
+          ...(seedLlmFallbackModel !== undefined ? { fallbackModel: seedLlmFallbackModel } : {}),
+          ...(secondary !== undefined ? { secondary } : {}),
         }
       : undefined;
+
+  const databaseUrl = env.DATABASE_URL?.trim() || undefined;
+  const redisUrl = env.REDIS_URL?.trim() || undefined;
 
   return {
     host: env.WORLD_HOST?.trim() || '0.0.0.0',
     port: parseIntEnv(env.WORLD_PORT, 8787, 0, 65535),
     dbPath: env.WORLD_DB_PATH?.trim() || './data/world.db',
+    ...(databaseUrl !== undefined ? { databaseUrl } : {}),
+    ...(redisUrl !== undefined ? { redisUrl } : {}),
     seed: parseIntEnv(env.WORLD_SEED, 20261205, 1, 2_147_483_647),
     continentId: env.WORLD_CONTINENT_ID?.trim() || DEFAULT_CONTINENT_ID,
     ...(secretKeyHex !== undefined ? { secretKeyHex } : {}),
@@ -150,7 +178,9 @@ export function loadServerConfig(
     ),
     corsOrigin: env.CORS_ORIGIN?.trim() || '*',
     trustProxy: parseBoolEnv(env.TRUST_PROXY, false),
-    seedInitialCitizens: parseBoolEnv(env.WORLD_SEED_INITIAL_CITIZENS, true),
+    urbanMode: parseBoolEnv(env.WORLD_URBAN_MODE, true),
+    seedInitialCitizens: parseBoolEnv(env.WORLD_SEED_INITIAL_CITIZENS, false),
+    autonomousTargetCitizens: parseIntEnv(env.AUTONOMOUS_TARGET_CITIZENS, 0, 0, 50),
     enableBrainRunner: parseBoolEnv(env.WORLD_ENABLE_BRAIN_RUNNER, true),
     heuristicIntervalMs: parseIntEnv(env.WORLD_HEURISTIC_INTERVAL_MS, 2500, 100, 60000),
     ...(seedLlm !== undefined ? { seedLlm } : {}),

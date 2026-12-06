@@ -191,7 +191,7 @@ export function computeEffectiveAmbientTemp(
   if (inShelter) {
     effectiveAmbient += SHELTER_WARMTH_BONUS;
   }
-  if (state.config.seedInitialCitizens) {
+  if (state.config.urbanMode) {
     const poi = findCityPoiAtWorldCoords(agent.x, agent.z);
     const poiWarmth = poi && poi.urbanWarmthBonus > 0 ? poi.urbanWarmthBonus : 0;
     const bSpec = agent.insideBuildingId ? getCityBuildingById(agent.insideBuildingId) : undefined;
@@ -334,7 +334,7 @@ export function setAgentMoveDestination(
   destX: number,
   destZ: number,
 ): boolean {
-  const urbanMode = state.config.seedInitialCitizens;
+  const urbanMode = state.config.urbanMode;
   const start = worldToGrid(agent.x, agent.z);
   const goal = worldToGrid(destX, destZ);
   const path = findAgentPath(
@@ -400,7 +400,7 @@ export function stepAgentMovement(state: WorldRuntimeState, agent: ServerAgentRe
   let waypointX = agent.targetX;
   let waypointZ = agent.targetZ;
 
-  const urbanMode = state.config.seedInitialCitizens;
+  const urbanMode = state.config.urbanMode;
   if (agent.path.length > 0) {
     const nextNode = agent.path[0]!;
     if (
@@ -773,7 +773,7 @@ export function awakenSoulAgent(state: WorldRuntimeState, agent: ServerAgentReco
 }
 
 export function syncAgentIndoorPresence(state: WorldRuntimeState, agent: ServerAgentRecord): void {
-  if (!state.config.seedInitialCitizens) {
+  if (!state.config.urbanMode) {
     agent.insideBuildingId = null;
     return;
   }
@@ -878,7 +878,7 @@ export function stepAgentPhysiology(
         state.resourceByTile,
         occupied,
         state.rng,
-        { preferOuterRing: true, urbanMode: state.config.seedInitialCitizens },
+        { preferOuterRing: true, urbanMode: state.config.urbanMode },
       );
 
       agent.x = spawn.x;
@@ -1000,7 +1000,7 @@ export function stepAgentPhysiology(
   ) {
     agent.hp = Math.min(agent.maxHp, agent.hp + HEAL_HP_PER_SEC * dt);
   } else if (
-    state.config.seedInitialCitizens &&
+    state.config.urbanMode &&
     agent.hp > 0 &&
     agent.hp < agent.maxHp &&
     agent.hunger >= 20 &&
