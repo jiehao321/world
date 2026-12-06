@@ -1,4 +1,4 @@
-import { isUrbanSolidObstacleTile } from './cityBuildings.js';
+import { CITY_BUILDINGS, isUrbanSolidObstacleTile } from './cityBuildings.js';
 import { type CityDistrictId } from './types.js';
 import { gridToWorld, worldToGrid } from './protocol.js';
 
@@ -275,6 +275,26 @@ export function isUrbanNoBuildZone(gx: number, gz: number, blueprint?: string): 
   if (isUrbanSolidObstacleTile(gx, gz)) return true;
   if (isUrbanRoadTile(gx, gz)) return true;
   if (isUrbanParkWaterOrCourtTile(gx, gz)) return true;
+  // Protect Ring Road sidewalks, Grand Boulevard outer sidewalks, East Canal quay & suburban cobblestone lanes!
+  if ((gx === 14 || gx === 17 || gx === 46 || gx === 49) && gz >= 14 && gz <= 49) return true;
+  if ((gz === 14 || gz === 17 || gz === 46 || gz === 49) && gx >= 14 && gx <= 49) return true;
+  if (gx === 29 || gx === 33 || gz === 29 || gz === 33) return true;
+  if (gx >= 8 && gx <= 9 && gz >= 17 && gz <= 46) return true;
+  if (gx >= 52 && gx <= 56 && gz >= 5 && gz <= 58) return true;
+  if (gz >= 8 && gz <= 9 && gx >= 17 && gx <= 60) return true;
+  if (gz >= 54 && gz <= 55 && gx >= 17 && gx <= 60) return true;
+
+  // Protect ALL 49 static Star City buildings (both civic landmarks & suburban villas/townhouses + front porch!)
+  for (const b of CITY_BUILDINGS) {
+    const r = b.solidRect;
+    if (gx >= r.x0 - 1 && gx <= r.x1 + 1 && gz >= r.z0 - 1 && gz <= r.z1 + 1) {
+      return true;
+    }
+    if (gx === b.doorTile.gx && gz === b.doorTile.gz) {
+      return true;
+    }
+  }
+
   for (const r of PROTECTED_LANDMARK_RECTS) {
     if (gx >= r.x0 && gx <= r.x1 && gz >= r.z0 && gz <= r.z1) return true;
   }
