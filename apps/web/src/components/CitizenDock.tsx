@@ -37,7 +37,7 @@ export function CitizenDock({
         if (aSpeak !== bSpeak) return bSpeak - aSpeak;
         return a.name.localeCompare(b.name, 'zh-CN');
       })
-      .slice(0, 12);
+      .slice(0, 8);
   }, [worldState.agents, ownedAgentIds, activeSpeakers]);
 
   if (citizens.length === 0) return null;
@@ -45,9 +45,9 @@ export function CitizenDock({
   return (
     <nav
       className={`citizen-dock ${selectedEntity ? 'with-inspector' : ''}`}
-      aria-label="荒野公民快捷切换栏"
+      aria-label="修士快捷观战栏"
     >
-      {citizens.map((agent) => {
+      {citizens.map((agent, idx) => {
         const isSelected = selectedEntity?.kind === 'agent' && selectedEntity.id === agent.id;
         const isFollowing = followAgentId === agent.id;
         const isOwned = ownedAgentIds.has(agent.id);
@@ -58,15 +58,16 @@ export function CitizenDock({
           <button
             key={agent.id}
             type="button"
-            className={`citizen-chip ${isSelected ? 'selected' : ''} ${isOwned ? 'owned' : ''}`}
+            className={`citizen-chip ${isSelected ? 'selected' : ''} ${isFollowing ? 'following' : ''} ${isOwned ? 'owned' : ''}`}
             onClick={() => onSelectAgent(agent)}
-            title={`${agent.name} · ${agent.currentAction || '探索荒野'}（点击飞镜聚焦）`}
+            title={`[${idx + 1}] ${agent.name} · ${agent.currentAction || '游历修仙界'}（点击进入越肩观战 / 按 V 切第一人称）`}
           >
+            <span className="citizen-hotkey mono">{idx + 1}</span>
             <span
               className="citizen-avatar-dot"
               style={{
                 background: `linear-gradient(135deg, ${agent.appearance.outfitColor} 48%, ${agent.appearance.cloakColor} 52%)`,
-                borderColor: tribe?.color ?? 'rgba(246, 211, 146, 0.5)',
+                borderColor: tribe?.color ?? 'rgba(123, 227, 207, 0.5)',
               }}
             >
               <span
@@ -76,17 +77,17 @@ export function CitizenDock({
             </span>
             <span className="citizen-chip-text">
               <span className="citizen-chip-name">
-                {isOwned && <KeyRound size={10} color="#f5b856" />}
+                {isOwned && <KeyRound size={10} color="#f5d078" />}
                 <span>{agent.name}</span>
               </span>
               <span className="citizen-chip-action">
                 {agent.status === 'sleeping' ? (
                   <>
-                    <Moon size={9} /> 沉睡
+                    <Moon size={9} /> 打坐
                   </>
                 ) : agent.status === 'soul' ? (
                   <>
-                    <Sparkles size={9} /> 魂魄
+                    <Sparkles size={9} /> 元神
                   </>
                 ) : agent.status === 'dead' ? (
                   <>
@@ -94,10 +95,10 @@ export function CitizenDock({
                   </>
                 ) : agent.aggressor ? (
                   <>
-                    <Flame size={9} color="#f87171" /> 激战中
+                    <Flame size={9} color="#f87171" /> 斗法
                   </>
                 ) : (
-                  agent.currentAction || '巡视荒野'
+                  agent.currentAction || '游历中'
                 )}
               </span>
             </span>

@@ -3,9 +3,9 @@ import { type AgentAppearance } from '@world/shared';
 import { disposeMaterial, disposeObject3D } from './dispose.js';
 
 /**
- * Independent Three.js 3D medieval figurine turntable for CreateAgentModal (ZERO React imports).
- * Renders a sculpted medieval citizen standing on a carved sandstone & brass heraldry plinth
- * under sunlit courtyard lighting with click-drag 360-degree rotation.
+ * Independent Three.js 3D Xianxia Cultivator Turntable for CreateAgentModal (ZERO React imports).
+ * Renders a Daoist cultivator with flowing silk robes, topknot, jade hairpin, customizable
+ * bamboo wanderer hat / crown, and a hovering luminous Flying Spirit Sword (`飞剑`) on a carved jade plinth.
  */
 export class PreviewStage {
   private readonly container: HTMLElement;
@@ -15,33 +15,51 @@ export class PreviewStage {
   private readonly characterPivot = new THREE.Group();
   private readonly characterRoot = new THREE.Group();
   private readonly pedestal = new THREE.Group();
+  private readonly flyingSword = new THREE.Group();
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly keyLight: THREE.DirectionalLight;
   private readonly rimLight: THREE.DirectionalLight;
 
-  private readonly matSkin = new THREE.MeshStandardMaterial({ roughness: 0.72 });
-  private readonly matHair = new THREE.MeshStandardMaterial({ roughness: 0.84 });
-  private readonly matOutfit = new THREE.MeshStandardMaterial({ roughness: 0.82 });
+  private readonly matSkin = new THREE.MeshStandardMaterial({ roughness: 0.68 });
+  private readonly matHair = new THREE.MeshStandardMaterial({ roughness: 0.55 });
+  private readonly matOutfit = new THREE.MeshStandardMaterial({
+    roughness: 0.7,
+    side: THREE.DoubleSide,
+  });
   private readonly matCloak = new THREE.MeshStandardMaterial({
-    roughness: 0.86,
+    roughness: 0.74,
     side: THREE.DoubleSide,
   });
   private readonly matGold = new THREE.MeshStandardMaterial({
-    color: 0xdba948,
-    metalness: 0.84,
-    roughness: 0.24,
+    color: 0xe2b44e,
+    metalness: 0.85,
+    roughness: 0.22,
   });
-  private readonly matLeather = new THREE.MeshStandardMaterial({
-    color: 0x3b2a1d,
-    roughness: 0.88,
+  private readonly matJade = new THREE.MeshStandardMaterial({
+    color: 0x5eead4,
+    emissive: 0x14b8a6,
+    emissiveIntensity: 0.9,
+    roughness: 0.2,
   });
-  private readonly matEye = new THREE.MeshBasicMaterial({ color: 0x221710 });
+  private readonly matBlade = new THREE.MeshStandardMaterial({
+    color: 0xe0f8ff,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 1.45,
+    metalness: 0.85,
+    roughness: 0.14,
+  });
+  private readonly matBamboo = new THREE.MeshStandardMaterial({
+    color: 0xc2a168,
+    roughness: 0.82,
+    side: THREE.DoubleSide,
+  });
+  private readonly matBoot = new THREE.MeshStandardMaterial({ color: 0x1e262e, roughness: 0.85 });
 
   private accentGroup: THREE.Group | null = null;
   private rafId: number | null = null;
   private lastMs = 0;
   private elapsed = 0;
-  private yaw = 0.38;
+  private yaw = 0.36;
   private dragging = false;
   private lastPointerX = 0;
   private disposed = false;
@@ -51,23 +69,24 @@ export class PreviewStage {
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
     this.camera = new THREE.PerspectiveCamera(32, width / height, 0.2, 40);
-    this.camera.position.set(0, 1.5, 4.45);
-    this.camera.lookAt(0, 1.04, 0);
+    this.camera.position.set(0, 1.48, 4.4);
+    this.camera.lookAt(0, 1.05, 0);
 
-    this.hemiLight = new THREE.HemisphereLight(0xfff4de, 0x453729, 1.05);
+    this.hemiLight = new THREE.HemisphereLight(0xdff7ff, 0x26353a, 1.15);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xffe1ad, 2.15);
-    this.keyLight.position.set(3.0, 4.6, 3.8);
+    this.keyLight = new THREE.DirectionalLight(0xffe5b8, 2.2);
+    this.keyLight.position.set(3.2, 4.6, 3.8);
     this.scene.add(this.keyLight);
 
-    this.rimLight = new THREE.DirectionalLight(0xaec8e8, 0.95);
+    this.rimLight = new THREE.DirectionalLight(0x67e8f9, 1.1);
     this.rimLight.position.set(-3.2, 2.8, -2.6);
     this.scene.add(this.rimLight);
 
-    this.buildPedestal();
-    this.buildCharacterMesh();
-    this.characterPivot.add(this.characterRoot);
+    this.buildJadePedestal();
+    this.buildCultivatorMesh();
+    this.buildHoveringSword();
+    this.characterPivot.add(this.characterRoot, this.flyingSword);
     this.scene.add(this.pedestal);
     this.scene.add(this.characterPivot);
 
@@ -75,91 +94,94 @@ export class PreviewStage {
     this.initRenderer();
   }
 
-  private buildPedestal(): void {
-    const stoneMat = new THREE.MeshStandardMaterial({
-      color: 0x6f6456,
-      roughness: 0.9,
-    });
-    const darkStoneMat = new THREE.MeshStandardMaterial({
-      color: 0x4b4238,
-      roughness: 0.92,
-    });
-    const brassMat = new THREE.MeshStandardMaterial({
-      color: 0xc99642,
-      metalness: 0.72,
-      roughness: 0.3,
-    });
-    const lower = new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.24, 0.16, 12), darkStoneMat);
+  private buildJadePedestal(): void {
+    const slateMat = new THREE.MeshStandardMaterial({ color: 0x243138, roughness: 0.82 });
+    const marbleMat = new THREE.MeshStandardMaterial({ color: 0x45585c, roughness: 0.74 });
+    const lower = new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.24, 0.16, 8), slateMat);
     lower.position.y = -0.22;
-    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.94, 1.04, 0.16, 12), stoneMat);
+    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.94, 1.04, 0.16, 8), marbleMat);
     upper.position.y = -0.08;
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.94, 0.032, 8, 32), brassMat);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.94, 0.032, 8, 32), this.matJade);
     ring.rotation.x = Math.PI / 2;
     ring.position.y = 0.01;
     this.pedestal.add(lower, upper, ring);
   }
 
-  private buildCharacterMesh(): void {
+  private buildCultivatorMesh(): void {
     const root = this.characterRoot;
 
-    // Tapered boots & trousers
+    // Boots
     for (const side of [-1, 1] as const) {
-      const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.09, 0.42, 6, 10), this.matLeather);
-      leg.position.set(side * 0.15, 0.32, 0);
-      const boot = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.12, 0.28), this.matLeather);
-      boot.position.set(side * 0.15, 0.06, 0.04);
-      root.add(leg, boot);
+      const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.42, 6, 10), this.matBoot);
+      leg.position.set(side * 0.14, 0.3, 0);
+      root.add(leg);
     }
 
-    // Sculpted tapered medieval tunic + flared surcoat skirt + leather belt & brass buckle
-    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.29, 0.23, 0.68, 12), this.matOutfit);
-    torso.position.y = 1.04;
-    const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.35, 0.42, 12), this.matOutfit);
-    skirt.position.y = 0.62;
-    const belt = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.255, 0.255, 0.095, 12),
-      this.matLeather,
+    // Flowing Daoist silk robe & wide sleeves
+    const robeSkirt = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.21, 0.38, 0.84, 14, 1, true),
+      this.matOutfit,
     );
-    belt.position.y = 0.78;
-    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.06), this.matGold);
-    buckle.position.set(0, 0.78, 0.25);
-    root.add(torso, skirt, belt, buckle);
+    robeSkirt.position.y = 0.46;
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.21, 0.66, 12), this.matOutfit);
+    torso.position.y = 1.12;
+    const sash = new THREE.Mesh(new THREE.CylinderGeometry(0.235, 0.235, 0.095, 12), this.matGold);
+    sash.position.y = 0.85;
+    const pendant = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.16, 6), this.matJade);
+    pendant.position.set(0.16, 0.72, 0.19);
+    root.add(robeSkirt, torso, sash, pendant);
 
-    // Draped medieval shoulder cape
+    // Draped back silk cloak
     const cape = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.28, 0.44, 0.96, 12, 1, true, Math.PI * 0.65, Math.PI * 0.7),
+      new THREE.CylinderGeometry(0.24, 0.44, 1.06, 12, 1, true, Math.PI * 0.65, Math.PI * 0.7),
       this.matCloak,
     );
-    cape.position.set(0, 0.95, -0.06);
+    cape.position.set(0, 0.96, -0.06);
     cape.rotation.x = 0.08;
     root.add(cape);
 
-    // Rounded shoulders, articulated arms & hands
     for (const side of [-1, 1] as const) {
-      const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.46, 6, 10), this.matOutfit);
-      arm.position.set(side * 0.38, 1.02, 0);
-      arm.rotation.z = side * 0.14;
-      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), this.matSkin);
-      hand.position.set(side * 0.43, 0.71, 0.02);
-      root.add(arm, hand);
+      const sleeve = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.075, 0.145, 0.56, 10),
+        this.matOutfit,
+      );
+      sleeve.position.set(side * 0.35, 1.06, 0);
+      sleeve.rotation.z = side * 0.18;
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.072, 10, 8), this.matSkin);
+      hand.position.set(side * 0.4, 0.76, 0.02);
+      root.add(sleeve, hand);
     }
 
-    // Sculpted head + sculpted hair cap + subtle eyes
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.26, 16, 14), this.matSkin);
-    head.position.y = 1.62;
-    const hairCap = new THREE.Mesh(
-      new THREE.SphereGeometry(0.278, 14, 12, 0, Math.PI * 2, 0, Math.PI * 0.56),
+    // Sculpted head + Daoist topknot + jade hairpin + flowing back hair
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.21, 16, 14), this.matSkin);
+    head.position.y = 1.66;
+    const hair = new THREE.Mesh(
+      new THREE.SphereGeometry(0.224, 14, 12, 0, Math.PI * 2, 0, Math.PI * 0.58),
       this.matHair,
     );
-    hairCap.position.set(0, 1.65, -0.02);
-    hairCap.rotation.x = -0.2;
+    hair.position.set(0, 1.69, -0.015);
+    hair.rotation.x = -0.18;
+    const topknot = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), this.matHair);
+    topknot.position.set(0, 1.91, -0.02);
+    const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.34, 8), this.matJade);
+    pin.rotation.z = Math.PI / 2;
+    pin.position.set(0, 1.91, -0.02);
+    const backHair = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.56, 8), this.matHair);
+    backHair.rotation.x = Math.PI + 0.14;
+    backHair.position.set(0, 1.46, -0.18);
+    root.add(head, hair, topknot, pin, backHair);
+  }
 
-    const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 6), this.matEye);
-    eyeL.position.set(-0.09, 1.63, 0.235);
-    const eyeR = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 6), this.matEye);
-    eyeR.position.set(0.09, 1.63, 0.235);
-
-    root.add(head, hairCap, eyeL, eyeR);
+  private buildHoveringSword(): void {
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.065, 1.08, 0.022), this.matBlade);
+    blade.position.y = 0.25;
+    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.05, 0.05), this.matGold);
+    guard.position.y = -0.28;
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.24, 8), this.matBoot);
+    grip.position.y = -0.42;
+    this.flyingSword.add(blade, guard, grip);
+    this.flyingSword.position.set(0.62, 1.42, -0.35);
+    this.flyingSword.rotation.set(0.28, 0.15, -0.34);
   }
 
   applyAppearance(appearance: AgentAppearance): void {
@@ -171,41 +193,30 @@ export class PreviewStage {
     if (this.accentGroup) {
       this.characterRoot.remove(this.accentGroup);
       disposeObject3D(this.accentGroup, {
-        skipSharedMaterials: new Set([this.matCloak, this.matGold]),
+        skipSharedMaterials: new Set([this.matCloak, this.matGold, this.matBamboo]),
       });
       this.accentGroup = null;
     }
 
     const accent = new THREE.Group();
-    if (appearance.accentStyle === 'scarf') {
-      const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.23, 0.075, 8, 16), this.matCloak);
-      scarf.rotation.x = Math.PI / 2;
-      scarf.position.y = 1.38;
-      const clasp = new THREE.Mesh(new THREE.OctahedronGeometry(0.06, 0), this.matGold);
-      clasp.position.set(0, 1.36, 0.28);
-      accent.add(scarf, clasp);
-    } else if (appearance.accentStyle === 'hood') {
-      const hood = new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.48, 10), this.matCloak);
-      hood.position.set(0, 1.9, -0.05);
-      hood.rotation.x = -0.2;
-      accent.add(hood);
+    if (appearance.accentStyle === 'hood') {
+      const hat = new THREE.Mesh(new THREE.ConeGeometry(0.56, 0.22, 16, 1, true), this.matBamboo);
+      hat.position.set(0, 1.92, 0);
+      accent.add(hat);
     } else if (appearance.accentStyle === 'crown') {
-      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.22, 0.1, 12), this.matGold);
-      band.position.y = 1.88;
+      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.1, 0.14, 8), this.matGold);
+      band.position.set(0, 1.93, -0.02);
       accent.add(band);
-      for (let i = 0; i < 5; i += 1) {
-        const ang = (i / 5) * Math.PI * 2;
-        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.14, 5), this.matGold);
-        spike.position.set(Math.cos(ang) * 0.22, 1.98, Math.sin(ang) * 0.22);
-        accent.add(spike);
-      }
+    } else if (appearance.accentStyle === 'scarf') {
+      const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.06, 8, 16), this.matCloak);
+      scarf.rotation.x = Math.PI / 2;
+      scarf.position.y = 1.44;
+      accent.add(scarf);
     } else if (appearance.accentStyle === 'feather') {
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.34, 0.05, 12), this.matCloak);
-      brim.position.set(0, 1.82, 0);
-      const plume = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.48, 6), this.matGold);
-      plume.position.set(0.22, 2.02, -0.03);
-      plume.rotation.z = -0.42;
-      accent.add(brim, plume);
+      const plume = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.42, 6), this.matGold);
+      plume.position.set(0.14, 2.04, -0.04);
+      plume.rotation.z = -0.38;
+      accent.add(plume);
     }
     this.accentGroup = accent;
     this.characterRoot.add(accent);
@@ -223,7 +234,7 @@ export class PreviewStage {
     webgl.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     webgl.setSize(width, height);
     webgl.toneMapping = THREE.ACESFilmicToneMapping;
-    webgl.toneMappingExposure = 1.15;
+    webgl.toneMappingExposure = 1.18;
     webgl.outputColorSpace = THREE.SRGBColorSpace;
     webgl.domElement.style.display = 'block';
     webgl.domElement.style.width = '100%';
@@ -266,10 +277,11 @@ export class PreviewStage {
     this.elapsed += dt;
 
     if (!this.dragging) {
-      this.yaw += dt * 0.38;
+      this.yaw += dt * 0.36;
     }
     this.characterPivot.rotation.y = this.yaw;
-    this.characterRoot.position.y = Math.sin(this.elapsed * 2.1) * 0.02;
+    this.characterRoot.position.y = Math.sin(this.elapsed * 2.0) * 0.02;
+    this.flyingSword.position.y = 1.42 + Math.sin(this.elapsed * 2.8) * 0.08;
 
     this.renderer.render(this.scene, this.camera);
   };
@@ -288,6 +300,9 @@ export class PreviewStage {
     }
 
     disposeObject3D(this.pedestal);
+    disposeObject3D(this.flyingSword, {
+      skipSharedMaterials: new Set([this.matBlade, this.matGold, this.matBoot]),
+    });
     disposeObject3D(this.characterRoot, {
       skipSharedMaterials: new Set([
         this.matSkin,
@@ -295,8 +310,9 @@ export class PreviewStage {
         this.matOutfit,
         this.matCloak,
         this.matGold,
-        this.matLeather,
-        this.matEye,
+        this.matJade,
+        this.matBamboo,
+        this.matBoot,
       ]),
     });
     disposeMaterial(this.matSkin);
@@ -304,8 +320,10 @@ export class PreviewStage {
     disposeMaterial(this.matOutfit);
     disposeMaterial(this.matCloak);
     disposeMaterial(this.matGold);
-    disposeMaterial(this.matLeather);
-    disposeMaterial(this.matEye);
+    disposeMaterial(this.matJade);
+    disposeMaterial(this.matBlade);
+    disposeMaterial(this.matBamboo);
+    disposeMaterial(this.matBoot);
     this.hemiLight.dispose();
     this.keyLight.dispose();
     this.rimLight.dispose();

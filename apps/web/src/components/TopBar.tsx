@@ -4,8 +4,7 @@ import {
   Cloud,
   CloudRain,
   CloudSnow,
-  Crosshair,
-  Crown,
+  Compass,
   KeyRound,
   Landmark,
   Moon,
@@ -25,10 +24,7 @@ import { formatWorldClock, getCitizenCounts, type WorldState } from '../store/wo
 export interface TopBarProps {
   worldState: WorldState;
   wsStatus: WsConnectionStatus;
-  followAgentId: string | null;
-  selectedAgentId: string | null;
   ownedAgentIds: ReadonlySet<string>;
-  onToggleFollow: () => void;
   onResetCamera: () => void;
   onSelectAgent: (agent: PublicAgentSummary) => void;
   onOpenCreateAgent: () => void;
@@ -47,10 +43,7 @@ const WS_STATUS_LABEL: Record<WsConnectionStatus, string> = {
 export function TopBar({
   worldState,
   wsStatus,
-  followAgentId,
-  selectedAgentId,
   ownedAgentIds,
-  onToggleFollow,
   onResetCamera,
   onSelectAgent,
   onOpenCreateAgent,
@@ -72,8 +65,6 @@ export function TopBar({
 
   const { worldTime } = worldState;
   const isBlizzard = worldTime.weather === 'blizzard';
-  const structureCount = worldState.structures.size;
-  const tribeCount = worldState.tribes.size;
 
   const PhaseIcon =
     worldTime.phase === 'dawn'
@@ -95,30 +86,29 @@ export function TopBar({
 
   return (
     <header className="top-bar">
-      {/* Left Imperial Seal & Chronicle Astrolabe Plaque */}
-      <div className="hud-island imperial-frame">
+      {/* Ultra-Slim Left Ink-Jade Telemetry Pill */}
+      <div className="hud-island ink-bar">
         <div className="brand-mark">
           <div className="brand-crest">
-            <Crown size={15} />
+            <Compass size={13} />
           </div>
           <div>
             <div className="brand-title">WORLD 荒野纪元</div>
-            <div className="brand-subtitle">河津自由城邦 · {worldState.continentId}</div>
+            <div className="brand-subtitle">太南仙坊 · 凡人修仙开放界</div>
           </div>
         </div>
 
         <div className={`brass-readout mono ${isBlizzard ? 'blizzard-alert' : ''}`}>
-          <PhaseIcon size={13} color="#e5bc66" />
+          <PhaseIcon size={12} color="#e5c678" />
           <span>
-            第 {worldTime.day} 日 {formatWorldClock(worldTime.hour)}
+            第{worldTime.day}日 {formatWorldClock(worldTime.hour)}
           </span>
           <span className="hud-sep">·</span>
           <span>{PHASE_LABELS[worldTime.phase]}</span>
-          <WeatherIcon size={13} color="#d6c5a3" style={{ marginLeft: 3 }} />
+          <WeatherIcon size={12} color="#94d2c6" style={{ marginLeft: 3 }} />
           <span>
             {WEATHER_LABELS[worldTime.weather]} {worldTime.ambientTemp.toFixed(0)}°C
           </span>
-          {isBlizzard && <strong style={{ marginLeft: 3 }}>⚠ 极寒</strong>}
         </div>
 
         <div className="roster-anchor">
@@ -126,26 +116,25 @@ export function TopBar({
             type="button"
             className={`brass-readout brass-readout-btn ${rosterOpen ? 'active' : ''}`}
             onClick={() => setRosterOpen((v) => !v)}
-            title="展开城邦居民名册"
+            title="展开诸天修士名册"
           >
-            <Users size={13} color="#e5bc66" />
+            <Users size={12} color="#7be3cf" />
             <span>
               公民 {counts.total}（清醒 {counts.awake}
-              {counts.sleeping > 0 ? ` / 安寝 ${counts.sleeping}` : ''}
-              {counts.soul > 0 ? ` / 魂魄 ${counts.soul}` : ''}
-              {counts.dead > 0 ? ` / 重伤 ${counts.dead}` : ''}）
+              {counts.sleeping > 0 ? ` / 打坐 ${counts.sleeping}` : ''}
+              {counts.soul > 0 ? ` / 元神 ${counts.soul}` : ''}）
             </span>
           </button>
 
           {rosterOpen && (
-            <div className="roster-dropdown parchment-panel">
+            <div className="roster-dropdown ink-panel">
               <div className="roster-dropdown-head">
-                <span>城邦居民花名册 ({sortedAgents.length})</span>
-                <span>点选巡视</span>
+                <span>诸天修士名录 ({sortedAgents.length})</span>
+                <span>点选附体观战</span>
               </div>
               {sortedAgents.length === 0 ? (
                 <div style={{ padding: 12, textAlign: 'center', color: 'var(--text-muted)' }}>
-                  暂无公民记录
+                  暂无修士记录
                 </div>
               ) : (
                 sortedAgents.map((agent) => {
@@ -166,7 +155,7 @@ export function TopBar({
                           {tribe && (
                             <span className="tribe-dot" style={{ background: tribe.color }} />
                           )}
-                          {isOwned && <KeyRound size={11} color="#9e6215" />}
+                          {isOwned && <KeyRound size={11} color="#e6c46a" />}
                           <span>{agent.name}</span>
                         </div>
                         <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
@@ -184,7 +173,7 @@ export function TopBar({
                                 : 'badge-muted'
                         }`}
                       >
-                        HP {Math.round(agent.hp)}
+                        气血 {Math.round(agent.hp)}
                       </span>
                     </button>
                   );
@@ -194,70 +183,42 @@ export function TopBar({
           )}
         </div>
 
-        <div className="brass-readout" title="城邦建筑与邦联势力概览">
-          <Landmark size={12} color="#e5bc66" />
-          <span>
-            建筑 {structureCount} · 阵营 {tribeCount}
-          </span>
-        </div>
-
-        <span className="ws-badge" title={`实况链路：${WS_STATUS_LABEL[wsStatus]}`}>
+        <span className="ws-badge" title={`世界同步链路：${WS_STATUS_LABEL[wsStatus]}`}>
           <span className={`ws-dot ${wsStatus}`} />
           <span>{WS_STATUS_LABEL[wsStatus]}</span>
         </span>
       </div>
 
-      {/* Right Imperial Chancellery Controls */}
-      <div className="hud-island imperial-frame">
-        <div className="cam-seg">
-          <button
-            type="button"
-            className={`cam-seg-btn ${!followAgentId ? 'active' : ''}`}
-            onClick={() => {
-              if (followAgentId) onToggleFollow();
-            }}
-            title="自由俯瞰城邦"
-          >
-            俯瞰
-          </button>
-          <button
-            type="button"
-            className={`cam-seg-btn ${followAgentId ? 'active' : ''}`}
-            disabled={!selectedAgentId && !followAgentId}
-            onClick={onToggleFollow}
-            title={selectedAgentId ? '跟随选中市民' : '请先点选一位市民'}
-          >
-            <Crosshair size={12} />
-            <span>追随</span>
-          </button>
-          <button
-            type="button"
-            className="cam-seg-btn"
-            onClick={onResetCamera}
-            title="回到河津广场全景"
-          >
-            <RotateCcw size={12} />
-          </button>
-        </div>
+      {/* Ultra-Slim Right World Action Strip */}
+      <div className="hud-island ink-bar">
+        <button
+          type="button"
+          className="btn-imperial"
+          onClick={onResetCamera}
+          title="回到太南仙坊山门第一视角"
+        >
+          <RotateCcw size={12} />
+          <span>山门</span>
+        </button>
 
         <button type="button" className="btn-imperial" onClick={onOpenMarkets}>
-          <Landmark size={13} />
-          <span>皇室市集</span>
+          <Landmark size={12} />
+          <span>万宝楼</span>
         </button>
 
         <button type="button" className="btn-imperial" onClick={onOpenChronicles}>
-          <BookOpen size={13} />
-          <span>编年史</span>
+          <BookOpen size={12} />
+          <span>天道志</span>
         </button>
 
         <button type="button" className="btn-imperial" onClick={onOpenExternalConnect}>
-          <Plug size={13} />
-          <span>外接使节</span>
+          <Plug size={12} />
+          <span>外接灵枢</span>
         </button>
 
         <button type="button" className="btn-imperial-gold" onClick={onOpenCreateAgent}>
-          <UserPlus size={13} />
-          <span>创建我的 Agent</span>
+          <UserPlus size={12} />
+          <span>降临新修</span>
         </button>
       </div>
     </header>
