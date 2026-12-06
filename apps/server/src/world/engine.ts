@@ -264,7 +264,9 @@ export class WorldEngine {
     const loaded = this.persister?.loadWorld(config.continentId) ?? null;
     const resolvedSeed = loaded ? loaded.meta.seed : config.seed;
     const resolvedConfig: WorldConfig = { ...config, seed: resolvedSeed };
-    const terrain = generateTerrain(resolvedSeed, resolvedConfig.continentId);
+    const terrain = generateTerrain(resolvedSeed, resolvedConfig.continentId, {
+      urbanMode: resolvedConfig.seedInitialCitizens,
+    });
     const rng = new SeededRng(loaded ? loaded.meta.rngState : resolvedSeed);
 
     const extensions: WorldEngineExtensions = {
@@ -551,7 +553,7 @@ export class WorldEngine {
       { blueprint: 'bank', gx: 21, gz: 24, owner: banker, bankName: '星城第一商业银行' },
       { blueprint: 'market_hall', gx: 27, gz: 23, owner: banker },
       { blueprint: 'mint', gx: 27, gz: 28, owner: architect },
-      { blueprint: 'price_board', gx: 28, gz: 29, owner: banker },
+      { blueprint: 'price_board', gx: 25, gz: 24, owner: banker },
       { blueprint: 'campfire', gx: 24, gz: 28, owner: chef },
       // NE Municipal & Medical Campus
       { blueprint: 'treasury', gx: 37, gz: 23, owner: warden },

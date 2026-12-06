@@ -1,0 +1,22 @@
+{
+  "model": "starcity_sdxl_hd2d_lora",
+  "base_model": "stabilityai/stable-diffusion-xl-base-1.0",
+  "gpu": "NVIDIA L4",
+  "precision": "bf16",
+  "resolution": 1024,
+  "trigger_token": "starcity_hd2d",
+  "rank": 16,
+  "alpha": 16,
+  "trainable_params": 23224320,
+  "dataset_images": 43,
+  "steps": 220,
+  "elapsed_sec": 990.4,
+  "peak_vram_gb": 6.37,
+  "initial_loss": 0.247,
+  "final_avg20_loss": 0.11488,
+  "size_mb": 46.61,
+  "loss_curve_every_10": [
+    0.247, 0.13997, 0.16416, 0.10601, 0.07759, 0.09572, 0.21766, 0.19323, 0.14054, 0.06492, 0.10286,
+    0.12926, 0.11106, 0.14715, 0.0997, 0.18275, 0.16339, 0.11484, 0.20381, 0.1485, 0.05797, 0.15851
+  ]
+}

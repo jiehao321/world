@@ -1,0 +1,197 @@
+{
+  "version": "0.9.0",
+  "artDirection": "HD-2D Modern Pixel Metropolis (Eastward / Octopath Traveler 2.5D top-down orthographic RPG style)",
+  "triggerToken": "starcity_hd2d",
+  "newBuildings": [
+    {
+      "key": "b_metro_station",
+      "file": "metro_station.png",
+      "label": "星城地铁站",
+      "labelColor": "#38bdf8",
+      "district": "roundabout",
+      "targetSize": [224, 168],
+      "prompt": "modern urban subway metro station glass canopy entrance with descending stairs blue transit beacon and glowing interior escalators"
+    },
+    {
+      "key": "b_cinema",
+      "file": "cinema_theater.png",
+      "label": "星城霓虹影院",
+      "labelColor": "#f472b6",
+      "district": "commercial",
+      "targetSize": [256, 224],
+      "prompt": "retro-modern pixel cinema theater building with illuminated warm amber marquee canopy glass ticket booth and glowing film poster boxes"
+    },
+    {
+      "key": "b_library",
+      "file": "library_museum.png",
+      "label": "星城图书馆",
+      "labelColor": "#a78bfa",
+      "district": "municipal",
+      "targetSize": [272, 224],
+      "prompt": "elegant modern metropolitan public library and art gallery with sandstone steps arched tall glowing windows and glass atrium roof"
+    },
+    {
+      "key": "b_press_hq",
+      "file": "press_tower.png",
+      "label": "星城晨报社",
+      "labelColor": "#fbbf24",
+      "district": "financial",
+      "targetSize": [224, 288],
+      "prompt": "historic art-deco newspaper headquarters tower with brick masonry glowing editorial office windows rooftop radio antenna and clock"
+    },
+    {
+      "key": "b_night_bar",
+      "file": "night_bar_lounge.png",
+      "label": "赤鸦爵士酒馆",
+      "labelColor": "#fb7185",
+      "district": "commercial",
+      "targetSize": [192, 160],
+      "prompt": "cozy atmospheric brick urban jazz bar and late-night lounge with dark timber entrance glowing amber bottle display window and magenta-cyan neon cocktail icon"
+    },
+    {
+      "key": "b_gym",
+      "file": "gym_fitness.png",
+      "label": "星城健身会所",
+      "labelColor": "#34d399",
+      "district": "commercial",
+      "targetSize": [208, 160],
+      "prompt": "sleek modern urban fitness studio storefront with floor-to-ceiling illuminated glass windows teal steel trim and warm bright gym interior"
+    },
+    {
+      "key": "b_pharmacy",
+      "file": "pharmacy_clinic.png",
+      "label": "24H 社区药房",
+      "labelColor": "#67e8f9",
+      "district": "municipal",
+      "targetSize": [192, 144],
+      "prompt": "clean bright modern 24-hour neighborhood pharmacy storefront with mint green cross icon sign glowing glass display and white awning"
+    },
+    {
+      "key": "b_flower_shop",
+      "file": "flower_shop.png",
+      "label": "街角花艺温室",
+      "labelColor": "#fda4af",
+      "district": "park",
+      "targetSize": [192, 152],
+      "prompt": "charming sunlit glass conservatory flower shop with wrought-iron roof colorful blooming bouquets on sidewalk racks and warm lantern glow"
+    },
+    {
+      "key": "b_bookstore",
+      "file": "bookstore_cafe.png",
+      "label": "萤火书店咖啡",
+      "labelColor": "#fcd34d",
+      "district": "commercial",
+      "targetSize": [192, 152],
+      "prompt": "warm indie two-story corner bookstore and coffee house with brick facade forest-green awning shelves visible through glowing golden windows"
+    },
+    {
+      "key": "b_waterfront_pier",
+      "file": "waterfront_pier.png",
+      "label": "星河水岸露台",
+      "labelColor": "#7dd3fc",
+      "district": "suburbs",
+      "targetSize": [224, 160],
+      "prompt": "scenic modern timber waterfront café pavilion deck with string fairy lights glass railing and shaded terrace overlooking canal"
+    }
+  ],
+  "newProps": [
+    {
+      "key": "p_newsstand",
+      "file": "prop_newsstand.png",
+      "targetSize": [96, 84],
+      "prompt": "classic metropolitan green-and-gold street newsstand kiosk stacked with newspapers and warm interior light"
+    },
+    {
+      "key": "p_vending",
+      "file": "prop_vending_machine.png",
+      "targetSize": [80, 92],
+      "prompt": "pair of glowing modern pixel street drink vending machines with colorful illuminated display panels"
+    },
+    {
+      "key": "p_traffic_light",
+      "file": "prop_traffic_light.png",
+      "targetSize": [52, 104],
+      "prompt": "modern dark-steel urban intersection traffic light pole with glowing green and amber signal lamps"
+    },
+    {
+      "key": "p_bike_rack",
+      "file": "prop_bike_rack.png",
+      "targetSize": [96, 56],
+      "prompt": "neat row of colorful urban shared commuter bicycles docked in a modern steel street bike rack"
+    },
+    {
+      "key": "p_billboard",
+      "file": "prop_neon_billboard.png",
+      "targetSize": [112, 112],
+      "prompt": "sleek financial district electronic market ticker kiosk and glowing turquoise-gold neon pillar display"
+    },
+    {
+      "key": "p_coffee_patio",
+      "file": "prop_coffee_patio.png",
+      "targetSize": [104, 72],
+      "prompt": "cozy outdoor sidewalk café table set with striped cream patio umbrella two wooden chairs and coffee cups"
+    },
+    {
+      "key": "p_mail_booth",
+      "file": "prop_mail_booth.png",
+      "targetSize": [68, 84],
+      "prompt": "vintage crimson urban postbox standing beside a glowing glass heritage telephone booth"
+    },
+    {
+      "key": "t_cherry",
+      "file": "tree_cherry.png",
+      "targetSize": [112, 120],
+      "prompt": "lush blooming pink sakura cherry blossom park tree with layered pixel petals and shaded dark trunk"
+    },
+    {
+      "key": "p_gazebo",
+      "file": "prop_gazebo.png",
+      "targetSize": [144, 136],
+      "prompt": "ornate hexagonal timber-and-copper lakeside park gazebo pavilion with warm hanging lantern"
+    },
+    {
+      "key": "p_construction",
+      "file": "prop_construction_site.png",
+      "targetSize": [128, 108],
+      "prompt": "neat modern urban maintenance work zone with yellow-black safety barriers stacked lumber beams and mini yellow excavator"
+    },
+    {
+      "key": "p_info_kiosk",
+      "file": "prop_info_kiosk.png",
+      "targetSize": [76, 84],
+      "prompt": "modern illuminated city map guidepost sign beside stainless steel recycling bins"
+    },
+    {
+      "key": "p_planter_hedge",
+      "file": "prop_planter_hedge.png",
+      "targetSize": [104, 48],
+      "prompt": "manicured stone street planter box filled with lush trimmed boxwood hedge and bright yellow-pink flowers"
+    }
+  ],
+  "newVehicles": [
+    {
+      "key": "veh_police",
+      "file": "veh_police_car.png",
+      "targetSize": [104, 68],
+      "prompt": "modern black-and-white metropolitan police patrol sedan with glowing red-blue rooftop lightbar, side-3/4 top-down pixel sprite"
+    },
+    {
+      "key": "veh_ambulance",
+      "file": "veh_ambulance.png",
+      "targetSize": [116, 76],
+      "prompt": "modern white-and-crimson emergency hospital ambulance van with red medical cross and blue beacon lights, side-3/4 top-down pixel sprite"
+    },
+    {
+      "key": "veh_taxi",
+      "file": "veh_taxi.png",
+      "targetSize": [100, 66],
+      "prompt": "iconic bright yellow metropolitan taxi cab sedan with glowing rooftop taxi sign and warm headlights, side-3/4 top-down pixel sprite"
+    },
+    {
+      "key": "veh_scooter",
+      "file": "veh_delivery_scooter.png",
+      "targetSize": [68, 56],
+      "prompt": "sleek modern orange-and-navy urban express delivery electric scooter with insulated cargo box, top-down pixel sprite"
+    }
+  ]
+}

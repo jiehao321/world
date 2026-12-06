@@ -15,6 +15,7 @@ import {
   canEditTribeInstitution,
   distance2D,
   gridToWorld,
+  isUrbanNoBuildZone,
   sanitizeWorldText,
   type ActionResult,
   type AgentPersonality,
@@ -231,6 +232,7 @@ function isNearWarmRefuge(perception: PerceptionPacket): boolean {
 function findValidBuildTile(
   perception: PerceptionPacket,
   stepCount: number,
+  blueprint?: BlueprintId,
 ): { gx: number; gz: number } | null {
   const occupied = new Set<string>();
   occupied.add(`${perception.self.gx},${perception.self.gz}`);
@@ -248,6 +250,7 @@ function findValidBuildTile(
     const gz = perception.self.gz + offset[1];
     if (gx < 2 || gx > GRID_SIZE - 3 || gz < 2 || gz > GRID_SIZE - 3) continue;
     if (occupied.has(`${gx},${gz}`)) continue;
+    if (isUrbanNoBuildZone(gx, gz, blueprint)) continue;
     const pos = gridToWorld(gx, gz);
     if (distance2D(perception.self.x, perception.self.z, pos.x, pos.z) <= INTERACT_RADIUS - 0.1) {
       return { gx, gz };
@@ -707,7 +710,7 @@ export function decideHeuristicAction(
         hasBlueprintMaterials(self.inventory, 'campfire') &&
         self.stamina >= 18
       ) {
-        const tile = findValidBuildTile(perception, stepCount);
+        const tile = findValidBuildTile(perception, stepCount, 'campfire');
         if (tile) {
           return {
             action: { type: 'build', blueprint: 'campfire', gx: tile.gx, gz: tile.gz },
@@ -803,7 +806,7 @@ export function decideHeuristicAction(
       hasBlueprintMaterials(self.inventory, 'campfire') &&
       self.stamina >= 18
     ) {
-      const tile = findValidBuildTile(perception, stepCount);
+      const tile = findValidBuildTile(perception, stepCount, 'campfire');
       if (tile) {
         return {
           action: { type: 'build', blueprint: 'campfire', gx: tile.gx, gz: tile.gz },
@@ -1323,7 +1326,7 @@ export function decideHeuristicAction(
     }
 
     if (desiredBlueprint !== null) {
-      const tile = findValidBuildTile(perception, stepCount);
+      const tile = findValidBuildTile(perception, stepCount, desiredBlueprint);
       if (tile) {
         return withWhispers({
           action: { type: 'build', blueprint: desiredBlueprint, gx: tile.gx, gz: tile.gz },
@@ -1485,6 +1488,39 @@ export function decideHeuristicAction(
     }
   }
 
+  // Propose Fair Short-Term Urban Supply/Wage Contract to a nearby colleague (1-shot when no active contracts)!
+  if (
+    (flags.isMerchant || flags.isSmith || flags.isGuardian) &&
+    unboundSilver >= 6 &&
+    perception.activeContracts.length === 0
+  ) {
+    const partner = perception.nearbyAgents.find(
+      (a) => a.status === 'awake' && a.distance <= 12 && a.reputation >= -10 && !a.aggressor,
+    );
+    if (partner) {
+      if (partner.distance <= INTERACT_RADIUS) {
+        return withWhispers({
+          action: {
+            type: 'contract_create',
+            counterpartyId: partner.id,
+            kind: 'employment_wage',
+            termsText: `预付 3 星元银币采购 4 份建材木料，请于第 ${worldTime.day + 2} 日前交付。`,
+            principalItem: 'silver_coin',
+            principalQty: 3,
+            obligationItem: 'wood',
+            obligationQty: 4,
+            dueDay: worldTime.day + 2,
+          },
+          thought: `向 ${partner.name} 发起一份 3 星元建材采购合约，携手做大星城生意！`,
+        });
+      }
+      return withWhispers({
+        action: { type: 'move_to', x: partner.x, z: partner.z },
+        thought: `走向 ${partner.name} 商谈一份商业采购合约。`,
+      });
+    }
+  }
+
   if (nearbyMarket) {
     // 1. Buyers with unbound silver place BUY limit orders for stone/wood -> matches resting sell orders!
     const needStone = countUnboundItem(self.inventory, 'stone') < 10;
@@ -1569,39 +1605,6 @@ export function decideHeuristicAction(
       return withWhispers({
         action: { type: 'move_to', x: nearbySolventBank.x, z: nearbySolventBank.z },
         thought: '前往星城商业银行办理存款换券业务。',
-      });
-    }
-  }
-
-  // Propose Fair Short-Term Urban Supply/Wage Contract to a nearby colleague!
-  if (
-    (flags.isMerchant || flags.isSmith || flags.isGuardian) &&
-    unboundSilver >= 6 &&
-    perception.activeContracts.length === 0
-  ) {
-    const partner = perception.nearbyAgents.find(
-      (a) => a.status === 'awake' && a.distance <= 12 && a.reputation >= -10 && !a.aggressor,
-    );
-    if (partner) {
-      if (partner.distance <= INTERACT_RADIUS) {
-        return withWhispers({
-          action: {
-            type: 'contract_create',
-            counterpartyId: partner.id,
-            kind: 'employment_wage',
-            termsText: `预付 3 星元银币采购 4 份建材木料，请于第 ${worldTime.day + 2} 日前交付。`,
-            principalItem: 'silver_coin',
-            principalQty: 3,
-            obligationItem: 'wood',
-            obligationQty: 4,
-            dueDay: worldTime.day + 2,
-          },
-          thought: `向 ${partner.name} 发起一份 3 星元建材采购合约，携手做大星城生意！`,
-        });
-      }
-      return withWhispers({
-        action: { type: 'move_to', x: partner.x, z: partner.z },
-        thought: `走向 ${partner.name} 商谈一份商业采购合约。`,
       });
     }
   }

@@ -26,6 +26,7 @@ import {
   getBuildingDurationMultiplier,
   getBuildingHpMultiplier,
   gridToWorld,
+  isUrbanNoBuildZone,
   worldToGrid,
   type ActionResult,
   type BlueprintId,
@@ -136,6 +137,14 @@ function validateBuildPreconditions(
       ok: false,
       code: ERROR_CODES.BUILD_FORBIDDEN,
       message: '禁止在河道或浅滩渡口上建造建筑。',
+    };
+  }
+
+  if (state.config.seedInitialCitizens && isUrbanNoBuildZone(gx, gz, blueprint)) {
+    return {
+      ok: false,
+      code: ERROR_CODES.BUILD_FORBIDDEN,
+      message: '此位置属于星城主干道、环岛、公园运动场、水体或核心地标保护区，禁止建造。',
     };
   }
 
