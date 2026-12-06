@@ -28,6 +28,7 @@ import {
   STAR_CITY_METRO_STATIONS,
   getBlueprint,
   getCityBuildingById,
+  makeDynamicBuildingId,
   parseDynamicStructureId,
   synthesizeLiveStructureBuildingSpec,
   type CityPulseSnapshot,
@@ -42,7 +43,6 @@ import {
   computeOccupantIndoorSlot,
   renderHd2dBuildingInterior,
 } from '../engine/InteriorRenderer.js';
-import { worldToGridFloat } from '../engine/CityLayout.js';
 import { type WorldState } from '../store/worldStore.js';
 
 export interface IndoorChatExchange {
@@ -167,28 +167,22 @@ export function BuildingInteriorModal({
     return null;
   }, [linkedStructureId, dynStructId, spec, worldState.structures]);
 
-  // Real AI citizens currently inside (`insideBuildingId === spec.id`) or right outside this venue!
+  // Strictly citizens who are ACTUALLY INSIDE this building (`insideBuildingId` matches static or fused structure ID)!
   const occupants = useMemo(() => {
     if (!spec) return [];
-    const gridSize = worldState.terrain?.gridSize ?? 64;
+    const fusedDynId = linkedStructure ? makeDynamicBuildingId(linkedStructure.id) : null;
     const result: PublicAgentSummary[] = [];
     for (const a of worldState.agents.values()) {
-      if (a.insideBuildingId === spec.id) {
-        result.push(a);
-        continue;
-      }
-      const { gx, gz } = worldToGridFloat(a.x, a.z, gridSize);
-      if (Math.hypot(gx - spec.gx, gz - spec.gz) <= 5.2) {
+      if (a.status === 'dead' || a.status === 'soul') continue;
+      if (
+        a.insideBuildingId === spec.id ||
+        (fusedDynId !== null && a.insideBuildingId === fusedDynId)
+      ) {
         result.push(a);
       }
     }
-    result.sort((a, b) => {
-      const aIn = a.insideBuildingId === spec.id ? 1 : 0;
-      const bIn = b.insideBuildingId === spec.id ? 1 : 0;
-      return bIn - aIn;
-    });
     return result;
-  }, [spec, worldState.agents, worldState.terrain?.gridSize]);
+  }, [spec, linkedStructure, worldState.agents]);
 
   // Registered Residents (for homes/apartments) & Permanent Staff (for workplaces/landmarks)!
   const registeredAffiliates = useMemo(() => {
@@ -795,17 +789,16 @@ export function BuildingInteriorModal({
             <div className="section-card">
               <div className="section-title">
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <Users size={13} color="#38bdf8" /> 室内与门前居民 ({occupants.length})
+                  <Users size={13} color="#38bdf8" /> 当前室内在场人员 ({occupants.length})
                 </span>
               </div>
               {occupants.length === 0 ? (
                 <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.55 }}>
-                  眼下屋内暂时没人——居民们正按各自作息在工作单位、餐厅咖啡馆或家中忙碌。可点击左侧「去找TA」或去隔壁热亮窗户的建筑串门！
+                  眼下屋内暂时没人——居民们正在街区漫步、工作单位或家中忙碌。可点击左侧「去找TA」或前往屋外显示「X人在内」的建筑串门！
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
                   {occupants.map((agent) => {
-                    const isStrictlyIndoors = agent.insideBuildingId === spec.id;
                     const isChatSel = activeChatAgent?.id === agent.id;
                     return (
                       <div
@@ -825,11 +818,7 @@ export function BuildingInteriorModal({
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                             <strong style={{ fontSize: 12 }}>{agent.name}</strong>
-                            <span
-                              className={`badge ${isStrictlyIndoors ? 'badge-emerald' : 'badge-muted'}`}
-                            >
-                              {isStrictlyIndoors ? '室内' : '门前'}
-                            </span>
+                            <span className="badge badge-emerald">室内在场</span>
                           </div>
                           <div
                             style={{

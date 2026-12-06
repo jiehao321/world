@@ -182,11 +182,19 @@ export function Minimap({
       ctx.fillRect(cx - size / 2, cy - size / 2, size, size);
     }
 
-    // 3. Autonomous AI Cultivators
+    // 3. Autonomous AI Citizens (outdoor bright dots; indoor subtle building markers!)
     for (const agent of worldState.agents.values()) {
       const { cx, cy } = worldToCanvas(agent.x, agent.z);
       const isSelected = selectedEntity?.kind === 'agent' && selectedEntity.id === agent.id;
       const isOwned = ownedAgentIds.has(agent.id);
+      const isIndoors = Boolean(agent.insideBuildingId);
+
+      if (isIndoors && !isSelected && !isOwned) {
+        ctx.strokeStyle = 'rgba(253, 224, 71, 0.58)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(cx - 2, cy - 2, 4, 4);
+        continue;
+      }
 
       ctx.beginPath();
       ctx.arc(cx, cy, isSelected ? 4 : isOwned ? 3.4 : 2.6, 0, Math.PI * 2);

@@ -21,7 +21,13 @@ import {
   type WorldTimeState,
 } from '@world/shared';
 import { type SelectedEntity, type WorldState } from '../store/worldStore.js';
-import { buildCityLayout, worldToGridFloat, type CityLayoutPlan } from './CityLayout.js';
+import {
+  buildCityLayout,
+  getUrbanTrafficSignalPhases,
+  stepCityVehicles,
+  worldToGridFloat,
+  type CityLayoutPlan,
+} from './CityLayout.js';
 import {
   getFolkSpriteRect,
   getSharedPixelAssets,
@@ -177,7 +183,7 @@ const LIVE_STRUCTURE_SPECS: Record<
   },
   shelter: {
     asset: 'b_house_red',
-    drawW: 96,
+    drawW: 80,
     label: '都市民居',
     labelColor: '#e2e8f0',
     warmGlow: true,
@@ -256,8 +262,6 @@ const HOUSE_VARIANTS: readonly PixelAssetKey[] = [
   'b_house_brown',
   'b_house_wood',
   'b_house_plum',
-  'b_townhouse_1',
-  'b_townhouse_2',
 ];
 const SHOP_VARIANTS: readonly PixelAssetKey[] = ['s_cafe', 's_bakery', 's_ramen', 's_grocery'];
 const STORAGE_VARIANTS: readonly PixelAssetKey[] = ['s_grocery', 's_bakery', 's_cafe'];
@@ -1645,17 +1649,7 @@ export class WorldScene {
     ew: 'green' | 'amber' | 'red';
     ns: 'green' | 'amber' | 'red';
   } {
-    const cycle = ((this.elapsedSec % 22) + 22) % 22;
-    if (cycle < 9.0) {
-      return { ew: 'green', ns: 'red' };
-    }
-    if (cycle < 11.0) {
-      return { ew: 'amber', ns: 'red' };
-    }
-    if (cycle < 20.0) {
-      return { ew: 'red', ns: 'green' };
-    }
-    return { ew: 'red', ns: 'amber' };
+    return getUrbanTrafficSignalPhases(this.elapsedSec);
   }
 
   private stepSimulation(dt: number): void {
@@ -1770,214 +1764,24 @@ export class WorldScene {
       }
     }
 
-    // 3. Synchronized Traffic Signals, Roundabout Yielding, Bus Stop Dwelling & Inertial Vehicle Physics!
+    // 3. Deadlock-Free Roundabout Priority-of-Way, 22s Signals, Bus Dwelling & Road-Only Crosswalk Yielding!
     if (this.cityLayout) {
-      const sig = this.getTrafficSignalPhases();
-      const busStops: ReadonlyArray<{
-        id: string;
-        gx: number;
-        gz: number;
-        dir: 'l' | 'r';
-      }> = [
-        { id: 'bs_w', gx: 25.8, gz: 32.3, dir: 'r' },
-        { id: 'bs_e', gx: 36.8, gz: 30.7, dir: 'l' },
-        { id: 'bs_rn', gx: 23.5, gz: 15.48, dir: 'l' },
-        { id: 'bs_rs', gx: 39.5, gz: 48.52, dir: 'r' },
-      ];
-
-      for (const car of this.cityLayout.vehicles) {
-        const isBus = car.kind === 'bus' || car.kind === 'bus_mod';
-
-        // Active curbside bus stop dwell countdown
-        if (car.dwellTimer > 0) {
-          car.dwellTimer = Math.max(0, car.dwellTimer - dt);
-          car.speed = Math.max(0, car.speed - 9.5 * dt);
-          car.braking = true;
-          car.turnSignal = 'hazard';
-          if (car.dwellTimer > 0) continue;
-        }
-
-        const maxSeg = car.wrapAtEnd ? Math.max(1, car.loop.length - 1) : car.loop.length;
-        const a = car.loop[car.segIndex % maxSeg]!;
-        const b = car.loop[(car.segIndex + 1) % car.loop.length]!;
-        const segDx = b.gx - a.gx;
-        const segDz = b.gz - a.gz;
-        const segLen = Math.max(0.001, Math.hypot(segDx, segDz));
-        const fwdX = segDx / segLen;
-        const fwdZ = segDz / segLen;
-
-        const isInBrakingCone = (
-          tx: number,
-          tz: number,
-          maxAhead: number,
-          lateral: number,
-        ): boolean => {
-          const rx = tx - car.gx;
-          const rz = tz - car.gz;
-          const ahead = rx * fwdX + rz * fwdZ;
-          const side = Math.abs(rx * fwdZ - rz * fwdX);
-          return ahead > 0.35 && ahead <= maxAhead && side <= lateral;
-        };
-
-        let shouldStop = false;
-        let cruiseFactor = 1.0;
-
-        // (a) Slow slightly inside roundabout curves & ring road corners for realistic cornering
-        const distRoundabout = Math.hypot(car.gx - 31.5, car.gz - 31.5);
-        if (distRoundabout < 2.55) {
-          cruiseFactor = 0.78;
-        }
-
-        // (b) Synchronized 4-Way Ring × Boulevard Traffic Light Stop-Line Obedience!
-        const axisSignal = car.dir === 'l' || car.dir === 'r' ? sig.ew : sig.ns;
-        if (axisSignal !== 'green') {
-          const checkStopLine = (
-            pos: number,
-            linePos: number,
-            movingPositive: boolean,
-          ): boolean => {
-            const distToLine = movingPositive ? linePos - pos : pos - linePos;
-            return distToLine >= 0.15 && distToLine <= 1.85;
-          };
-          const onEW =
-            Math.abs(car.gz - 31.5) < 1.6 ||
-            Math.abs(car.gz - 16.0) < 1.2 ||
-            Math.abs(car.gz - 48.0) < 1.2;
-          const onNS =
-            Math.abs(car.gx - 31.5) < 1.6 ||
-            Math.abs(car.gx - 16.0) < 1.2 ||
-            Math.abs(car.gx - 48.0) < 1.2;
-          if (car.dir === 'r' && onEW) {
-            if (checkStopLine(car.gx, 14.15, true) || checkStopLine(car.gx, 46.15, true)) {
-              shouldStop = true;
-            }
-          } else if (car.dir === 'l' && onEW) {
-            if (checkStopLine(car.gx, 17.85, false) || checkStopLine(car.gx, 49.85, false)) {
-              shouldStop = true;
-            }
-          } else if (car.dir === 'd' && onNS) {
-            if (checkStopLine(car.gz, 14.15, true) || checkStopLine(car.gz, 46.15, true)) {
-              shouldStop = true;
-            }
-          } else if (car.dir === 'u' && onNS) {
-            if (checkStopLine(car.gz, 17.85, false) || checkStopLine(car.gz, 49.85, false)) {
-              shouldStop = true;
-            }
-          }
-        }
-
-        // (c) Roundabout Entry Yield: yield to cars already circulating inside the roundabout!
-        if (!shouldStop && distRoundabout >= 2.35 && distRoundabout <= 3.75) {
-          const toCenterDot = (31.5 - car.gx) * fwdX + (31.5 - car.gz) * fwdZ;
-          if (toCenterDot > 0.6) {
-            for (const other of this.cityLayout.vehicles) {
-              if (other.id === car.id) continue;
-              const od = Math.hypot(other.gx - 31.5, other.gz - 31.5);
-              if (od < 2.45 && Math.hypot(other.gx - car.gx, other.gz - car.gz) < 2.75) {
-                shouldStop = true;
-                break;
-              }
-            }
-          }
-        }
-
-        // (d) Crosswalk & Street Pedestrian Yielding (outdoor citizens + playable visitor)
-        const pedAhead = isBus ? 2.55 : 1.95;
-        if (!shouldStop) {
-          for (const rec of this.agents.values()) {
-            if (rec.data.status !== 'awake' || rec.data.insideBuildingId) continue;
-            if (isInBrakingCone(rec.curGx, rec.curGz, pedAhead, 0.92)) {
-              shouldStop = true;
-              break;
-            }
-          }
-        }
-        if (!shouldStop && this.visitorActive) {
-          if (isInBrakingCone(this.visitorGx, this.visitorGz, pedAhead, 0.92)) {
-            shouldStop = true;
-          }
-        }
-
-        // (e) Safe Vehicle-Ahead Following Distance (prevents bumper-to-bumper overlap!)
-        const carAheadDist = isBus ? 2.85 : 2.3;
-        if (!shouldStop) {
-          for (const other of this.cityLayout.vehicles) {
-            if (other.id === car.id) continue;
-            if (isInBrakingCone(other.gx, other.gz, carAheadDist, 0.68)) {
-              shouldStop = true;
-              break;
-            }
-          }
-        }
-
-        // (f) Transit Bus Curbside Stop Detection (`3.0s` passenger boarding dwell)
-        if (isBus && !shouldStop) {
-          for (const stop of busStops) {
-            if (stop.dir !== car.dir) continue;
-            const dStop = Math.hypot(car.gx - stop.gx, car.gz - stop.gz);
-            if (dStop > 2.8 && car.lastStopId === stop.id) {
-              car.lastStopId = null;
-            } else if (dStop <= 0.45 && car.lastStopId !== stop.id) {
-              car.lastStopId = stop.id;
-              car.dwellTimer = 3.0;
-              shouldStop = true;
-              break;
-            } else if (dStop <= 1.9 && car.lastStopId !== stop.id) {
-              cruiseFactor = Math.min(cruiseFactor, 0.45);
-            }
-          }
-        }
-
-        // Smooth acceleration & braking inertia
-        const targetSpeed = shouldStop ? 0 : car.maxSpeed * cruiseFactor;
-        if (car.speed > targetSpeed) {
-          car.speed = Math.max(targetSpeed, car.speed - 8.8 * dt);
-          car.braking = shouldStop || car.speed - targetSpeed > 0.35;
-        } else {
-          car.speed = Math.min(targetSpeed, car.speed + 4.4 * dt);
-          car.braking = false;
-        }
-
-        // Infer realistic amber turn signal when entering/exiting roundabout or Ring corners
-        if (car.dwellTimer > 0) {
-          car.turnSignal = 'hazard';
-        } else if (distRoundabout < 2.35) {
-          car.turnSignal = distRoundabout > 2.05 ? 'right' : 'left';
-        } else {
-          const nextSegIdx = (car.segIndex + 1) % maxSeg;
-          const na = car.loop[nextSegIdx]!;
-          const nb = car.loop[(nextSegIdx + 1) % car.loop.length]!;
-          const cross = fwdX * (nb.gz - na.gz) - fwdZ * (nb.gx - na.gx);
-          const remDist = (1 - car.segT) * segLen;
-          if (remDist < 2.4 && Math.abs(cross) > 0.22) {
-            car.turnSignal = cross > 0 ? 'right' : 'left';
-          } else {
-            car.turnSignal = null;
-          }
-        }
-
-        if (car.speed <= 0.01) continue;
-
-        car.segT += (car.speed * dt) / segLen;
-        while (car.segT >= 1) {
-          car.segT -= 1;
-          car.segIndex += 1;
-          if (car.wrapAtEnd && car.segIndex >= car.loop.length - 1) {
-            car.segIndex = 0;
-            car.segT = 0;
-            car.lastStopId = null;
-            break;
-          }
-          car.segIndex %= car.loop.length;
-        }
-        const curA = car.loop[car.segIndex]!;
-        const curB = car.loop[(car.segIndex + 1) % car.loop.length]!;
-        car.gx = curA.gx + (curB.gx - curA.gx) * car.segT;
-        car.gz = curA.gz + (curB.gz - curA.gz) * car.segT;
-        const dx = curB.gx - curA.gx;
-        const dz = curB.gz - curA.gz;
-        car.dir = Math.abs(dx) >= Math.abs(dz) ? (dx >= 0 ? 'r' : 'l') : dz >= 0 ? 'd' : 'u';
+      const outdoorPeds: Array<{ gx: number; gz: number }> = [];
+      for (const rec of this.agents.values()) {
+        if (rec.data.status !== 'awake' || rec.data.insideBuildingId) continue;
+        outdoorPeds.push({ gx: rec.curGx, gz: rec.curGz });
       }
+      if (this.visitorActive) {
+        outdoorPeds.push({ gx: this.visitorGx, gz: this.visitorGz });
+      }
+      stepCityVehicles({
+        vehicles: this.cityLayout.vehicles,
+        surfaces: this.cityLayout.surfaces,
+        gridSize: this.cityLayout.gridSize,
+        dt,
+        elapsedSec: this.elapsedSec,
+        outdoorPedestrians: outdoorPeds,
+      });
     }
 
     // 4. Advance combat effects
@@ -2140,13 +1944,12 @@ export class WorldScene {
     const gridSize = this.terrain?.gridSize ?? 64;
 
     if (layout) {
-      // Pre-map live server structures fused onto permanent hero buildings so EVERY building is click-to-enter!
+      // Pre-map live server structures fused onto any of the 49 curated buildings so EVERY building is click-to-enter without visual overlap!
       const fusedStructureByBuildingId = new Map<string, string>();
       for (const s of this.structures.values()) {
         let bestId: string | null = null;
-        let bestDist = 1.5;
+        let bestDist = 2.4;
         for (const b of layout.buildings) {
-          if (!b.permanent) continue;
           const d = Math.hypot(s.gx + 0.5 - b.gx, s.gz + 0.85 - b.gz);
           if (d <= bestDist) {
             bestDist = d;
@@ -2502,13 +2305,62 @@ export class WorldScene {
       }
     }
 
-    // 4d. Live Interactive Server Structures (fused hero structures already wired cleanly into 4a clickable buildings!)
-    const permanentHeroes = layout ? layout.buildings.filter((b) => b.permanent) : [];
+    // 4d. Live Interactive Server Structures (cleanly fused with all 49 buildings; wild road/canal/sidewalk clutter suppressed!)
+    const enclosedDynBlueprints = new Set<BlueprintId>([
+      'shelter',
+      'shop_stall',
+      'workbench',
+      'storage',
+      'market_hall',
+      'mint',
+      'bank',
+      'treasury',
+      'watchtower',
+    ]);
     for (const s of this.structures.values()) {
       const wx = (s.gx + 0.5) * CELL;
       const wy = (s.gz + 0.85) * CELL;
       if (!inView(wx, wy)) continue;
 
+      // Skip drawing duplicate visual when within 2.4 tiles of any curated Masterplan building
+      if (layout) {
+        let nearBuilding = false;
+        for (const b of layout.buildings) {
+          if (Math.hypot(s.gx + 0.5 - b.gx, s.gz + 0.85 - b.gz) <= 2.4) {
+            nearBuilding = true;
+            break;
+          }
+        }
+        if (nearBuilding) continue;
+
+        // Suppress legacy pre-zoning wild structures sitting on roads, Ring/Boulevard sidewalks, East Canal, or suburban cobble lanes!
+        const surf = layout.surfaces[s.gz * gridSize + s.gx];
+        if (!surf || surf.startsWith('road') || surf.startsWith('bridge') || surf === 'water') {
+          continue;
+        }
+        if (
+          s.gx === 29 ||
+          s.gx === 33 ||
+          s.gz === 29 ||
+          s.gz === 33 ||
+          s.gx === 14 ||
+          s.gx === 17 ||
+          s.gx === 46 ||
+          s.gx === 49 ||
+          s.gz === 14 ||
+          s.gz === 17 ||
+          s.gz === 46 ||
+          s.gz === 49 ||
+          (s.gx >= 52 && s.gx <= 56) ||
+          (s.gx >= 8 && s.gx <= 9) ||
+          (s.gz >= 50 && s.gz <= 53 && s.blueprint === 'shelter' && s.gx <= 22) ||
+          (s.blueprint === 'campfire' && s.gx >= 34 && s.gx <= 46 && s.gz >= 34 && s.gz <= 46)
+        ) {
+          continue;
+        }
+      }
+
+      const isEnclosed = enclosedDynBlueprints.has(s.blueprint);
       const dynSpec = synthesizeLiveStructureBuildingSpec(s);
       const dynBuildingId = dynSpec.id;
       const isSelected =
@@ -2517,18 +2369,6 @@ export class WorldScene {
       const isHovered =
         (this.hoveredEntity?.kind === 'structure' && this.hoveredEntity.id === s.id) ||
         (this.hoveredEntity?.kind === 'building' && this.hoveredEntity.id === dynBuildingId);
-
-      // Skip drawing duplicate visual when fused 1:1 with a permanent Masterplan Hero Landmark in 4a
-      let isFusedHero = false;
-      for (const hero of permanentHeroes) {
-        if (Math.hypot(s.gx + 0.5 - hero.gx, s.gz + 0.85 - hero.gz) <= 1.5) {
-          isFusedHero = true;
-          break;
-        }
-      }
-      if (isFusedHero) {
-        continue;
-      }
 
       const spec = LIVE_STRUCTURE_SPECS[s.blueprint];
       let assetKey = spec.asset;
@@ -2545,7 +2385,20 @@ export class WorldScene {
       const drawX = Math.round(wx - dw * 0.5);
       const drawY = Math.round(wy - dh);
 
-      if (spec.warmGlow || (s.blueprint === 'campfire' && s.lit && s.fuel > 0)) {
+      let dynOccCount = 0;
+      if (isEnclosed) {
+        for (const rec of this.agents.values()) {
+          if (
+            rec.data.status !== 'dead' &&
+            rec.data.status !== 'soul' &&
+            rec.data.insideBuildingId === dynBuildingId
+          ) {
+            dynOccCount += 1;
+          }
+        }
+      }
+
+      if (spec.warmGlow || dynOccCount > 0 || (s.blueprint === 'campfire' && s.lit && s.fuel > 0)) {
         nightLights.push({
           wx,
           wy: wy - dh * 0.3,
@@ -2556,7 +2409,9 @@ export class WorldScene {
       }
 
       hitBoxes.push({
-        entity: { kind: 'building', id: dynBuildingId, linkedStructureId: s.id },
+        entity: isEnclosed
+          ? { kind: 'building', id: dynBuildingId, linkedStructureId: s.id }
+          : { kind: 'structure', id: s.id },
         x: worldToScreenX(drawX + dw * 0.1),
         y: worldToScreenY(drawY + dh * 0.1),
         w: dw * 0.8 * this.zoom,
@@ -2568,9 +2423,19 @@ export class WorldScene {
         rooftopSigns.push({
           wx,
           wy: drawY - 4,
-          text: `▶ 进入 · ${dynSpec.name}`,
+          text: isEnclosed
+            ? `▶ 进入 · ${dynSpec.name}${dynOccCount > 0 ? ` (${dynOccCount}人在内)` : ''}`
+            : `${spec.label} · ${s.ownerName}`,
           color: '#fde047',
           priority: 0,
+        });
+      } else if (dynOccCount > 0 && this.zoom >= 0.58) {
+        rooftopSigns.push({
+          wx,
+          wy: drawY - 4,
+          text: `${spec.label} · ${dynOccCount}人在内`,
+          color: '#fef08a',
+          priority: 1,
         });
       } else if (spec.alwaysShowLabel && this.zoom >= 0.72) {
         rooftopSigns.push({
@@ -2621,13 +2486,12 @@ export class WorldScene {
       });
     }
 
-    // 4e. Live Resource Nodes on Park Grass / Quarry Only (never polluting downtown roads!)
+    // 4e. Live Resource Nodes — confined strictly to Outer Perimeter Nature/Quarry Belt so suburban villa lawns stay spotless!
     for (const node of this.resources.values()) {
       if (node.amount <= 0) continue;
+      if (node.gx > 6 && node.gx < 58 && node.gz > 6 && node.gz < 58) continue;
       const surf = layout?.surfaces[node.gz * gridSize + node.gx];
       if (surf !== 'grass') continue;
-      // Skip sports fields & helipad
-      if (node.gx >= 34 && node.gx <= 46 && node.gz >= 34 && node.gz <= 45) continue;
 
       const wx = (node.gx + 0.5) * CELL;
       const wy = (node.gz + 0.85) * CELL;
@@ -2732,19 +2596,13 @@ export class WorldScene {
       isVisitor?: boolean;
     }> = [];
 
-    // Track per-building porch fan-out so multiple citizens inside the same venue never stack on one pixel
-    const buildingSlotSeen = new Map<string, number>();
-
     for (const rec of this.agents.values()) {
       const agent = rec.data;
-      let fanDxPx = 0;
-      if (agent.insideBuildingId && !rec.isMoving) {
-        const slotIdx = buildingSlotSeen.get(agent.insideBuildingId) ?? 0;
-        buildingSlotSeen.set(agent.insideBuildingId, slotIdx + 1);
-        const offsets = [0, -16, 16, -32, 32, -48, 48] as const;
-        fanDxPx = offsets[slotIdx % offsets.length] ?? 0;
+      // Strictly hide citizens who have stepped inside a building! Only show them when they walk back outdoors.
+      if (agent.insideBuildingId) {
+        continue;
       }
-      const wx = rec.curGx * CELL + fanDxPx;
+      const wx = rec.curGx * CELL;
       const wy = rec.curGz * CELL;
       if (!inView(wx, wy)) continue;
       const isSelected =

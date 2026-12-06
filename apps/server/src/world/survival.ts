@@ -813,9 +813,21 @@ export function syncAgentIndoorPresence(state: WorldRuntimeState, agent: ServerA
   }
 
   if (!bestId) {
+    // Only enclosed roofed buildings count as indoor spaces (never outdoor campfires, signs, steles, stones, or farm plots!)
+    const enclosedBlueprints = new Set([
+      'shelter',
+      'shop_stall',
+      'workbench',
+      'storage',
+      'market_hall',
+      'mint',
+      'bank',
+      'treasury',
+      'watchtower',
+    ]);
     let bestStructDist = 1.65;
     for (const s of state.structures.values()) {
-      if (s.hp <= 0 || s.blueprint === 'wall' || s.blueprint === 'gate') continue;
+      if (s.hp <= 0 || !enclosedBlueprints.has(s.blueprint)) continue;
       const d = Math.hypot(gx - s.gx, gz - s.gz);
       if (d <= bestStructDist) {
         bestStructDist = d;

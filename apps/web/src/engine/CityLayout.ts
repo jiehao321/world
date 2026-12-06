@@ -217,33 +217,11 @@ export function buildCityLayout(
     return s === 'grass' || s === 'paver' || s === 'cobble';
   };
 
-  // Track exact tile cells occupied by real server structures so ambient buildings never overlap the exact tile
+  // Track exact tile cells occupied by real server structures so ambient trees never overlap the exact tile
   const occupiedByLive = new Set<string>();
   for (const s of structures) {
     occupiedByLive.add(`${s.gx},${s.gz}`);
   }
-
-  // Physically accurate 2.5D top-down footprint test: extends UPWARD from bottom-center anchor (gz - hUp .. gz)
-  const isFootprintFree = (
-    cx: number,
-    cz: number,
-    halfW: number,
-    hUp: number,
-    allowCobble = true,
-  ): boolean => {
-    const x0 = Math.floor(cx - halfW + 0.02);
-    const x1 = Math.floor(cx + halfW - 0.02);
-    const z0 = Math.floor(cz - hUp + 0.02);
-    const z1 = Math.floor(cz - 0.05);
-    for (let gz = z0; gz <= z1; gz += 1) {
-      for (let gx = x0; gx <= x1; gx += 1) {
-        if (!isDryBuildable(gx, gz)) return false;
-        if (!allowCobble && surfaces[gz * gridSize + gx] === 'cobble') return false;
-        if (occupiedByLive.has(`${gx},${gz}`)) return false;
-      }
-    }
-    return true;
-  };
 
   // 4. Ground-Flat Masterplan Landmarks (Soccer Field, Basketball Court, Helipad — Roundabout is seamlessly rendered procedurally!)
   const groundDecals: MasterplanPiece[] = [
@@ -274,36 +252,34 @@ export function buildCityLayout(
   ];
 
   // 5. Architectural Landmarks & Suburban Homes — Single Source of Truth from `@world/shared` (`CITY_BUILDINGS`)!
+  // All 49 curated buildings stand proud permanently; nearby live structures fuse cleanly onto them in WorldScene.
   const buildings: MasterplanPiece[] = [];
   for (const spec of CITY_BUILDINGS) {
-    // Permanent HD-2D hero landmarks ALWAYS stand proud (live server structures fuse cleanly onto them in WorldScene!)
-    if (spec.permanent || isFootprintFree(spec.gx, spec.gz, spec.halfW, spec.hUp, true)) {
-      buildings.push({
-        id: spec.id,
-        name: spec.name,
-        asset: spec.asset as PixelAssetKey,
-        gx: spec.gx,
-        gz: spec.gz,
-        drawW: spec.drawW,
-        label: spec.label,
-        labelColor: spec.labelColor,
-        warmGlow: spec.warmGlow,
-        permanent: spec.permanent,
-        solidRect: spec.solidRect,
-        doorTile: spec.doorTile,
-      });
+    buildings.push({
+      id: spec.id,
+      name: spec.name,
+      asset: spec.asset as PixelAssetKey,
+      gx: spec.gx,
+      gz: spec.gz,
+      drawW: spec.drawW,
+      label: spec.label,
+      labelColor: spec.labelColor,
+      warmGlow: spec.warmGlow,
+      permanent: spec.permanent,
+      solidRect: spec.solidRect,
+      doorTile: spec.doorTile,
+    });
+    for (
+      let gz = Math.floor(spec.gz - spec.hUp + 0.02);
+      gz <= Math.floor(spec.gz - 0.05);
+      gz += 1
+    ) {
       for (
-        let gz = Math.floor(spec.gz - spec.hUp + 0.02);
-        gz <= Math.floor(spec.gz - 0.05);
-        gz += 1
+        let gx = Math.floor(spec.gx - spec.halfW + 0.02);
+        gx <= Math.floor(spec.gx + spec.halfW - 0.02);
+        gx += 1
       ) {
-        for (
-          let gx = Math.floor(spec.gx - spec.halfW + 0.02);
-          gx <= Math.floor(spec.gx + spec.halfW - 0.02);
-          gx += 1
-        ) {
-          occupiedByLive.add(`${gx},${gz}`);
-        }
+        occupiedByLive.add(`${gx},${gz}`);
       }
     }
   }
@@ -319,7 +295,32 @@ export function buildCityLayout(
     const gz = Math.floor(p.gz);
     if (!allowRoundaboutCenter && !allowWater && !isDryBuildable(gx, gz)) return;
     // Never place street furniture inside the roundabout asphalt apron!
-    if (!allowRoundaboutCenter && Math.hypot(p.gx - 31.5, p.gz - 31.5) < 3.15) return;
+    if (!allowRoundaboutCenter && Math.hypot(p.gx - 31.5, p.gz - 31.5) < 3.25) return;
+    // Never place trees/benches/lamps inside the Hospital Helipad pad (41.0..46.4, 26.0..29.9)!
+    if (p.gx >= 41.0 && p.gx <= 46.4 && p.gz >= 26.0 && p.gz <= 29.9) return;
+    // Never collide with any building's solid wall rect or block its front doorTile!
+    if (!allowRoundaboutCenter) {
+      for (const spec of CITY_BUILDINGS) {
+        const r = spec.solidRect;
+        if (
+          p.gx >= r.x0 - 0.35 &&
+          p.gx <= r.x1 + 1.35 &&
+          p.gz >= r.z0 - 0.25 &&
+          p.gz <= r.z1 + 1.25
+        ) {
+          return;
+        }
+        if (Math.hypot(p.gx - (spec.doorTile.gx + 0.5), p.gz - (spec.doorTile.gz + 0.5)) < 0.9) {
+          return;
+        }
+      }
+      // Enforce minimum 1.08-tile prop-to-prop clearance so props NEVER stack or clip into each other!
+      for (const existing of props) {
+        if (Math.hypot(p.gx - existing.gx, p.gz - existing.gz) < 1.08) {
+          return;
+        }
+      }
+    }
     props.push(p);
   };
 
@@ -418,33 +419,33 @@ export function buildCityLayout(
   pushSafeProp({
     id: 'mp_newsstand_nw',
     asset: 'p_newsstand',
-    gx: 28.5,
+    gx: 27.6,
     gz: 29.5,
-    drawW: 48,
+    drawW: 46,
     warmGlow: true,
   });
   pushSafeProp({
     id: 'mp_newsstand_sw',
     asset: 'p_newsstand',
-    gx: 22.0,
+    gx: 21.8,
     gz: 34.3,
-    drawW: 48,
+    drawW: 46,
     warmGlow: true,
   });
   pushSafeProp({
     id: 'mp_info_ne',
     asset: 'p_info_kiosk',
-    gx: 34.5,
+    gx: 35.1,
     gz: 29.4,
-    drawW: 44,
+    drawW: 42,
     warmGlow: true,
   });
   pushSafeProp({
     id: 'mp_info_park',
     asset: 'p_info_kiosk',
-    gx: 34.4,
+    gx: 35.1,
     gz: 34.3,
-    drawW: 44,
+    drawW: 42,
     warmGlow: true,
   });
 
@@ -452,9 +453,9 @@ export function buildCityLayout(
   pushSafeProp({
     id: 'mp_vending_1',
     asset: 'p_vending',
-    gx: 20.6,
+    gx: 20.2,
     gz: 34.3,
-    drawW: 42,
+    drawW: 40,
     warmGlow: true,
   });
   pushSafeProp({
@@ -462,13 +463,13 @@ export function buildCityLayout(
     asset: 'p_vending',
     gx: 28.8,
     gz: 38.6,
-    drawW: 42,
+    drawW: 40,
     warmGlow: true,
   });
   pushSafeProp({
     id: 'mp_vending_3',
     asset: 'p_vending',
-    gx: 40.0,
+    gx: 39.8,
     gz: 34.1,
     drawW: 40,
     warmGlow: true,
@@ -812,67 +813,67 @@ export function buildCityLayout(
   // Continuous Cross-City Grand Boulevard Routes through Central Roundabout (zero mid-road U-turns!)
   // 1) West -> Roundabout -> East (straight through via south semicircle)
   const routeWestToEast: ReadonlyArray<{ gx: number; gz: number }> = [
-    { gx: -1.4, gz: 32.3 },
+    { gx: -4.0, gz: 32.3 },
     { gx: 28.6, gz: 32.3 },
     ...arcCCW(2.68, 0.44, 7),
     { gx: 34.4, gz: 32.3 },
-    { gx: 65.4, gz: 32.3 },
+    { gx: 68.0, gz: 32.3 },
   ];
   // 2) East -> Roundabout -> West (straight through via north semicircle)
   const routeEastToWest: ReadonlyArray<{ gx: number; gz: number }> = [
-    { gx: 65.4, gz: 30.7 },
+    { gx: 68.0, gz: 30.7 },
     { gx: 34.4, gz: 30.7 },
     ...arcCCW(-0.44, -2.68, 7),
     { gx: 28.6, gz: 30.7 },
-    { gx: -1.4, gz: 30.7 },
+    { gx: -4.0, gz: 30.7 },
   ];
   // 3) North -> Roundabout -> South (straight through via west semicircle)
   const routeNorthToSouth: ReadonlyArray<{ gx: number; gz: number }> = [
-    { gx: 30.7, gz: -1.4 },
+    { gx: 30.7, gz: -4.0 },
     { gx: 30.7, gz: 28.6 },
     ...arcCCW(-2.01, -4.27, 7),
     { gx: 30.7, gz: 34.4 },
-    { gx: 30.7, gz: 65.4 },
+    { gx: 30.7, gz: 68.0 },
   ];
   // 4) South -> Roundabout -> North (straight through via east semicircle)
   const routeSouthToNorth: ReadonlyArray<{ gx: number; gz: number }> = [
-    { gx: 32.3, gz: 65.4 },
+    { gx: 32.3, gz: 68.0 },
     { gx: 32.3, gz: 34.4 },
     ...arcCCW(1.13, -1.13, 7),
     { gx: 32.3, gz: 28.6 },
-    { gx: 32.3, gz: -1.4 },
+    { gx: 32.3, gz: -4.0 },
   ];
   // 5) West -> Roundabout -> North (270° counter-clockwise turn around central fountain!)
   const routeWestToNorth: ReadonlyArray<{ gx: number; gz: number }> = [
-    { gx: -1.4, gz: 32.3 },
+    { gx: -4.0, gz: 32.3 },
     { gx: 28.6, gz: 32.3 },
     ...arcCCW(2.68, -1.13, 10),
     { gx: 32.3, gz: 28.6 },
-    { gx: 32.3, gz: -1.4 },
+    { gx: 32.3, gz: -4.0 },
   ];
   // 6) East -> Roundabout -> South (270° counter-clockwise turn)
   const routeEastToSouth: ReadonlyArray<{ gx: number; gz: number }> = [
-    { gx: 65.4, gz: 30.7 },
+    { gx: 68.0, gz: 30.7 },
     { gx: 34.4, gz: 30.7 },
     ...arcCCW(-0.44, -4.27, 10),
     { gx: 30.7, gz: 34.4 },
-    { gx: 30.7, gz: 65.4 },
+    { gx: 30.7, gz: 68.0 },
   ];
   // 7) North -> Roundabout -> East (270° counter-clockwise turn)
   const routeNorthToEast: ReadonlyArray<{ gx: number; gz: number }> = [
-    { gx: 30.7, gz: -1.4 },
+    { gx: 30.7, gz: -4.0 },
     { gx: 30.7, gz: 28.6 },
     ...arcCCW(-2.01, -5.84, 10),
     { gx: 34.4, gz: 32.3 },
-    { gx: 65.4, gz: 32.3 },
+    { gx: 68.0, gz: 32.3 },
   ];
   // 8) South -> Roundabout -> West (270° counter-clockwise turn)
   const routeSouthToWest: ReadonlyArray<{ gx: number; gz: number }> = [
-    { gx: 32.3, gz: 65.4 },
+    { gx: 32.3, gz: 68.0 },
     { gx: 32.3, gz: 34.4 },
     ...arcCCW(1.13, -2.68, 10),
     { gx: 28.6, gz: 30.7 },
-    { gx: -1.4, gz: 30.7 },
+    { gx: -4.0, gz: 30.7 },
   ];
 
   const makeCar = (
@@ -912,39 +913,32 @@ export function buildCityLayout(
   };
 
   const vehicles: CityVehicle[] = [
-    // Inner Ring Road Transit Buses, Taxis, Cruisers & Commuter Cars (strict right-hand lanes)
-    makeCar('v_ring_bus_1', 'bus_mod', ringOuterCCW, 0, 0.22, 2.35, false),
+    // Inner Ring Road Transit Buses, Taxis, Cruisers & Commuter Cars (strict right-hand lanes, evenly spaced)
+    makeCar('v_ring_bus_1', 'bus_mod', ringOuterCCW, 0, 0.18, 2.35, false),
     makeCar('v_ring_bus_2', 'bus', ringInnerCW, 4, 0.35, 2.3, false),
     makeCar('v_ring_taxi_1', 'taxi', ringOuterCCW, 2, 0.42, 3.25, false),
-    makeCar('v_ring_taxi_2', 'taxi', ringInnerCW, 0, 0.64, 3.3, false),
-    makeCar('v_ring_suv_1', 'white', ringOuterCCW, 5, 0.28, 3.15, false),
+    makeCar('v_ring_taxi_2', 'taxi', ringInnerCW, 0, 0.68, 3.3, false),
+    makeCar('v_ring_suv_1', 'white', ringOuterCCW, 4, 0.32, 3.15, false),
     makeCar('v_ring_suv_2', 'black', ringInnerCW, 2, 0.52, 3.2, false),
     makeCar('v_ring_pol_1', 'police', ringInnerCW, 6, 0.44, 3.35, false),
     makeCar('v_ring_sed_1', 'blue', ringOuterCCW, 6, 0.58, 3.05, false),
-    makeCar('v_ring_sed_2', 'red', ringInnerCW, 1, 0.18, 3.1, false),
 
-    // Grand Central Boulevards — Straight Through Roundabout + Cross-Avenue Roundabout Turns!
-    makeCar('v_ew_bus_1', 'bus_mod', routeWestToEast, 0, 0.52, 2.4, true),
-    makeCar('v_ew_taxi_1', 'taxi', routeWestToEast, 9, 0.34, 3.3, true),
-    makeCar('v_ew_suv_1', 'white', routeWestToEast, 0, 0.18, 3.15, true),
+    // Grand Central Boulevards — Straight Through Roundabout + Cross-Avenue Roundabout Turns (staggered, zero overlap!)
+    makeCar('v_ew_bus_1', 'bus_mod', routeWestToEast, 0, 0.36, 2.45, true),
+    makeCar('v_ew_taxi_1', 'taxi', routeWestToEast, 9, 0.42, 3.25, true),
+    makeCar('v_turn_wn', 'white', routeWestToNorth, 0, 0.12, 3.15, true),
 
-    makeCar('v_we_bus_1', 'bus', routeEastToWest, 0, 0.44, 2.35, true),
-    makeCar('v_we_black_1', 'black', routeEastToWest, 9, 0.28, 3.25, true),
-    makeCar('v_we_blue_1', 'blue', routeEastToWest, 0, 0.78, 3.1, true),
+    makeCar('v_we_bus_1', 'bus', routeEastToWest, 0, 0.44, 2.4, true),
+    makeCar('v_we_black_1', 'black', routeEastToWest, 9, 0.35, 3.25, true),
+    makeCar('v_turn_es', 'blue', routeEastToSouth, 0, 0.14, 3.15, true),
 
-    makeCar('v_ns_taxi_1', 'taxi', routeNorthToSouth, 0, 0.38, 3.25, true),
-    makeCar('v_ns_pol_1', 'police', routeNorthToSouth, 9, 0.25, 3.4, true),
-    makeCar('v_ns_red_1', 'red', routeNorthToSouth, 0, 0.74, 3.05, true),
+    makeCar('v_ns_taxi_1', 'taxi', routeNorthToSouth, 0, 0.34, 3.25, true),
+    makeCar('v_ns_pol_1', 'police', routeNorthToSouth, 9, 0.38, 3.35, true),
+    makeCar('v_turn_ne', 'orange', routeNorthToEast, 0, 0.1, 3.1, true),
 
-    makeCar('v_sn_bus_1', 'bus_mod', routeSouthToNorth, 0, 0.48, 2.4, true),
-    makeCar('v_sn_white_1', 'white', routeSouthToNorth, 9, 0.36, 3.2, true),
-    makeCar('v_sn_green_1', 'green', routeSouthToNorth, 0, 0.15, 3.0, true),
-
-    // Roundabout Turning Commuters (smooth 270° counter-clockwise roundabout circulation!)
-    makeCar('v_turn_wn', 'taxi', routeWestToNorth, 0, 0.82, 3.15, true),
-    makeCar('v_turn_es', 'black', routeEastToSouth, 0, 0.86, 3.15, true),
-    makeCar('v_turn_ne', 'orange', routeNorthToEast, 0, 0.62, 3.1, true),
-    makeCar('v_turn_sw', 'white', routeSouthToWest, 0, 0.66, 3.15, true),
+    makeCar('v_sn_bus_1', 'bus_mod', routeSouthToNorth, 0, 0.42, 2.45, true),
+    makeCar('v_sn_red_1', 'red', routeSouthToNorth, 9, 0.44, 3.15, true),
+    makeCar('v_turn_sw', 'green', routeSouthToWest, 0, 0.12, 3.1, true),
   ];
 
   // 8. Unified 64x64 Solid Obstacle Mask for Frontend Visitor A* + Wall-Sliding Collision!
@@ -1017,4 +1011,298 @@ export function buildCityLayout(
     props,
     vehicles,
   };
+}
+
+export function getUrbanTrafficSignalPhases(elapsedSec: number): {
+  ew: 'green' | 'amber' | 'red';
+  ns: 'green' | 'amber' | 'red';
+} {
+  const cycle = ((elapsedSec % 22) + 22) % 22;
+  if (cycle < 9.0) return { ew: 'green', ns: 'red' };
+  if (cycle < 11.0) return { ew: 'amber', ns: 'red' };
+  if (cycle < 20.0) return { ew: 'red', ns: 'green' };
+  return { ew: 'red', ns: 'amber' };
+}
+
+function getVehicleUnitHeading(car: CityVehicle): { fwdX: number; fwdZ: number; segLen: number } {
+  const maxSeg = car.wrapAtEnd ? Math.max(1, car.loop.length - 1) : car.loop.length;
+  const a = car.loop[car.segIndex % maxSeg]!;
+  const b = car.loop[(car.segIndex + 1) % car.loop.length]!;
+  const dx = b.gx - a.gx;
+  const dz = b.gz - a.gz;
+  const segLen = Math.max(0.001, Math.hypot(dx, dz));
+  return { fwdX: dx / segLen, fwdZ: dz / segLen, segLen };
+}
+
+/**
+ * Deadlock-free urban traffic controller shared by `WorldScene` and automated long-horizon stress tests.
+ * Enforces:
+ * 1) Roundabout Priority-of-Way (circulating cars NEVER brake for waiting entry cars; exiting cars always clear)
+ * 2) Entry Yield & Ring Capacity Cap (`<= 3` cars inside the roundabout ring at once)
+ * 3) Synchronized 22s 4-Way Ring × Boulevard Traffic Signals
+ * 4) Road-Only Crosswalk Pedestrian Yielding (sidewalk pedestrians never freeze passing lanes)
+ * 5) Transit Bus Curbside Stop Dwelling (`2.6s` passenger boarding with hazard lights)
+ */
+export function stepCityVehicles(params: {
+  vehicles: readonly CityVehicle[];
+  surfaces: readonly UrbanSurface[];
+  gridSize: number;
+  dt: number;
+  elapsedSec: number;
+  outdoorPedestrians: ReadonlyArray<{ readonly gx: number; readonly gz: number }>;
+}): void {
+  const { vehicles, surfaces, gridSize, dt, elapsedSec, outdoorPedestrians } = params;
+  const sig = getUrbanTrafficSignalPhases(elapsedSec);
+  const busStops: ReadonlyArray<{ id: string; gx: number; gz: number; dir: 'l' | 'r' }> = [
+    { id: 'bs_w', gx: 25.8, gz: 32.3, dir: 'r' },
+    { id: 'bs_e', gx: 36.8, gz: 30.7, dir: 'l' },
+    { id: 'bs_rn', gx: 23.5, gz: 15.48, dir: 'l' },
+    { id: 'bs_rs', gx: 39.5, gz: 48.52, dir: 'r' },
+  ];
+
+  const isRoadTile = (gx: number, gz: number): boolean => {
+    const ix = Math.floor(gx);
+    const iz = Math.floor(gz);
+    if (ix < 0 || iz < 0 || ix >= gridSize || iz >= gridSize) return false;
+    const s = surfaces[iz * gridSize + ix];
+    return (
+      s === 'road_h' || s === 'road_v' || s === 'road_cross' || s === 'bridge_h' || s === 'bridge_v'
+    );
+  };
+
+  // Pre-compute current headings & count vehicles inside the Central Roundabout ring (`dist < 2.38`)
+  let ringOccupancy = 0;
+  for (const v of vehicles) {
+    if (Math.hypot(v.gx - 31.5, v.gz - 31.5) < 2.38) {
+      ringOccupancy += 1;
+    }
+  }
+
+  for (const car of vehicles) {
+    const isBus = car.kind === 'bus' || car.kind === 'bus_mod';
+
+    // Active curbside bus stop boarding dwell
+    if (car.dwellTimer > 0) {
+      car.dwellTimer = Math.max(0, car.dwellTimer - dt);
+      car.speed = Math.max(0, car.speed - 9.5 * dt);
+      car.braking = true;
+      car.turnSignal = 'hazard';
+      if (car.dwellTimer > 0) continue;
+    }
+
+    const maxSeg = car.wrapAtEnd ? Math.max(1, car.loop.length - 1) : car.loop.length;
+    const { fwdX, fwdZ, segLen } = getVehicleUnitHeading(car);
+    const distCenter = Math.hypot(car.gx - 31.5, car.gz - 31.5);
+    const inRing = distCenter < 2.38;
+
+    let shouldStop = false;
+    let cruiseFactor = inRing ? 0.84 : 1.0;
+
+    if (inRing) {
+      // === INSIDE ROUNDABOUT: Absolute right-of-way over waiting entries! ===
+      // Exiting segments (`segIndex >= car.loop.length - 3`) only check straight exit lane ahead so the ring ALWAYS drains!
+      const isExitingRing = car.wrapAtEnd && car.segIndex >= car.loop.length - 3;
+      if (isExitingRing) {
+        for (const other of vehicles) {
+          if (other.id === car.id) continue;
+          if (Math.hypot(other.gx - 31.5, other.gz - 31.5) < 2.38) continue;
+          const oHead = getVehicleUnitHeading(other);
+          if (fwdX * oHead.fwdX + fwdZ * oHead.fwdZ < 0.5) continue;
+          const rx = other.gx - car.gx;
+          const rz = other.gz - car.gz;
+          const ahead = rx * fwdX + rz * fwdZ;
+          const side = Math.abs(rx * fwdZ - rz * fwdX);
+          if (ahead > 0.3 && ahead <= 2.1 && side <= 0.48) {
+            shouldStop = true;
+            break;
+          }
+        }
+      } else {
+        // Circulating on CCW arc: decreasing screen angle `theta` is forward!
+        const myTheta = Math.atan2(car.gz - 31.5, car.gx - 31.5);
+        for (const other of vehicles) {
+          if (other.id === car.id) continue;
+          if (Math.hypot(other.gx - 31.5, other.gz - 31.5) >= 2.38) continue;
+          const otherTheta = Math.atan2(other.gz - 31.5, other.gx - 31.5);
+          const aheadArc = (((myTheta - otherTheta) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+          if (aheadArc > 0.12 && aheadArc < 0.85) {
+            // Only yield to a car that is closer to its roundabout exit (higher segIndex) to break any symmetric tie!
+            if (other.segIndex >= car.segIndex) {
+              shouldStop = true;
+              break;
+            }
+          }
+        }
+      }
+    } else {
+      // === OUTSIDE ROUNDABOUT: Signals, Roundabout Entry Yield, Same-Lane Spacing & Crosswalks ===
+      // (a) Synchronized 4-Way Ring × Boulevard Traffic Signals
+      const axisSignal = car.dir === 'l' || car.dir === 'r' ? sig.ew : sig.ns;
+      if (axisSignal !== 'green') {
+        const checkStopLine = (pos: number, linePos: number, posDir: boolean): boolean => {
+          const d = posDir ? linePos - pos : pos - linePos;
+          return d >= 0.15 && d <= 1.75;
+        };
+        const onEW =
+          Math.abs(car.gz - 31.5) < 1.6 ||
+          Math.abs(car.gz - 16.0) < 1.2 ||
+          Math.abs(car.gz - 48.0) < 1.2;
+        const onNS =
+          Math.abs(car.gx - 31.5) < 1.6 ||
+          Math.abs(car.gx - 16.0) < 1.2 ||
+          Math.abs(car.gx - 48.0) < 1.2;
+        if (
+          car.dir === 'r' &&
+          onEW &&
+          (checkStopLine(car.gx, 14.15, true) || checkStopLine(car.gx, 46.15, true))
+        ) {
+          shouldStop = true;
+        } else if (
+          car.dir === 'l' &&
+          onEW &&
+          (checkStopLine(car.gx, 17.85, false) || checkStopLine(car.gx, 49.85, false))
+        ) {
+          shouldStop = true;
+        } else if (
+          car.dir === 'd' &&
+          onNS &&
+          (checkStopLine(car.gz, 14.15, true) || checkStopLine(car.gz, 46.15, true))
+        ) {
+          shouldStop = true;
+        } else if (
+          car.dir === 'u' &&
+          onNS &&
+          (checkStopLine(car.gz, 17.85, false) || checkStopLine(car.gz, 49.85, false))
+        ) {
+          shouldStop = true;
+        }
+      }
+
+      // (b) Roundabout Entry Yield: cap simultaneous ring occupancy at 3 and yield to circulating cars!
+      if (!shouldStop && distCenter >= 2.38 && distCenter <= 3.55) {
+        const toCenterDot = (31.5 - car.gx) * fwdX + (31.5 - car.gz) * fwdZ;
+        if (toCenterDot > 0.55) {
+          if (ringOccupancy >= 3) {
+            shouldStop = true;
+          } else {
+            for (const other of vehicles) {
+              if (other.id === car.id) continue;
+              const od = Math.hypot(other.gx - 31.5, other.gz - 31.5);
+              if (od < 2.38 && Math.hypot(other.gx - car.gx, other.gz - car.gz) < 2.65) {
+                shouldStop = true;
+                break;
+              }
+            }
+          }
+          if (!shouldStop && distCenter < 2.65) {
+            // Reserve slot immediately so 4 approaches cannot all jump in on the exact same tick!
+            ringOccupancy += 1;
+          }
+        }
+      }
+
+      // (c) Road-Only Pedestrian Crosswalk Yielding (ignores citizens standing safely on sidewalks!)
+      const pedAhead = isBus ? 2.25 : 1.75;
+      if (!shouldStop) {
+        for (const ped of outdoorPedestrians) {
+          if (!isRoadTile(ped.gx, ped.gz)) continue;
+          const rx = ped.gx - car.gx;
+          const rz = ped.gz - car.gz;
+          const ahead = rx * fwdX + rz * fwdZ;
+          const side = Math.abs(rx * fwdZ - rz * fwdX);
+          if (ahead > 0.25 && ahead <= pedAhead && side <= 0.58) {
+            shouldStop = true;
+            break;
+          }
+        }
+      }
+
+      // (d) Strict Same-Direction Narrow-Lane Following Cone
+      const carAheadDist = isBus ? 2.8 : 2.2;
+      if (!shouldStop) {
+        for (const other of vehicles) {
+          if (other.id === car.id) continue;
+          const oHead = getVehicleUnitHeading(other);
+          if (fwdX * oHead.fwdX + fwdZ * oHead.fwdZ < 0.45) continue;
+          const rx = other.gx - car.gx;
+          const rz = other.gz - car.gz;
+          const ahead = rx * fwdX + rz * fwdZ;
+          const side = Math.abs(rx * fwdZ - rz * fwdX);
+          if (ahead > 0.28 && ahead <= carAheadDist && side <= 0.46) {
+            shouldStop = true;
+            break;
+          }
+        }
+      }
+
+      // (e) Transit Bus Curbside Stop Detection (`2.6s` passenger boarding dwell)
+      if (isBus && !shouldStop) {
+        for (const stop of busStops) {
+          if (stop.dir !== car.dir) continue;
+          const dStop = Math.hypot(car.gx - stop.gx, car.gz - stop.gz);
+          if (dStop > 2.8 && car.lastStopId === stop.id) {
+            car.lastStopId = null;
+          } else if (dStop <= 0.45 && car.lastStopId !== stop.id) {
+            car.lastStopId = stop.id;
+            car.dwellTimer = 2.6;
+            shouldStop = true;
+            break;
+          } else if (dStop <= 1.8 && car.lastStopId !== stop.id) {
+            cruiseFactor = Math.min(cruiseFactor, 0.48);
+          }
+        }
+      }
+    }
+
+    // Smooth acceleration & braking inertia
+    const targetSpeed = shouldStop ? 0 : car.maxSpeed * cruiseFactor;
+    if (car.speed > targetSpeed) {
+      car.speed = Math.max(targetSpeed, car.speed - 9.0 * dt);
+      car.braking = shouldStop || car.speed - targetSpeed > 0.35;
+    } else {
+      car.speed = Math.min(targetSpeed, car.speed + 4.8 * dt);
+      car.braking = false;
+    }
+
+    // Infer realistic amber turn signal when entering/exiting roundabout or Ring corners
+    if (car.dwellTimer > 0) {
+      car.turnSignal = 'hazard';
+    } else if (inRing) {
+      car.turnSignal = distCenter > 2.02 ? 'right' : 'left';
+    } else {
+      const nextSegIdx = (car.segIndex + 1) % maxSeg;
+      const na = car.loop[nextSegIdx]!;
+      const nb = car.loop[(nextSegIdx + 1) % car.loop.length]!;
+      const cross = fwdX * (nb.gz - na.gz) - fwdZ * (nb.gx - na.gx);
+      const remDist = (1 - car.segT) * segLen;
+      if (remDist < 2.4 && Math.abs(cross) > 0.22) {
+        car.turnSignal = cross > 0 ? 'right' : 'left';
+      } else {
+        car.turnSignal = null;
+      }
+    }
+
+    if (car.speed <= 0.01) continue;
+
+    car.segT += (car.speed * dt) / segLen;
+    while (car.segT >= 1) {
+      car.segT -= 1;
+      car.segIndex += 1;
+      if (car.wrapAtEnd && car.segIndex >= car.loop.length - 1) {
+        car.segIndex = 0;
+        car.segT = 0;
+        car.lastStopId = null;
+        break;
+      }
+      car.segIndex %= car.loop.length;
+    }
+
+    const curA = car.loop[car.segIndex]!;
+    const curB = car.loop[(car.segIndex + 1) % car.loop.length]!;
+    car.gx = curA.gx + (curB.gx - curA.gx) * car.segT;
+    car.gz = curA.gz + (curB.gz - curA.gz) * car.segT;
+    const dx = curB.gx - curA.gx;
+    const dz = curB.gz - curA.gz;
+    car.dir = Math.abs(dx) >= Math.abs(dz) ? (dx >= 0 ? 'r' : 'l') : dz >= 0 ? 'd' : 'u';
+  }
 }
