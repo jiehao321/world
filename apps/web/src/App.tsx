@@ -331,6 +331,7 @@ export function App() {
         onSetCameraMode={handleSetCameraMode}
         onToggleFlight={handleToggleFlight}
         onRequestPointerLock={handleRequestPointerLock}
+        onFlyTo={handleFlyTo}
       />
 
       <LiveFeedOverlay worldState={worldState} onFlyTo={handleFlyTo} />
