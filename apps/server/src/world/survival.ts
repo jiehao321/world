@@ -187,6 +187,12 @@ export function computeEffectiveAmbientTemp(
   if (inShelter) {
     effectiveAmbient += SHELTER_WARMTH_BONUS;
   }
+  if (state.config.seedInitialCitizens) {
+    const poi = findCityPoiAtWorldCoords(agent.x, agent.z);
+    if (poi && poi.urbanWarmthBonus > 0) {
+      effectiveAmbient += poi.urbanWarmthBonus;
+    }
+  }
   effectiveAmbient += getEquippedArmorColdResistance(agent);
   if (state.tick < agent.foodWarmthUntilTick) {
     effectiveAmbient += agent.foodWarmthBonus;
@@ -321,6 +327,7 @@ export function setAgentMoveDestination(
   destX: number,
   destZ: number,
 ): boolean {
+  const urbanMode = state.config.seedInitialCitizens;
   const start = worldToGrid(agent.x, agent.z);
   const goal = worldToGrid(destX, destZ);
   const path = findAgentPath(
@@ -333,6 +340,7 @@ export function setAgentMoveDestination(
     state.terrain,
     state.structureByTile,
     state.structures,
+    { urbanMode },
   );
   if (path === null) {
     return false;
@@ -352,6 +360,7 @@ export function setAgentMoveDestination(
         state.terrain,
         state.structureByTile,
         state.structures,
+        urbanMode,
       )
     ) {
       agent.targetX = clampedX;
@@ -384,6 +393,7 @@ export function stepAgentMovement(state: WorldRuntimeState, agent: ServerAgentRe
   let waypointX = agent.targetX;
   let waypointZ = agent.targetZ;
 
+  const urbanMode = state.config.seedInitialCitizens;
   if (agent.path.length > 0) {
     const nextNode = agent.path[0]!;
     if (
@@ -395,6 +405,7 @@ export function stepAgentMovement(state: WorldRuntimeState, agent: ServerAgentRe
         state.terrain,
         state.structureByTile,
         state.structures,
+        urbanMode,
       )
     ) {
       // Dynamic obstacle appeared (e.g. wall built or gate locked): attempt repath.
@@ -443,6 +454,7 @@ export function stepAgentMovement(state: WorldRuntimeState, agent: ServerAgentRe
       state.terrain,
       state.structureByTile,
       state.structures,
+      urbanMode,
     )
   ) {
     const repathed = setAgentMoveDestination(state, agent, agent.targetX, agent.targetZ);
@@ -791,7 +803,7 @@ export function stepAgentPhysiology(
         state.resourceByTile,
         occupied,
         state.rng,
-        { preferOuterRing: true },
+        { preferOuterRing: true, urbanMode: state.config.seedInitialCitizens },
       );
 
       agent.x = spawn.x;

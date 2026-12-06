@@ -1,4 +1,11 @@
-import { GRID_SIZE, canAccessStructure, getBlueprint, type StructureEntity } from '@world/shared';
+import {
+  GRID_SIZE,
+  canAccessStructure,
+  getBlueprint,
+  isUrbanAsphaltLaneTile,
+  isUrbanSolidObstacleTile,
+  type StructureEntity,
+} from '@world/shared';
 import { tileKey, type GridPoint, type TerrainMap } from './types.js';
 
 const MAX_NODES = GRID_SIZE * GRID_SIZE;
@@ -32,6 +39,7 @@ export function isTilePassableForAgent(
   terrain: TerrainMap,
   structureByTile: ReadonlyMap<string, string>,
   structures: ReadonlyMap<string, StructureEntity>,
+  urbanMode = false,
 ): boolean {
   if (!Number.isFinite(gx) || !Number.isFinite(gz)) {
     return false;
@@ -40,6 +48,9 @@ export function isTilePassableForAgent(
     return false;
   }
   if (!terrain.isWalkableTerrain(gx, gz)) {
+    return false;
+  }
+  if (urbanMode && isUrbanSolidObstacleTile(gx, gz)) {
     return false;
   }
 
@@ -80,11 +91,14 @@ export function buildAgentPassabilityGrid(
   agentTribeId: string | null,
   terrain: TerrainMap,
   structures: ReadonlyMap<string, StructureEntity>,
+  urbanMode = false,
 ): Uint8Array {
   const grid = new Uint8Array(MAX_NODES);
   const biomes = terrain.summary.biomes;
   for (let i = 0; i < MAX_NODES; i += 1) {
-    grid[i] = biomes[i] !== 'river' ? 1 : 0;
+    const gx = i % GRID_SIZE;
+    const gz = Math.floor(i / GRID_SIZE);
+    grid[i] = biomes[i] !== 'river' && (!urbanMode || !isUrbanSolidObstacleTile(gx, gz)) ? 1 : 0;
   }
 
   for (const struct of structures.values()) {
@@ -238,6 +252,7 @@ function runMaskedAStar(
   passableGrid: Uint8Array,
   exactGoalIdx: number,
   goalMask: Uint8Array | null,
+  urbanMode = false,
 ): GridPoint[] | null {
   const startIdx = clampedStartGz * GRID_SIZE + clampedStartGx;
   if (goalMask === null) {
@@ -303,7 +318,9 @@ function runMaskedAStar(
         }
       }
 
-      const tentativeG = currentG + dir.cost;
+      // Gentle asphalt-lane penalty in urbanMode so AI citizens naturally prefer sidewalks & zebra crosswalks!
+      const roadPenalty = urbanMode && isUrbanAsphaltLaneTile(nx, nz) ? 0.85 : 0;
+      const tentativeG = currentG + dir.cost + roadPenalty;
       if (tentativeG < (gScore[nextIdx] ?? Infinity)) {
         cameFrom[nextIdx] = current;
         gScore[nextIdx] = tentativeG;
@@ -328,8 +345,9 @@ export function findPathOnGrid(
   rawGoalGx: number,
   rawGoalGz: number,
   passableGrid: Uint8Array,
-  options: { allowNearestFallback?: boolean } = {},
+  options: { allowNearestFallback?: boolean; urbanMode?: boolean } = {},
 ): GridPoint[] | null {
+  const urbanMode = options.urbanMode === true;
   if (
     !Number.isFinite(startGx) ||
     !Number.isFinite(startGz) ||
@@ -355,6 +373,7 @@ export function findPathOnGrid(
       passableGrid,
       exactGoalIdx,
       null,
+      urbanMode,
     );
   }
 
@@ -373,6 +392,7 @@ export function findPathOnGrid(
       passableGrid,
       exactGoalIdx,
       ring1Mask,
+      urbanMode,
     );
     if (ring1Path !== null) {
       return ring1Path;
@@ -392,6 +412,7 @@ export function findPathOnGrid(
     passableGrid,
     exactGoalIdx,
     outerMask,
+    urbanMode,
   );
 }
 
@@ -428,8 +449,9 @@ export function findAgentPath(
   terrain: TerrainMap,
   _structureByTile: ReadonlyMap<string, string>,
   structures: ReadonlyMap<string, StructureEntity>,
-  options?: { allowNearestFallback?: boolean },
+  options?: { allowNearestFallback?: boolean; urbanMode?: boolean },
 ): GridPoint[] | null {
-  const grid = buildAgentPassabilityGrid(agentId, agentTribeId, terrain, structures);
+  const urbanMode = options?.urbanMode === true;
+  const grid = buildAgentPassabilityGrid(agentId, agentTribeId, terrain, structures, urbanMode);
   return findPathOnGrid(startGx, startGz, goalGx, goalGz, grid, options);
 }

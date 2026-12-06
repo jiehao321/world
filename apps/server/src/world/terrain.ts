@@ -4,8 +4,12 @@ import {
   SPAWN_NO_BUILD_RADIUS,
   TILE_SIZE,
   distance2D,
+  classifyCityDistrict,
   getBlueprint,
   gridToWorld,
+  isUrbanParkWaterOrCourtTile,
+  isUrbanRoadTile,
+  isUrbanSolidObstacleTile,
   type BiomeType,
   type ResourceKind,
   type StructureEntity,
@@ -125,9 +129,9 @@ export function generateTerrain(
     }
   }
 
-  // Locate a clean meadow spawn anchor (exact Central Roundabout in urbanMode, or west meadow in wilderness mode).
+  // Locate a clean meadow spawn anchor (open South Roundabout Crosswalk Plaza (31, 34) in urbanMode — never inside the solid fountain!).
   let spawnGx = urbanMode ? 31 : 22;
-  let spawnGz = urbanMode ? 31 : 32;
+  let spawnGz = urbanMode ? 34 : 32;
   let foundSpawn = urbanMode;
   for (let radius = 0; radius <= 24 && !foundSpawn; radius += 1) {
     for (let dz = -radius; dz <= radius && !foundSpawn; dz += 1) {
@@ -234,7 +238,12 @@ function shuffleInPlace<T>(items: T[], rng: SeededRng): void {
  * Deterministically generates all 8 wilderness resource node kinds (`res_001`..`res_NNN`)
  * including 12-16 `silver_vein` and 5-8 `gold_vein` in rockland/highland.
  */
-export function generateInitialResources(terrain: TerrainMap, seed: number): ServerResourceNode[] {
+export function generateInitialResources(
+  terrain: TerrainMap,
+  seed: number,
+  options: { urbanMode?: boolean } = {},
+): ServerResourceNode[] {
+  const urbanMode = options.urbanMode === true;
   const rng = new SeededRng((seed ^ 0x9e3779b9) >>> 0);
   const usedTiles = new Set<string>();
   const nodes: ServerResourceNode[] = [];
@@ -252,6 +261,20 @@ export function generateInitialResources(terrain: TerrainMap, seed: number): Ser
     for (let gx = 2; gx < GRID_SIZE - 2; gx += 1) {
       const biome = terrain.getBiome(gx, gz);
       if (biome === 'river' || terrain.isFord(gx, gz)) continue;
+      if (urbanMode) {
+        if (
+          isUrbanRoadTile(gx, gz) ||
+          isUrbanSolidObstacleTile(gx, gz) ||
+          isUrbanParkWaterOrCourtTile(gx, gz)
+        ) {
+          continue;
+        }
+        // Keep raw trees/rocks/veins off concrete downtown plazas (financial, municipal, commercial)!
+        const district = classifyCityDistrict(gx, gz);
+        if (district === 'financial' || district === 'municipal' || district === 'commercial') {
+          continue;
+        }
+      }
       const world = gridToWorld(gx, gz);
       if (
         distance2D(world.x, world.z, terrain.spawnAnchor.x, terrain.spawnAnchor.z) <
@@ -372,11 +395,15 @@ function isTileBlockedForSpawn(
   structureByTile: ReadonlyMap<string, string>,
   structures: ReadonlyMap<string, StructureEntity>,
   resourceByTile: ReadonlyMap<string, string>,
+  urbanMode = false,
 ): boolean {
   if (gx < 2 || gx >= GRID_SIZE - 2 || gz < 2 || gz >= GRID_SIZE - 2) {
     return true;
   }
   if (!terrain.isWalkableTerrain(gx, gz) || terrain.isFord(gx, gz)) {
+    return true;
+  }
+  if (urbanMode && isUrbanSolidObstacleTile(gx, gz)) {
     return true;
   }
   const key = tileKey(gx, gz);
@@ -399,12 +426,16 @@ function isTileBlockedForSpawn(
 function computeReachableFromAnchor(
   terrain: TerrainMap,
   structures: ReadonlyMap<string, StructureEntity>,
+  urbanMode = false,
 ): Uint8Array {
   const total = GRID_SIZE * GRID_SIZE;
   const passable = new Uint8Array(total);
   const biomes = terrain.summary.biomes;
   for (let i = 0; i < total; i += 1) {
-    passable[i] = biomes[i] !== 'river' ? 1 : 0;
+    const gx = i % GRID_SIZE;
+    const gz = Math.floor(i / GRID_SIZE);
+    passable[i] =
+      biomes[i] !== 'river' && (!urbanMode || !isUrbanSolidObstacleTile(gx, gz)) ? 1 : 0;
   }
   for (const s of structures.values()) {
     if (s.hp <= 0) continue;
@@ -481,15 +512,18 @@ export function findSafeSpawn(
   resourceByTile: ReadonlyMap<string, string>,
   occupiedPositions: ReadonlyArray<{ x: number; z: number }>,
   rng: SeededRng,
-  options: { preferOuterRing?: boolean } = {},
+  options: { preferOuterRing?: boolean; urbanMode?: boolean } = {},
 ): { gx: number; gz: number; x: number; z: number } {
+  const urbanMode = options.urbanMode === true;
   const anchor = terrain.spawnAnchor;
   const minDistFromOthers = 3.0;
-  const reachable = computeReachableFromAnchor(terrain, structures);
+  const reachable = computeReachableFromAnchor(terrain, structures, urbanMode);
   const anchorReachable = reachable[anchor.gz * GRID_SIZE + anchor.gx] === 1;
 
   const isEligible = (gx: number, gz: number, avoidHighland: boolean): boolean => {
-    if (isTileBlockedForSpawn(gx, gz, terrain, structureByTile, structures, resourceByTile)) {
+    if (
+      isTileBlockedForSpawn(gx, gz, terrain, structureByTile, structures, resourceByTile, urbanMode)
+    ) {
       return false;
     }
     if (anchorReachable && reachable[gz * GRID_SIZE + gx] !== 1) {

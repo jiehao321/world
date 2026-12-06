@@ -1,4 +1,12 @@
-import { TILE_SIZE, type PublicStructureSummary, type TerrainSummary } from '@world/shared';
+import {
+  CITY_BUILDINGS,
+  TILE_SIZE,
+  getBlueprint,
+  isUrbanSolidObstacleTile,
+  type GridRect,
+  type PublicStructureSummary,
+  type TerrainSummary,
+} from '@world/shared';
 import { type PixelAssetKey } from './PixelAssetStore.js';
 
 export type UrbanSurface =
@@ -27,6 +35,12 @@ export interface MasterplanPiece {
   readonly warmGlow?: boolean;
   /** True for permanent HD-2D hero landmarks that fuse with live server structures instead of vanishing */
   readonly permanent?: boolean;
+  /** Display name for clickable building interior & hover badge */
+  readonly name?: string;
+  /** Solid impassable wall footprint in integer tile coords */
+  readonly solidRect?: GridRect;
+  /** Walkable front doorstep tile */
+  readonly doorTile?: { readonly gx: number; readonly gz: number };
 }
 
 export interface CityVehicle {
@@ -40,6 +54,8 @@ export interface CityVehicle {
   gx: number;
   gz: number;
   dir: 'l' | 'r' | 'u' | 'd';
+  /** True when smoothly yielding for a pedestrian or vehicle ahead */
+  braking: boolean;
 }
 
 export interface CityLayoutPlan {
@@ -47,6 +63,8 @@ export interface CityLayoutPlan {
   readonly centerGx: number;
   readonly centerGz: number;
   readonly surfaces: readonly UrbanSurface[];
+  /** Unified 64x64 solid obstacle mask (1 = impassable wall/water/fountain/truck/blocking structure) */
+  readonly solidGrid: Uint8Array;
   readonly groundDecals: readonly MasterplanPiece[];
   readonly buildings: readonly MasterplanPiece[];
   readonly props: readonly MasterplanPiece[];
@@ -245,579 +263,33 @@ export function buildCityLayout(
     },
   ];
 
-  // 5. Hand-Crafted Architectural Landmarks Across ALL 6 Districts (Permanent Hero Landmarks + Suburban Homes)!
-  const candidateBuildings: Array<MasterplanPiece & { halfW: number; hUp: number }> = [
-    // --- DISTRICT 1: FINANCIAL & CIVIC CORE (NW: 18..29, 18..29) ---
-    {
-      id: 'mp_grand_bank',
-      asset: 'b_grand_bank',
-      gx: 20.6,
-      gz: 24.1,
-      drawW: 168,
-      halfW: 1.9,
-      hUp: 4.2,
-      label: '星城中央银行',
-      labelColor: '#93c5fd',
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_press_hq',
-      asset: 'b_press_hq',
-      gx: 23.8,
-      gz: 22.8,
-      drawW: 102,
-      halfW: 1.1,
-      hUp: 2.8,
-      label: '星城晨报社',
-      labelColor: '#fbbf24',
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_corp_wide',
-      asset: 'b_corp_wide',
-      gx: 27.0,
-      gz: 23.2,
-      drawW: 156,
-      halfW: 1.8,
-      hUp: 3.3,
-      label: '星城交易所',
-      labelColor: '#fde047',
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_police',
-      asset: 'b_police',
-      gx: 20.6,
-      gz: 29.0,
-      drawW: 154,
-      halfW: 1.8,
-      hUp: 3.0,
-      label: '星城警署',
-      labelColor: '#bae6fd',
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_corp_hq',
-      asset: 'b_corp_hq',
-      gx: 27.0,
-      gz: 29.0,
-      drawW: 120,
-      halfW: 1.4,
-      hUp: 3.5,
-      label: 'AI 创新大厦',
-      labelColor: '#38bdf8',
-      warmGlow: true,
-      permanent: true,
-    },
-
-    // --- DISTRICT 2: MUNICIPAL & MEDICAL CAMPUS (NE: 34..45, 18..29) ---
-    {
-      id: 'mp_city_hall',
-      asset: 'b_city_hall',
-      gx: 36.8,
-      gz: 23.6,
-      drawW: 168,
-      halfW: 1.9,
-      hUp: 3.8,
-      label: '星城市政厅',
-      labelColor: '#fbbf24',
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_pharmacy',
-      asset: 'b_pharmacy',
-      gx: 40.2,
-      gz: 23.6,
-      drawW: 94,
-      halfW: 1.0,
-      hUp: 2.0,
-      label: '24H 药房',
-      labelColor: '#67e8f9',
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_hospital',
-      asset: 'b_hospital',
-      gx: 43.4,
-      gz: 23.4,
-      drawW: 168,
-      halfW: 1.9,
-      hUp: 3.6,
-      label: '星城医院',
-      labelColor: '#7dd3fc',
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_hotel',
-      asset: 'b_hotel',
-      gx: 36.6,
-      gz: 29.1,
-      drawW: 126,
-      halfW: 1.4,
-      hUp: 3.5,
-      label: '星城大酒店',
-      labelColor: '#f9a8d4',
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_clock_tower',
-      asset: 'b_clock_tower',
-      gx: 40.3,
-      gz: 28.9,
-      drawW: 62,
-      halfW: 0.65,
-      hUp: 2.6,
-      label: '星城钟楼',
-      labelColor: '#fde68a',
-      warmGlow: true,
-      permanent: true,
-    },
-
-    // --- DISTRICT 3: BUSTLING COMMERCIAL HIGH STREET (SW: 18..29, 34..45) ---
-    {
-      id: 'mp_metro_station',
-      asset: 'b_metro_station',
-      gx: 23.8,
-      gz: 35.8,
-      drawW: 110,
-      halfW: 1.2,
-      hUp: 1.8,
-      label: '星城地铁站',
-      labelColor: '#38bdf8',
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_dept_store',
-      asset: 'b_dept_store',
-      gx: 20.4,
-      gz: 38.4,
-      drawW: 150,
-      halfW: 1.7,
-      hUp: 2.6,
-      label: '星城百货',
-      labelColor: '#fda4af',
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_bakery',
-      asset: 's_bakery',
-      gx: 26.5,
-      gz: 37.8,
-      drawW: 104,
-      halfW: 1.2,
-      hUp: 1.4,
-      label: '晨光烘焙坊',
-      labelColor: '#fde68a',
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_ramen',
-      asset: 's_ramen',
-      gx: 28.5,
-      gz: 41.0,
-      drawW: 96,
-      halfW: 1.1,
-      hUp: 1.4,
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_cafe',
-      asset: 's_cafe',
-      gx: 20.2,
-      gz: 41.0,
-      drawW: 100,
-      halfW: 1.15,
-      hUp: 1.4,
-      label: '街角甜品屋',
-      labelColor: '#fde68a',
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_cinema',
-      asset: 'b_cinema',
-      gx: 20.4,
-      gz: 45.8,
-      drawW: 126,
-      halfW: 1.4,
-      hUp: 2.0,
-      label: '星城霓虹影院',
-      labelColor: '#f472b6',
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_night_bar',
-      asset: 'b_night_bar',
-      gx: 24.4,
-      gz: 45.6,
-      drawW: 104,
-      halfW: 1.1,
-      hUp: 1.6,
-      label: '赤鸦爵士酒馆',
-      labelColor: '#fb7185',
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_bookstore',
-      asset: 'b_bookstore',
-      gx: 28.0,
-      gz: 45.6,
-      drawW: 104,
-      halfW: 1.1,
-      hUp: 1.8,
-      label: '萤火书店',
-      labelColor: '#fcd34d',
-      warmGlow: true,
-      permanent: true,
-    },
-
-    // --- DISTRICT 4 PARK & CULTURAL LANDMARKS ---
-    {
-      id: 'mp_flower_shop',
-      asset: 'b_flower_shop',
-      gx: 38.7,
-      gz: 36.2,
-      drawW: 96,
-      halfW: 1.0,
-      hUp: 1.5,
-      label: '花艺温室',
-      labelColor: '#fda4af',
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_gym',
-      asset: 'b_gym',
-      gx: 12.0,
-      gz: 37.6,
-      drawW: 118,
-      halfW: 1.2,
-      hUp: 1.6,
-      label: '健身会所',
-      labelColor: '#34d399',
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_library',
-      asset: 'b_library',
-      gx: 36.8,
-      gz: 13.6,
-      drawW: 148,
-      halfW: 1.6,
-      hUp: 2.8,
-      label: '星城图书馆',
-      labelColor: '#c4b5fd',
-      warmGlow: true,
-      permanent: true,
-    },
-    {
-      id: 'mp_waterfront_pier',
-      asset: 'b_waterfront_pier',
-      gx: 51.4,
-      gz: 37.8,
-      drawW: 132,
-      halfW: 1.3,
-      hUp: 1.8,
-      label: '星河水岸露台',
-      labelColor: '#7dd3fc',
-      warmGlow: true,
-      permanent: true,
-    },
-
-    // --- DISTRICT 5: COZY WUTONG RESIDENTIAL SUBURBS (crisp townhouses & cottages — zero flat boxes!) ---
-    {
-      id: 'mp_n_th1',
-      asset: 'b_townhouse_1',
-      gx: 19.6,
-      gz: 13.6,
-      drawW: 82,
-      halfW: 0.9,
-      hUp: 3.2,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_n_th2',
-      asset: 'b_townhouse_2',
-      gx: 22.3,
-      gz: 13.6,
-      drawW: 82,
-      halfW: 0.9,
-      hUp: 3.2,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_n_th3',
-      asset: 'b_townhouse_3',
-      gx: 25.0,
-      gz: 13.6,
-      drawW: 82,
-      halfW: 0.9,
-      hUp: 3.2,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_n_th4',
-      asset: 'b_townhouse_4',
-      gx: 27.7,
-      gz: 13.6,
-      drawW: 82,
-      halfW: 0.9,
-      hUp: 3.2,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_n_h2',
-      asset: 'b_house_blue',
-      gx: 40.4,
-      gz: 13.6,
-      drawW: 94,
-      halfW: 1.0,
-      hUp: 2.6,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_n_h3',
-      asset: 'b_house_wood',
-      gx: 43.8,
-      gz: 13.6,
-      drawW: 94,
-      halfW: 1.0,
-      hUp: 2.6,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_n_th5',
-      asset: 'b_townhouse_1',
-      gx: 47.4,
-      gz: 13.4,
-      drawW: 84,
-      halfW: 0.9,
-      hUp: 3.0,
-      warmGlow: true,
-    },
-    // NE Live Citizen Neighborhood (west & east banks of Star River Canal!)
-    {
-      id: 'mp_ne_h1',
-      asset: 'b_house_plum',
-      gx: 51.4,
-      gz: 13.4,
-      drawW: 94,
-      halfW: 1.0,
-      hUp: 2.6,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_ne_h2',
-      asset: 'b_house_red',
-      gx: 58.6,
-      gz: 13.4,
-      drawW: 94,
-      halfW: 1.0,
-      hUp: 2.6,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_ne_apt',
-      asset: 'b_apt_tall_2',
-      gx: 51.4,
-      gz: 7.4,
-      drawW: 112,
-      halfW: 1.2,
-      hUp: 2.0,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_ne_cafe',
-      asset: 's_bakery',
-      gx: 58.6,
-      gz: 7.4,
-      drawW: 102,
-      halfW: 1.1,
-      hUp: 1.4,
-      warmGlow: true,
-    },
-
-    // West Suburbs (gx ~ 12.0 & 6.0)
-    {
-      id: 'mp_w_a1',
-      asset: 'b_apt_tall_2',
-      gx: 12.0,
-      gz: 21.8,
-      drawW: 118,
-      halfW: 1.3,
-      hUp: 2.0,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_w_a2',
-      asset: 'b_townhouse_2',
-      gx: 12.0,
-      gz: 27.6,
-      drawW: 86,
-      halfW: 0.9,
-      hUp: 3.0,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_w_h2',
-      asset: 'b_house_plum',
-      gx: 12.0,
-      gz: 43.4,
-      drawW: 94,
-      halfW: 1.0,
-      hUp: 2.6,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_w_outer1',
-      asset: 'b_house_blue',
-      gx: 6.0,
-      gz: 24.4,
-      drawW: 94,
-      halfW: 1.0,
-      hUp: 2.6,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_w_outer2',
-      asset: 'b_house_red',
-      gx: 6.0,
-      gz: 38.8,
-      drawW: 94,
-      halfW: 1.0,
-      hUp: 2.6,
-      warmGlow: true,
-    },
-
-    // South Suburbs (gz ~ 53.2)
-    {
-      id: 'mp_s_a1',
-      asset: 'b_townhouse_3',
-      gx: 20.6,
-      gz: 53.2,
-      drawW: 86,
-      halfW: 0.9,
-      hUp: 3.0,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_s_a2',
-      asset: 'b_house_wood',
-      gx: 25.4,
-      gz: 53.2,
-      drawW: 94,
-      halfW: 1.0,
-      hUp: 2.6,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_s_h1',
-      asset: 'b_house_blue',
-      gx: 36.2,
-      gz: 53.2,
-      drawW: 94,
-      halfW: 1.0,
-      hUp: 2.6,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_s_h2',
-      asset: 'b_house_red',
-      gx: 40.4,
-      gz: 53.2,
-      drawW: 94,
-      halfW: 1.0,
-      hUp: 2.6,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_s_th4',
-      asset: 'b_townhouse_4',
-      gx: 44.4,
-      gz: 53.2,
-      drawW: 84,
-      halfW: 0.9,
-      hUp: 3.0,
-      warmGlow: true,
-    },
-
-    // East Suburbs (west bank gx ~ 51.4 & east canal bank gx ~ 58.6)
-    {
-      id: 'mp_e_h1',
-      asset: 'b_house_wood',
-      gx: 51.4,
-      gz: 21.8,
-      drawW: 94,
-      halfW: 1.0,
-      hUp: 2.6,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_e_h2',
-      asset: 'b_house_brown',
-      gx: 51.4,
-      gz: 27.6,
-      drawW: 94,
-      halfW: 1.0,
-      hUp: 2.6,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_e_a2',
-      asset: 'b_townhouse_2',
-      gx: 51.4,
-      gz: 43.4,
-      drawW: 86,
-      halfW: 0.9,
-      hUp: 3.0,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_e_outer1',
-      asset: 'b_townhouse_1',
-      gx: 58.6,
-      gz: 24.4,
-      drawW: 84,
-      halfW: 0.9,
-      hUp: 3.0,
-      warmGlow: true,
-    },
-    {
-      id: 'mp_e_outer2',
-      asset: 'b_house_blue',
-      gx: 58.6,
-      gz: 39.2,
-      drawW: 94,
-      halfW: 1.0,
-      hUp: 2.6,
-      warmGlow: true,
-    },
-  ];
-
+  // 5. Architectural Landmarks & Suburban Homes — Single Source of Truth from `@world/shared` (`CITY_BUILDINGS`)!
   const buildings: MasterplanPiece[] = [];
-  for (const b of candidateBuildings) {
+  for (const spec of CITY_BUILDINGS) {
     // Permanent HD-2D hero landmarks ALWAYS stand proud (live server structures fuse cleanly onto them in WorldScene!)
-    if (b.permanent || isFootprintFree(b.gx, b.gz, b.halfW, b.hUp, true)) {
-      buildings.push(b);
-      for (let gz = Math.floor(b.gz - b.hUp + 0.02); gz <= Math.floor(b.gz - 0.05); gz += 1) {
+    if (spec.permanent || isFootprintFree(spec.gx, spec.gz, spec.halfW, spec.hUp, true)) {
+      buildings.push({
+        id: spec.id,
+        name: spec.name,
+        asset: spec.asset as PixelAssetKey,
+        gx: spec.gx,
+        gz: spec.gz,
+        drawW: spec.drawW,
+        label: spec.label,
+        labelColor: spec.labelColor,
+        warmGlow: spec.warmGlow,
+        permanent: spec.permanent,
+        solidRect: spec.solidRect,
+        doorTile: spec.doorTile,
+      });
+      for (
+        let gz = Math.floor(spec.gz - spec.hUp + 0.02);
+        gz <= Math.floor(spec.gz - 0.05);
+        gz += 1
+      ) {
         for (
-          let gx = Math.floor(b.gx - b.halfW + 0.02);
-          gx <= Math.floor(b.gx + b.halfW - 0.02);
+          let gx = Math.floor(spec.gx - spec.halfW + 0.02);
+          gx <= Math.floor(spec.gx + spec.halfW - 0.02);
           gx += 1
         ) {
           occupiedByLive.add(`${gx},${gz}`);
@@ -1319,6 +791,7 @@ export function buildCityLayout(
       gx: a.gx + dx * segT,
       gz: a.gz + dz * segT,
       dir,
+      braking: false,
     };
   };
 
@@ -1335,11 +808,71 @@ export function buildCityLayout(
     makeCar('v_car_7', 'orange', nsBoulevardSouth, 2, 0.48, 3.1),
   ];
 
+  // 8. Unified 64x64 Solid Obstacle Mask for Frontend Visitor A* + Wall-Sliding Collision!
+  const solidGrid = new Uint8Array(gridSize * gridSize);
+  for (let gz = 0; gz < gridSize; gz += 1) {
+    for (let gx = 0; gx < gridSize; gx += 1) {
+      const idx = gz * gridSize + gx;
+      if (surfaces[idx] === 'water' || isUrbanSolidObstacleTile(gx, gz)) {
+        solidGrid[idx] = 1;
+      }
+    }
+  }
+  for (const b of buildings) {
+    if (!b.solidRect) continue;
+    const r = b.solidRect;
+    for (let gz = Math.max(0, r.z0); gz <= Math.min(gridSize - 1, r.z1); gz += 1) {
+      for (let gx = Math.max(0, r.x0); gx <= Math.min(gridSize - 1, r.x1); gx += 1) {
+        solidGrid[gz * gridSize + gx] = 1;
+      }
+    }
+  }
+  // Include blocking live server structures (walls, storage, shops, banks)
+  for (const s of structures) {
+    if (s.gx < 0 || s.gx >= gridSize || s.gz < 0 || s.gz >= gridSize) continue;
+    const bp = getBlueprint(s.blueprint);
+    if (bp.blocksMovement) {
+      solidGrid[s.gz * gridSize + s.gx] = 1;
+    }
+  }
+  // Include solid large street furniture (food trucks & construction site, leaving sidewalks & doors clear!)
+  for (const p of props) {
+    if (
+      p.asset === 'p_truck_taco' ||
+      p.asset === 'p_truck_pizza' ||
+      p.asset === 'p_truck_icecream' ||
+      p.asset === 'p_construction' ||
+      p.asset === 'p_gazebo'
+    ) {
+      const ix = Math.floor(p.gx);
+      const iz = Math.floor(p.gz - 0.35);
+      if (ix >= 0 && ix < gridSize && iz >= 0 && iz < gridSize) {
+        solidGrid[iz * gridSize + ix] = 1;
+      }
+    }
+  }
+  // Guarantee every building's designated doorTile stays walkable even if a prop sits adjacent
+  for (const b of buildings) {
+    if (b.doorTile) {
+      const { gx, gz } = b.doorTile;
+      if (
+        gx >= 0 &&
+        gx < gridSize &&
+        gz >= 0 &&
+        gz < gridSize &&
+        surfaces[gz * gridSize + gx] !== 'water'
+      ) {
+        solidGrid[gz * gridSize + gx] = 0;
+      }
+    }
+  }
+
   return {
     gridSize,
     centerGx: 31.5,
     centerGz: 31.5,
     surfaces,
+    solidGrid,
     groundDecals,
     buildings,
     props,

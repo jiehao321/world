@@ -90,7 +90,7 @@ export function spawnWildernessCaravan(
       state.resourceByTile,
       occupied,
       state.rng,
-      { preferOuterRing: false },
+      { preferOuterRing: false, urbanMode: state.config.seedInitialCitizens },
     );
 
   const id = state.idGen.next('crv');
