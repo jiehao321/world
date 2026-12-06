@@ -268,7 +268,7 @@ export function App() {
       if (result.agentToken) {
         setPrefillExternalToken(result.agentToken);
       }
-      showToast(`修士「${result.agent.name}」已降临太南仙坊！`);
+      showToast(`居民「${result.agent.name}」已入住像素星城！`);
     },
     [showToast],
   );

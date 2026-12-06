@@ -16,13 +16,13 @@ export interface MinimapProps {
   onFlyTo: (x: number, z: number) => void;
 }
 
-// Dark Ink-Jade Shan-Shui Tactical Radar Palette
+// Modern Pixel City Tactical Minimap Palette
 const BIOME_RADAR_COLORS: Record<BiomeType, string> = {
-  meadow: '#213836',
-  forest: '#18302b',
-  rockland: '#2c353d',
-  river: '#164d5c',
-  highland: '#344149',
+  meadow: '#2d573e',
+  forest: '#224733',
+  rockland: '#434d5b',
+  river: '#1d6585',
+  highland: '#4f5a68',
 };
 
 const CANVAS_PX = 148;
@@ -206,14 +206,14 @@ export function Minimap({ worldState, selectedEntity, ownedAgentIds, onFlyTo }: 
     <aside className="minimap-shell ink-bar">
       <div className="minimap-header">
         <span className="minimap-title">
-          <Compass size={11} color="#7be3cf" />
-          <span>舆图 [M]</span>
+          <Compass size={11} color="#38bdf8" />
+          <span>城市地图 [M]</span>
         </span>
         <button
           type="button"
           className="btn-brass-icon"
           onClick={() => setCollapsed((v) => !v)}
-          title={collapsed ? '展开舆图 (M)' : '收起舆图 (M)'}
+          title={collapsed ? '展开城市地图 (M)' : '收起城市地图 (M)'}
         >
           {collapsed ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
         </button>

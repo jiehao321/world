@@ -861,7 +861,7 @@ print(json.dumps({
     `Uncaught pageerror(s) detected in live Web client: ${JSON.stringify(parsed.pageErrors)}`,
   );
   assert.ok(
-    parsed.topBarText.includes('WORLD 荒野纪元'),
+    parsed.topBarText.includes('WORLD · 像素星城') || parsed.topBarText.includes('WORLD 荒野纪元'),
     `TopBar missing brand title: ${parsed.topBarText}`,
   );
   assert.ok(

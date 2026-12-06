@@ -28,7 +28,7 @@ export function LiveFeedOverlay({ worldState, onFlyTo }: LiveFeedOverlayProps) {
       out.push({
         id: `sp_${s.agentId}_${s.tick}_${i}`,
         kind: 'speech',
-        tag: speaker?.name ?? s.agentName ?? '修士',
+        tag: speaker?.name ?? s.agentName ?? '居民',
         title: `“${s.text}”`,
         x: speaker ? speaker.x : null,
         z: speaker ? speaker.z : null,
@@ -53,15 +53,15 @@ export function LiveFeedOverlay({ worldState, onFlyTo }: LiveFeedOverlayProps) {
   if (items.length === 0) return null;
 
   return (
-    <section className="live-feed-shell" aria-label="界内传音实况">
+    <section className="live-feed-shell" aria-label="街区实况">
       <button
         type="button"
         className="live-feed-toggle"
         onClick={() => setCollapsed((v) => !v)}
-        title={collapsed ? '展开传音实况' : '收起传音实况'}
+        title={collapsed ? '展开街区动态' : '收起街区动态'}
       >
-        <Sparkles size={11} color="#7be3cf" />
-        <span>传音实况</span>
+        <Sparkles size={11} color="#38bdf8" />
+        <span>街区动态</span>
         {collapsed ? <ChevronDown size={11} /> : <ChevronUp size={11} />}
       </button>
 

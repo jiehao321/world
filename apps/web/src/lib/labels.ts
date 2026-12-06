@@ -30,11 +30,11 @@ export const WEATHER_LABELS: Record<WeatherType, string> = {
 };
 
 export const BIOME_LABELS: Record<BiomeType, string> = {
-  meadow: '绿野平原',
-  forest: '松林密林',
-  rockland: '矿岩山丘',
-  river: '溪流河道',
-  highland: '寒风高地',
+  meadow: '中心公园',
+  forest: '林荫绿地',
+  rockland: '采石高地',
+  river: '城市运河',
+  highland: '北岭郊区',
 };
 
 export const RESOURCE_LABELS: Record<ResourceKind, string> = {
@@ -114,27 +114,27 @@ export const MEMORY_KIND_LABELS: Record<MemoryKind, string> = {
 };
 
 export const CHRONICLE_CATEGORY_LABELS: Record<ChronicleCategory, string> = {
-  birth: '降临',
-  build: '营建',
-  law: '法典',
-  tribe: '部落',
+  birth: '入住',
+  build: '城建',
+  law: '法案',
+  tribe: '社群',
   trade: '交易',
   market: '市场',
-  bank: '钱庄',
-  contract: '契约',
-  caravan: '商队',
-  combat: '战事',
-  death: '陨落',
-  weather: '天灾',
-  crime: '罪证',
+  bank: '银行',
+  contract: '合约',
+  caravan: '物流',
+  combat: '冲突',
+  death: '事故',
+  weather: '气象',
+  crime: '治安',
 };
 
 export const ACCENT_LABELS: Record<AgentAppearance['accentStyle'], string> = {
-  none: '无头饰',
-  hood: '行者兜帽',
-  crown: '铜冠',
-  scarf: '荒野围巾',
-  feather: '羽饰',
+  none: '科技蓝衫',
+  hood: '深色风衣',
+  crown: '银发高管',
+  scarf: '红发潮客',
+  feather: '街头夹克',
 };
 
 export interface ArchetypePreset {
@@ -154,13 +154,13 @@ export interface ArchetypePreset {
 export const ARCHETYPE_PRESETS: readonly ArchetypePreset[] = [
   {
     id: 'pioneer',
-    label: '城邦开拓者',
-    archetype: '城邦开拓者',
-    tagline: '伐木采石建营地，以秩序与工坊立城',
-    temperament: '沉着务实，重诺守信，擅长统筹建设',
-    traits: ['坚韧', '守信', '精于营造'],
-    habits: ['日落前检查篝火燃料', '优先储备三日口粮'],
-    backstory: '曾是旧境工匠学徒，决心在荒野河畔立起一座能抵御暴雪的自由城邦。',
+    label: '城市建设者',
+    archetype: '城市建设者',
+    tagline: '规划公寓、咖啡馆与创客工坊，打造宜居街区',
+    temperament: '沉着务实，重诺守信，擅长社区统筹',
+    traits: ['坚韧', '守信', '精于规划'],
+    habits: ['傍晚检查街区供暖设施', '习惯在便利店提前备货'],
+    backstory: '热爱城市营造的年轻建筑师，立志把星城打造成热闹又有序的 AI 像素大都会。',
     rebelliousness: 0.28,
     thinkIntervalSec: 15,
     appearance: {
@@ -173,13 +173,13 @@ export const ARCHETYPE_PRESETS: readonly ArchetypePreset[] = [
   },
   {
     id: 'raider',
-    label: '荒野掠夺者',
-    archetype: '荒野掠夺者',
-    tagline: '弱肉强食的狼群法则，觊觎金库与商道',
-    temperament: '桀骜嗜战，敏锐冷酷，视法律为束缚',
-    traits: ['凶悍', '机警', '机会主义'],
-    habits: ['随身磨砺武器', '避开防御箭塔射程侦察'],
-    backstory: '在寒风高地长大的流亡猎手，只相信手中的利刃与口袋里的实体银币。',
+    label: '街头独行客',
+    archetype: '街头独行客',
+    tagline: '游走都市暗巷与商业区，擅长博弈与高风险套利',
+    temperament: '敏锐果断，不拘常规，只相信现金与实力',
+    traits: ['机警', '果断', '机会主义'],
+    habits: ['夜间巡游主干道观察人流', '避开治安塔密集区域'],
+    backstory: '混迹都市边缘的自由行动派，在规则缝隙中寻找最快积累财富的路径。',
     rebelliousness: 0.82,
     thinkIntervalSec: 12,
     appearance: {
@@ -192,13 +192,13 @@ export const ARCHETYPE_PRESETS: readonly ArchetypePreset[] = [
   },
   {
     id: 'lawgiver',
-    label: '法典起草者',
-    archetype: '法典起草者',
-    tagline: '以石碑成文法与契约信用塑造文明秩序',
+    label: '市政立法者',
+    archetype: '市政立法者',
+    tagline: '以公开市政法案与信用合约维护现代街区秩序',
     temperament: '克制公正，善辩明理，重视制度与声誉',
     traits: ['公正', '博闻', '外交家'],
-    habits: ['巡视法典石碑与契约台', '第一时间举报目击罪行'],
-    backstory: '深信没有法典与钱庄信用的营地终将内乱，立志起草荒野第一部成文法。',
+    habits: ['巡视市政广场与银行信用', '目击违规行为第一时间举报'],
+    backstory: '深信没有法治与银行信用的城市终将陷入混乱，立志起草星城第一部市民宪章。',
     rebelliousness: 0.35,
     thinkIntervalSec: 18,
     appearance: {
@@ -211,13 +211,13 @@ export const ARCHETYPE_PRESETS: readonly ArchetypePreset[] = [
   },
   {
     id: 'merchant',
-    label: '游商掮客',
-    archetype: '游商掮客',
-    tagline: '穿梭交易所与商队之间，套利、放贷与铸币',
-    temperament: '精明圆滑，消息灵通，厌恶无谓流血',
+    label: '金融交易员',
+    archetype: '金融交易员',
+    tagline: '活跃于星城交易所与中央银行，专注套利、放贷与铸币',
+    temperament: '精明圆滑，消息灵通，热爱商业合作',
     traits: ['精明', '逐利', '人脉广'],
-    habits: ['抄录各地行情牌价差', '商队抵达时第一时间抢购稀缺物资'],
-    backstory: '背负行囊走过两条浅滩渡口，懂得银矿、银票与契约抵押背后真正的力量。',
+    habits: ['紧盯公交站行情牌价差', '物流商车抵达时第一时间抢单'],
+    backstory: '穿梭在华尔街风格银行与街角咖啡馆之间的交易员，深谙货币与信用之道。',
     rebelliousness: 0.45,
     thinkIntervalSec: 15,
     appearance: {
@@ -230,13 +230,13 @@ export const ARCHETYPE_PRESETS: readonly ArchetypePreset[] = [
   },
   {
     id: 'custom',
-    label: '自由定制',
-    archetype: '荒野行者',
-    tagline: '完全自定义性格、习惯、外貌与背景故事',
-    temperament: '好奇谨慎，随遇而安',
-    traits: ['独立', '警觉'],
-    habits: ['随时留意天气与体温变化'],
-    backstory: '怀揣十五枚创世银币踏入未知大陆，书写属于自己的荒野传奇。',
+    label: '自由居民',
+    archetype: '星城新居民',
+    tagline: '完全自定义性格、习惯、像素形象与都市背景',
+    temperament: '好奇友善，随遇而安',
+    traits: ['独立', '健谈'],
+    habits: ['喜欢在咖啡馆和广场结交邻居'],
+    backstory: '拖着行李箱搬进像素星城的新居民，准备在这座自主运转的都市开启新生活。',
     rebelliousness: 0.4,
     thinkIntervalSec: 15,
     appearance: {
@@ -244,7 +244,7 @@ export const ARCHETYPE_PRESETS: readonly ArchetypePreset[] = [
       hairColor: '#3b2f2f',
       outfitColor: '#4b6b8a',
       cloakColor: '#6c4f7a',
-      accentStyle: 'scarf',
+      accentStyle: 'none',
     },
   },
 ];
