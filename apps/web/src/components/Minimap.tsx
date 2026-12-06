@@ -81,29 +81,46 @@ export function Minimap({ worldState, selectedEntity, ownedAgentIds, onFlyTo }: 
 
     for (let gz = 0; gz < terrain.gridSize; gz += 1) {
       for (let gx = 0; gx < terrain.gridSize; gx += 1) {
-        const edgeDist = Math.min(gx, gz, terrain.gridSize - 1 - gx, terrain.gridSize - 1 - gz);
-        if (edgeDist < 2) {
-          ctx.fillStyle = '#102c36';
+        const idx = gz * terrain.gridSize + gx;
+        const biome = terrain.biomes[idx] ?? 'meadow';
+        const inRingBox = gx >= 15 && gx <= 48 && gz >= 15 && gz <= 48;
+        const isMainRoad = (gx >= 30 && gx <= 32) || (gz >= 30 && gz <= 32);
+        const isRingRoad =
+          inRingBox &&
+          (gx === 15 ||
+            gx === 16 ||
+            gx === 47 ||
+            gx === 48 ||
+            gz === 15 ||
+            gz === 16 ||
+            gz === 47 ||
+            gz === 48);
+
+        const inDowntownCore = gx >= 14 && gx <= 49 && gz >= 14 && gz <= 49;
+        const isParkPond = gx >= 34 && gx <= 36 && gz >= 35 && gz <= 38;
+
+        if (isParkPond || (biome === 'river' && !inDowntownCore)) {
+          ctx.fillStyle =
+            isMainRoad || isRingRoad || fordSet.has(`${gx},${gz}`) ? '#94a3b8' : '#1d6f96';
+        } else if (isMainRoad || isRingRoad) {
+          ctx.fillStyle = '#334155';
+        } else if (gx >= 34 && gx <= 45 && gz >= 34 && gz <= 45) {
+          ctx.fillStyle = '#2d6a45'; // Central Park green
+        } else if (gx >= 18 && gx <= 45 && gz >= 18 && gz <= 45) {
+          ctx.fillStyle = '#525f70'; // Urban downtown blocks
         } else {
-          const idx = gz * terrain.gridSize + gx;
-          const biome = terrain.biomes[idx] ?? 'meadow';
-          ctx.fillStyle = fordSet.has(`${gx},${gz}`) ? '#7d6b4a' : BIOME_RADAR_COLORS[biome];
+          ctx.fillStyle = BIOME_RADAR_COLORS[biome];
         }
         ctx.fillRect(gx * cellPx, gz * cellPx, Math.ceil(cellPx), Math.ceil(cellPx));
       }
     }
 
-    ctx.strokeStyle = 'rgba(123, 227, 207, 0.12)';
-    ctx.lineWidth = 0.7;
-    for (let k = 1; k < 4; k += 1) {
-      const p = (CANVAS_PX / 4) * k;
-      ctx.beginPath();
-      ctx.moveTo(p, 0);
-      ctx.lineTo(p, CANVAS_PX);
-      ctx.moveTo(0, p);
-      ctx.lineTo(CANVAS_PX, p);
-      ctx.stroke();
-    }
+    // Highlight Central Roundabout ring on radar
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.72)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(CANVAS_PX * 0.5, CANVAS_PX * 0.5, 6.5, 0, Math.PI * 2);
+    ctx.stroke();
 
     terrainCacheRef.current = { seed: terrain.seed, canvas: offscreen };
   }, [worldState.terrain]);

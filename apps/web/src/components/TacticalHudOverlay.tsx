@@ -1,4 +1,4 @@
-import { Eye, Map as MapIcon, ZoomIn, ZoomOut } from 'lucide-react';
+import { Building2, Coffee, Eye, Map as MapIcon, Trees, ZoomIn, ZoomOut } from 'lucide-react';
 import { BLUEPRINTS } from '@world/shared';
 import { type CameraMode, type CameraTelemetry } from '../engine/WorldScene.js';
 import { type WorldState } from '../store/worldStore.js';
@@ -10,6 +10,7 @@ export interface TacticalHudOverlayProps {
   onSetCameraMode: (mode: CameraMode) => void;
   onToggleFlight: () => void;
   onRequestPointerLock: () => void;
+  onFlyTo: (x: number, z: number) => void;
 }
 
 const URBAN_BLUEPRINT_NAMES: Partial<Record<string, string>> = {
@@ -38,6 +39,7 @@ export function TacticalHudOverlay({
   onSetCameraMode,
   onToggleFlight,
   onRequestPointerLock,
+  onFlyTo,
 }: TacticalHudOverlayProps) {
   let hoverLabel: string | null = null;
   if (telemetry.lookAt) {
@@ -72,8 +74,38 @@ export function TacticalHudOverlay({
         </div>
       )}
 
-      {/* Slim Bottom-Right 2.5D Pixel Town Camera Controls */}
+      {/* Slim Bottom-Right District Quick-Jump & 2.5D Pixel Town Camera Controls */}
       <div className="tactical-mode-bar" aria-label="2.5D 像素都市视角控制">
+        <button
+          type="button"
+          className="tactical-pill"
+          onClick={() => onFlyTo(-14, -14)}
+          title="前往金融中心（中央银行 / 交易所 / 警署）"
+        >
+          <Building2 size={12} />
+          <span>金融区</span>
+        </button>
+
+        <button
+          type="button"
+          className="tactical-pill"
+          onClick={() => onFlyTo(-14, 14)}
+          title="前往繁华商业街（烘焙坊 / 咖啡屋 / 餐车）"
+        >
+          <Coffee size={12} />
+          <span>商业街</span>
+        </button>
+
+        <button
+          type="button"
+          className="tactical-pill"
+          onClick={() => onFlyTo(14, 14)}
+          title="前往中央公园（足球场 / 篮球场 / 游乐场）"
+        >
+          <Trees size={12} />
+          <span>公园</span>
+        </button>
+
         <button
           type="button"
           className={`tactical-pill ${telemetry.mode === 'fps' ? 'active' : ''}`}
@@ -101,7 +133,6 @@ export function TacticalHudOverlay({
           title="快捷键 [+] 放大街区细节"
         >
           <ZoomIn size={12} />
-          <span>放大</span>
         </button>
 
         <button
