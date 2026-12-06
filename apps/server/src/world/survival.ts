@@ -53,6 +53,7 @@ import {
   STARVATION_HP_PER_SEC,
   WARMING_RATE_PER_SEC,
   WEATHER_DEFAULT_DURATION_SECONDS,
+  findCityPoiAtWorldCoords,
   canAccessStructure,
   computeBaseAmbientTemp,
   distance2D,
@@ -226,8 +227,8 @@ export function stepWeather(ctx: WorldExtensionContext): void {
   if (nextWeather === 'blizzard' && prevWeather !== 'blizzard') {
     ctx.addChronicle({
       category: 'weather',
-      title: '极寒暴雪降临荒野',
-      detail: `第 ${worldTime.day} 天，暴雪席卷整片大陆，气温骤降至 -14°C，野外浆果与农田暂停生长。`,
+      title: '寒潮暴雪突袭星城',
+      detail: `第 ${worldTime.day} 天，强寒潮暴雪席卷像素星城，气温骤降至 -14°C，社区生态菜园暂停生长。`,
       actorIds: [],
     });
     for (const agent of state.agents.values()) {
@@ -236,7 +237,8 @@ export function stepWeather(ctx: WorldExtensionContext): void {
           agent,
           {
             kind: 'system',
-            message: '极寒暴雪降临，气温降至 -14°C，请立刻寻找篝火、木屋或穿戴防寒装备。',
+            message:
+              '寒潮暴雪突袭星城，气温降至 -14°C，请立刻前往街头暖炉餐车、都市公寓或穿戴防寒大衣。',
           },
           { urgent: false },
         );
@@ -587,7 +589,7 @@ export function stepSleepReturn(state: WorldRuntimeState, agent: ServerAgentReco
       if (routed && agent.path.length > 0) {
         agent.activeTask = null;
         agent.currentAction =
-          target.structure.blueprint === 'shelter' ? '归巢返回木屋休眠' : '前往己方篝火旁休眠';
+          target.structure.blueprint === 'shelter' ? '返回都市公寓休息' : '前往街头暖炉旁休整';
         return;
       }
     }
@@ -683,7 +685,7 @@ export function handleAgentDeath(
     ctx.addChronicle({
       category: 'death',
       title: `${victim.name} 死于 ${killer.name} 之手`,
-      detail: `第 ${worldTime.day} 天，${victim.name} 在荒野中被 ${killer.name} 击杀。`,
+      detail: `第 ${worldTime.day} 天，${victim.name} 在星城街头冲突中被 ${killer.name} 击倒。`,
       actorIds: [victim.id, killer.id],
       x: victim.x,
       z: victim.z,
@@ -692,12 +694,12 @@ export function handleAgentDeath(
     ctx.addMemory(victim, {
       kind: 'trauma',
       importance: 9,
-      summary: `第 ${worldTime.day} 天因${causeLabel}丧生于荒野。`,
+      summary: `第 ${worldTime.day} 天因${causeLabel}倒在星城街头。`,
     });
     ctx.addChronicle({
       category: 'death',
-      title: `${victim.name} 死于${causeLabel}`,
-      detail: `第 ${worldTime.day} 天，${victim.name} 因${causeLabel}倒在了荒野之中。`,
+      title: `${victim.name} 因${causeLabel}倒下`,
+      detail: `第 ${worldTime.day} 天，${victim.name} 因${causeLabel}倒在了星城街区。`,
       actorIds: [victim.id],
       x: victim.x,
       z: victim.z,
@@ -811,7 +813,7 @@ export function stepAgentPhysiology(
 
       ctx.pushEvent(agent, {
         kind: 'system',
-        message: '你已在荒野安全地带重生，并获得 30 秒复活保温宽限。',
+        message: '你已在星城安全街区康复归来，并获得 30 秒保暖宽限。',
       });
     }
     return;
@@ -893,7 +895,7 @@ export function stepAgentPhysiology(
     agent.blizzardArmorWearSec = 0;
   }
 
-  // 4. Natural HP regen ONLY when warm near lit campfire OR inside accessible shelter
+  // 4. Natural HP regen when warm near lit heater/shelter OR resting at Star City Hospital clinic!
   if (
     agent.hp > 0 &&
     agent.hp < agent.maxHp &&
@@ -902,6 +904,17 @@ export function stepAgentPhysiology(
     (nearFire || inShelter)
   ) {
     agent.hp = Math.min(agent.maxHp, agent.hp + HEAL_HP_PER_SEC * dt);
+  } else if (
+    state.config.seedInitialCitizens &&
+    agent.hp > 0 &&
+    agent.hp < agent.maxHp &&
+    agent.hunger >= 20 &&
+    agent.temperature >= 35.0
+  ) {
+    const poi = findCityPoiAtWorldCoords(agent.x, agent.z);
+    if (poi && poi.healPerSec > 0) {
+      agent.hp = Math.min(agent.maxHp, agent.hp + poi.healPerSec * dt);
+    }
   }
 
   // 5. Stamina regen (STRICTLY paused while channeling an activeTask!)

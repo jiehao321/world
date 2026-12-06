@@ -938,6 +938,63 @@ export interface CityDistrictHeat {
   centerZ: number;
 }
 
+export interface CityRelationEdge {
+  fromId: string;
+  fromName: string;
+  toId: string;
+  toName: string;
+  kind: 'ally' | 'rival' | 'contract';
+  strength: number;
+  label: string;
+}
+
+export interface DailyNewspaperStory {
+  category: 'headline' | 'economy' | 'politics' | 'social' | 'security';
+  title: string;
+  body: string;
+}
+
+export interface DailyNewspaperEdition {
+  day: number;
+  issueNumber: number;
+  headline: string;
+  subheadline: string;
+  weatherReport: string;
+  marketSummary: string;
+  electionSummary: string;
+  stories: DailyNewspaperStory[];
+}
+
+export interface MayorCandidateView {
+  agentId: string;
+  name: string;
+  archetype: string;
+  tribeName: string | null;
+  votes: number;
+  influenceScore: number;
+  platform: string;
+}
+
+export interface MayorElectionState {
+  termNumber: number;
+  lastElectionDay: number;
+  nextElectionDay: number;
+  incumbentId: string | null;
+  incumbentName: string | null;
+  policySummary: string;
+  totalBallots: number;
+  candidates: MayorCandidateView[];
+}
+
+export interface CityEconomyStats {
+  marketVolumeSilver: number;
+  marketVolumeGold: number;
+  activeContracts: number;
+  activeShopListings: number;
+  campfireCount: number;
+  downtownPresencePct: number;
+}
+
 export interface CityPulseSnapshot {
   day: number;
   hour: number;
@@ -954,6 +1011,10 @@ export interface CityPulseSnapshot {
   headlineEvent: CityEventSummary;
   leaderboard: CityLeaderboardEntry[];
   districts: CityDistrictHeat[];
+  relations: CityRelationEdge[];
+  newspaper: DailyNewspaperEdition;
+  election: MayorElectionState;
+  economyStats: CityEconomyStats;
   totals: {
     activeCitizens: number;
     structures: number;
@@ -971,6 +1032,8 @@ export interface VisitorChatResponse {
   targetArchetype: string;
   districtName: string;
   reply: string;
+  gossipHint?: string;
+  personaTraits: string[];
   replySource: 'llm' | 'urban_persona';
   mood: 'warm' | 'neutral' | 'guarded' | 'hostile';
   serverTick: number;

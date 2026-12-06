@@ -30,6 +30,11 @@ import {
   type CreateAgentResponse,
 } from './lib/api.js';
 import { ObserverWsClient, type WsConnectionStatus } from './lib/wsClient.js';
+import {
+  loadVisitorContacts,
+  upsertVisitorContact,
+  type VisitorContactRecord,
+} from './store/observerExtras.js';
 import { loadOwnerSecrets, removeOwnerSecret, saveOwnerSecret } from './store/ownerSecrets.js';
 import {
   createInitialWorldState,
@@ -75,6 +80,9 @@ export function App() {
   const [visitorName, setVisitorName] = useState('星城访客');
   const [visitorBusy, setVisitorBusy] = useState(false);
   const [visitorLogs, setVisitorLogs] = useState<VisitorChatEntry[]>([]);
+  const [visitorContacts, setVisitorContacts] = useState<VisitorContactRecord[]>(() =>
+    loadVisitorContacts(),
+  );
   const [cityPulse, setCityPulse] = useState<CityPulseSnapshot | null>(null);
 
   const [selectedEntity, setSelectedEntity] = useState<SelectedEntity | null>(null);
@@ -266,6 +274,7 @@ export function App() {
           ...(targetAgentId ? { targetAgentId } : {}),
         });
         sceneRef.current?.pushTemporaryAgentSpeech(res.targetAgentId, res.reply, 7.5);
+        setVisitorContacts((prev) => upsertVisitorContact(prev, res));
         setVisitorLogs((prev) => [
           ...prev.slice(-10),
           {
@@ -274,6 +283,7 @@ export function App() {
             archetype: res.targetArchetype,
             isSelf: false,
             text: res.reply,
+            ...(res.gossipHint ? { gossipHint: res.gossipHint } : {}),
           },
         ]);
       } catch (err: unknown) {
@@ -283,6 +293,20 @@ export function App() {
       }
     },
     [visitorName, visitorTelemetry.x, visitorTelemetry.z, showToast],
+  );
+
+  const handleWalkVisitorToAgent = useCallback(
+    (agentId: string) => {
+      const target = worldState.agents.get(agentId);
+      if (!target) {
+        showToast('该居民暂时不在视野范围内');
+        return;
+      }
+      setSelectedEntity({ kind: 'agent', id: target.id });
+      sceneRef.current?.walkVisitorNearWorld(target.x, target.z);
+      showToast(`正在走去「${target.name}」身边…`);
+    },
+    [worldState.agents, showToast],
   );
 
   const handleSpectateAgent = useCallback((agent: PublicAgentSummary) => {
@@ -520,6 +544,8 @@ export function App() {
           lockedTargetId={lockedChatAgent?.id ?? null}
           busy={visitorBusy}
           recentLogs={visitorLogs}
+          contacts={visitorContacts}
+          onWalkToAgent={handleWalkVisitorToAgent}
           onSendChat={(msg, targetId) => {
             void handleSendVisitorChat(msg, targetId);
           }}

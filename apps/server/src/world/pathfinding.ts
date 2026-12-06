@@ -195,18 +195,20 @@ function octileHeuristic(ax: number, az: number, bx: number, bz: number): number
 }
 
 /**
- * Collects all passable fallback goal indices around an impassable target tile (radius 1..3),
+ * Collects passable fallback goal indices around an impassable target tile at a given ring range,
  * enabling multi-goal A* so a blocked closer side never prevents routing to a reachable other side.
  */
 function collectFallbackGoals(
   goalGx: number,
   goalGz: number,
   passableGrid: Uint8Array,
+  minRadius = 1,
+  maxRadius = 1,
 ): Uint8Array | null {
   const goalMask = new Uint8Array(MAX_NODES);
   let count = 0;
 
-  for (let radius = 1; radius <= 3; radius += 1) {
+  for (let radius = minRadius; radius <= maxRadius; radius += 1) {
     for (let dz = -radius; dz <= radius; dz += 1) {
       for (let dx = -radius; dx <= radius; dx += 1) {
         if (Math.abs(dx) !== radius && Math.abs(dz) !== radius) continue;
@@ -220,9 +222,7 @@ function collectFallbackGoals(
         }
       }
     }
-    // Include radius 1 first; if radius 1 has candidates, also add radius 2 only if needed?
-    // Including all passable neighbors within radius 1..2 ensures we try every reachable side of a wall!
-    if (count > 0 && radius >= 2) {
+    if (count > 0) {
       break;
     }
   }
@@ -230,51 +230,22 @@ function collectFallbackGoals(
   return count > 0 ? goalMask : null;
 }
 
-/**
- * Core fast A* operating directly on a flat 4096-byte passability grid with strict
- * anti-corner-cutting and multi-goal fallback support.
- */
-export function findPathOnGrid(
-  startGx: number,
-  startGz: number,
-  rawGoalGx: number,
-  rawGoalGz: number,
+function runMaskedAStar(
+  clampedStartGx: number,
+  clampedStartGz: number,
+  clampedGoalGx: number,
+  clampedGoalGz: number,
   passableGrid: Uint8Array,
-  options: { allowNearestFallback?: boolean } = {},
+  exactGoalIdx: number,
+  goalMask: Uint8Array | null,
 ): GridPoint[] | null {
-  if (
-    !Number.isFinite(startGx) ||
-    !Number.isFinite(startGz) ||
-    !Number.isFinite(rawGoalGx) ||
-    !Number.isFinite(rawGoalGz)
-  ) {
-    return null;
-  }
-
-  const clampedStartGx = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(startGx)));
-  const clampedStartGz = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(startGz)));
-  const clampedGoalGx = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(rawGoalGx)));
-  const clampedGoalGz = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(rawGoalGz)));
-
   const startIdx = clampedStartGz * GRID_SIZE + clampedStartGx;
-  const exactGoalIdx = clampedGoalGz * GRID_SIZE + clampedGoalGx;
-
-  let goalMask: Uint8Array | null = null;
-  if (passableGrid[exactGoalIdx] === 1) {
+  if (goalMask === null) {
     if (startIdx === exactGoalIdx) {
       return [];
     }
-  } else {
-    if (options.allowNearestFallback === false) {
-      return null;
-    }
-    goalMask = collectFallbackGoals(clampedGoalGx, clampedGoalGz, passableGrid);
-    if (!goalMask) {
-      return null;
-    }
-    if (goalMask[startIdx] === 1) {
-      return [];
-    }
+  } else if (goalMask[startIdx] === 1) {
+    return [];
   }
 
   const gScore = new Float32Array(MAX_NODES);
@@ -343,6 +314,85 @@ export function findPathOnGrid(
   }
 
   return null;
+}
+
+/**
+ * Core fast A* operating directly on a flat 4096-byte passability grid with strict
+ * anti-corner-cutting and ring-prioritized multi-goal fallback support.
+ * Always prefers adjacent radius-1 tiles (<= 2.83 world units, inside INTERACT_RADIUS 3.2)
+ * before falling back to radius 2..3 when a structure is walled off.
+ */
+export function findPathOnGrid(
+  startGx: number,
+  startGz: number,
+  rawGoalGx: number,
+  rawGoalGz: number,
+  passableGrid: Uint8Array,
+  options: { allowNearestFallback?: boolean } = {},
+): GridPoint[] | null {
+  if (
+    !Number.isFinite(startGx) ||
+    !Number.isFinite(startGz) ||
+    !Number.isFinite(rawGoalGx) ||
+    !Number.isFinite(rawGoalGz)
+  ) {
+    return null;
+  }
+
+  const clampedStartGx = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(startGx)));
+  const clampedStartGz = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(startGz)));
+  const clampedGoalGx = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(rawGoalGx)));
+  const clampedGoalGz = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(rawGoalGz)));
+
+  const exactGoalIdx = clampedGoalGz * GRID_SIZE + clampedGoalGx;
+
+  if (passableGrid[exactGoalIdx] === 1) {
+    return runMaskedAStar(
+      clampedStartGx,
+      clampedStartGz,
+      clampedGoalGx,
+      clampedGoalGz,
+      passableGrid,
+      exactGoalIdx,
+      null,
+    );
+  }
+
+  if (options.allowNearestFallback === false) {
+    return null;
+  }
+
+  // Ring 1 first: guarantees agents step directly adjacent to shops, banks, exchanges & workbenches (<= 2.83 <= INTERACT_RADIUS)
+  const ring1Mask = collectFallbackGoals(clampedGoalGx, clampedGoalGz, passableGrid, 1, 1);
+  if (ring1Mask) {
+    const ring1Path = runMaskedAStar(
+      clampedStartGx,
+      clampedStartGz,
+      clampedGoalGx,
+      clampedGoalGz,
+      passableGrid,
+      exactGoalIdx,
+      ring1Mask,
+    );
+    if (ring1Path !== null) {
+      return ring1Path;
+    }
+  }
+
+  // Ring 2..3 fallback if all adjacent tiles are walled off
+  const outerMask = collectFallbackGoals(clampedGoalGx, clampedGoalGz, passableGrid, 2, 3);
+  if (!outerMask) {
+    return null;
+  }
+  return runMaskedAStar(
+    clampedStartGx,
+    clampedStartGz,
+    clampedGoalGx,
+    clampedGoalGz,
+    passableGrid,
+    exactGoalIdx,
+    outerMask,
+  );
 }
 
 /**

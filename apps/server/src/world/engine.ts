@@ -59,7 +59,11 @@ import {
   type WorldTickPayload,
   type WorldTimeState,
 } from '@world/shared';
-import { generateLlmVisitorReply, generateUrbanPersonaReply } from '../brain/visitorReply.js';
+import {
+  generateLlmVisitorReply,
+  generateUrbanPersonaReply,
+  generateVisitorGossipHint,
+} from '../brain/visitorReply.js';
 import { type DnsResolverFn } from '../security/ssrf.js';
 import {
   buildCityPulseSnapshot,
@@ -500,10 +504,7 @@ export class WorldEngine {
     const isBuildableLand = (gx: number, gz: number): boolean => {
       if (gx < 6 || gx > GRID_SIZE - 7 || gz < 6 || gz > GRID_SIZE - 7) return false;
       if (isRoadOrPond(gx, gz)) return false;
-      if (terrain.getBiome(gx, gz) === 'river' || terrain.isFord(gx, gz)) {
-        // Inside downtown core (14..49) water is channeled away from plazas
-        if (!(gx >= 14 && gx <= 49 && gz >= 14 && gz <= 49)) return false;
-      }
+      if (!terrain.isWalkableTerrain(gx, gz) || terrain.isFord(gx, gz)) return false;
       if (this.state.structureByTile.has(tileKey(gx, gz))) return false;
       const wp = gridToWorld(gx, gz);
       if (
@@ -551,10 +552,12 @@ export class WorldEngine {
       { blueprint: 'market_hall', gx: 27, gz: 23, owner: banker },
       { blueprint: 'mint', gx: 27, gz: 28, owner: architect },
       { blueprint: 'price_board', gx: 28, gz: 29, owner: banker },
+      { blueprint: 'campfire', gx: 24, gz: 28, owner: chef },
       // NE Municipal & Medical Campus
       { blueprint: 'treasury', gx: 37, gz: 23, owner: warden },
       { blueprint: 'law_stele', gx: 40, gz: 25, owner: warden },
       { blueprint: 'watchtower', gx: 40, gz: 28, owner: warden },
+      { blueprint: 'shelter', gx: 37, gz: 29, owner: architect },
       // SW Commercial High Street
       { blueprint: 'shop_stall', gx: 26, gz: 37, owner: banker },
       { blueprint: 'campfire', gx: 24, gz: 41, owner: chef },
@@ -563,7 +566,6 @@ export class WorldEngine {
       { blueprint: 'farm_plot', gx: 41, gz: 41, owner: chef },
       { blueprint: 'farm_plot', gx: 44, gz: 41, owner: chef },
       { blueprint: 'shelter', gx: 20, gz: 52, owner: chef },
-      { blueprint: 'shelter', gx: 26, gz: 52, owner: architect },
       { blueprint: 'shelter', gx: 51, gz: 24, owner: hunter },
     ];
 
@@ -589,6 +591,18 @@ export class WorldEngine {
         marketHallId = structId;
       }
 
+      const initialShopInventory: InventorySlot[] = [];
+      if (item.blueprint === 'shop_stall') {
+        addSlotToInventory(initialShopInventory, { item: 'bread', qty: 6 }, this.state.idGen);
+        addSlotToInventory(initialShopInventory, { item: 'cooked_meat', qty: 4 }, this.state.idGen);
+        addSlotToInventory(initialShopInventory, { item: 'wood', qty: 10 }, this.state.idGen);
+        addSlotToInventory(
+          initialShopInventory,
+          { item: 'fur_cloak', qty: 1, quality: 'common', durability: 80, maxDurability: 80 },
+          this.state.idGen,
+        );
+      }
+
       const structure: StructureEntity = {
         id: structId,
         blueprint: item.blueprint,
@@ -604,9 +618,42 @@ export class WorldEngine {
         locked: false,
         gateOpen: false,
         lit: item.blueprint === 'campfire',
-        fuel: item.blueprint === 'campfire' ? CAMPFIRE_INITIAL_FUEL : 0,
-        inventory: [],
-        ...(item.blueprint === 'shop_stall' ? { shopListings: [] } : {}),
+        fuel: item.blueprint === 'campfire' ? CAMPFIRE_INITIAL_FUEL * 2 : 0,
+        inventory: initialShopInventory,
+        ...(item.blueprint === 'shop_stall'
+          ? {
+              shopListings: [
+                {
+                  item: 'bread',
+                  priceItem: 'silver_coin',
+                  unitPrice: 2,
+                  maxQty: 12,
+                  availableQty: 6,
+                },
+                {
+                  item: 'cooked_meat',
+                  priceItem: 'silver_coin',
+                  unitPrice: 3,
+                  maxQty: 10,
+                  availableQty: 4,
+                },
+                {
+                  item: 'wood',
+                  priceItem: 'silver_coin',
+                  unitPrice: 1,
+                  maxQty: 20,
+                  availableQty: 10,
+                },
+                {
+                  item: 'fur_cloak',
+                  priceItem: 'silver_coin',
+                  unitPrice: 10,
+                  maxQty: 2,
+                  availableQty: 1,
+                },
+              ],
+            }
+          : {}),
         ...(item.blueprint === 'bank'
           ? {
               bankState: {
@@ -636,6 +683,39 @@ export class WorldEngine {
         lastTowerFireTick: -1000,
       });
       this.state.dirty.markUpsert('structures', structId);
+    }
+
+    // Seed initial non-coin commodity sell orders on Star City Exchange so Day 2+ silver buyers match immediately!
+    if (marketHallId) {
+      const expireTicks = Math.round((5 * 240) / this.state.dt);
+      const starterOrders: ReadonlyArray<{
+        item: 'wood' | 'stone';
+        qty: number;
+        unitPrice: number;
+      }> = [
+        { item: 'wood', qty: 8, unitPrice: 1 },
+        { item: 'stone', qty: 8, unitPrice: 1 },
+      ];
+      for (const spec of starterOrders) {
+        const orderId = this.state.idGen.next('ord');
+        this.state.marketOrders.set(orderId, {
+          id: orderId,
+          marketStructureId: marketHallId,
+          agentId: architect.id,
+          agentName: architect.name,
+          side: 'sell',
+          item: spec.item,
+          qty: spec.qty,
+          remainingQty: spec.qty,
+          currency: 'silver_coin',
+          limitPrice: spec.unitPrice,
+          escrowedQty: spec.qty,
+          createdTick: this.state.tick,
+          expiresAtTick: this.state.tick + expireTicks,
+          status: 'open',
+        });
+        this.state.dirty.markUpsert('marketOrders', orderId);
+      }
     }
 
     // Place all 8 modern urban citizens directly inside downtown districts & plazas!
@@ -1601,6 +1681,8 @@ export class WorldEngine {
       targetArchetype: target.personality.archetype,
       districtName: district.name,
       reply: replyResult.reply,
+      gossipHint: replyResult.gossipHint ?? generateVisitorGossipHint(replyInput),
+      personaTraits: [...target.personality.traits],
       replySource,
       mood: replyResult.mood,
       serverTick: this.state.tick,
@@ -2237,6 +2319,19 @@ export class WorldEngine {
       }
       for (const dayHook of this.state.extensions.onNewDay) {
         dayHook(ctx, newDay);
+      }
+      // 7-Day Autonomous Star City Mayor Election Chronicle Broadcast
+      if (this.state.config.seedInitialCitizens && newDay > 1 && (newDay - 1) % 7 === 0) {
+        const pulse = buildCityPulseSnapshot(this.state, ctx.worldTime);
+        const elected = pulse.election.candidates[0];
+        if (elected) {
+          ctx.addChronicle({
+            category: 'law',
+            title: `第 ${pulse.election.termNumber} 届星城市长竞选：${elected.name} 当选！`,
+            detail: `第 ${newDay} 天，全城 ${pulse.election.totalBallots} 位居民完成投票，${elected.name}（${elected.archetype}）以 ${elected.votes} 票高票当选新一届星城市长，施政纲领「${elected.platform}」。`,
+            actorIds: [elected.agentId],
+          });
+        }
       }
     }
     stepResourceRegen(this.state);

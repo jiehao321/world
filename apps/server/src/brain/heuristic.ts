@@ -523,6 +523,51 @@ export function decideHeuristicAction(
         thought: `肚子饿了（饱食 ${Math.round(self.hunger)}），先吃点 ${ITEM_META[food].name}。`,
       };
     }
+    // Try buying fresh food from a nearby downtown commercial shop using unbound silver!
+    const unboundSilverForFood = countUnboundItem(self.inventory, 'silver_coin');
+    if (unboundSilverForFood >= 2) {
+      const foodShop = findNearbyStructure(
+        perception.nearbyStructures,
+        (s) =>
+          s.blueprint === 'shop_stall' &&
+          s.ownerId !== self.id &&
+          s.shopListings !== undefined &&
+          s.shopListings.some(
+            (l) =>
+              (l.item === 'bread' || l.item === 'cooked_meat') &&
+              l.priceItem === 'silver_coin' &&
+              l.unitPrice <= unboundSilverForFood &&
+              l.availableQty >= 1,
+          ),
+      );
+      if (foodShop) {
+        const listing = foodShop.shopListings!.find(
+          (l) =>
+            (l.item === 'bread' || l.item === 'cooked_meat') &&
+            l.priceItem === 'silver_coin' &&
+            l.unitPrice <= unboundSilverForFood &&
+            l.availableQty >= 1,
+        );
+        if (listing) {
+          if (foodShop.distance <= INTERACT_RADIUS) {
+            return {
+              action: {
+                type: 'shop_buy',
+                structureId: foodShop.id,
+                item: listing.item,
+                qty: 1,
+              },
+              thought: `在商业街商铺花 ${listing.unitPrice} 星元买份${ITEM_META[listing.item].name}垫垫肚子！`,
+            };
+          }
+          return {
+            action: { type: 'move_to', x: foodShop.x, z: foodShop.z },
+            thought: '肚子饿了，去街角精品商铺买份热食。',
+          };
+        }
+      }
+    }
+
     const litFire = findNearbyStructure(
       perception.nearbyStructures,
       (s) => s.blueprint === 'campfire' && s.lit && s.fuel > 0,
@@ -652,9 +697,13 @@ export function decideHeuristicAction(
         };
       }
 
-      // Guard against infinite freeze-in-place loop on forbidden tiles / foreign territory / tax / limit
+      // Guard against campfire spam & infinite freeze loops: never build another campfire if >=2 already exist nearby!
+      const visibleCampfireCount = perception.nearbyStructures.filter(
+        (s) => s.blueprint === 'campfire',
+      ).length;
       if (
         !buildFailedRecently &&
+        visibleCampfireCount < 2 &&
         hasBlueprintMaterials(self.inventory, 'campfire') &&
         self.stamina >= 18
       ) {
@@ -665,6 +714,15 @@ export function decideHeuristicAction(
             thought: '附近没有取暖点，在街边支起一辆暖炉餐车供暖！',
           };
         }
+      }
+
+      // If no refuge immediately visible in blizzard/cold, head toward downtown heated plazas (24, 41) or (24, 28)!
+      const plazaHeat = hashSeed(self.id) % 2 === 0 ? gridToWorld(24, 41) : gridToWorld(24, 28);
+      if (distance2D(self.x, self.z, plazaHeat.x, plazaHeat.z) > 6) {
+        return {
+          action: { type: 'move_to', x: plazaHeat.x, z: plazaHeat.z },
+          thought: '天太冷了，赶紧赶回市中心暖炉餐车与公寓区避寒！',
+        };
       }
 
       if (buildFailedRecently) {
@@ -852,7 +910,31 @@ export function decideHeuristicAction(
     }
   }
 
-  // 9. Active Contracts (claim collateral on default or fulfill due debt)
+  // 9. Active Contracts (claim collateral on default, sign fair pending offers, or fulfill due debt)
+  const pendingContract = perception.activeContracts.find(
+    (c) =>
+      c.status === 'pending' &&
+      c.debtorId === self.id &&
+      c.principalItem === 'silver_coin' &&
+      (c.principalQty ?? 0) >= 2 &&
+      c.obligationQty <= 6,
+  );
+  if (pendingContract) {
+    const creditor = perception.nearbyAgents.find((a) => a.id === pendingContract.creditorId);
+    if (creditor) {
+      if (creditor.distance <= INTERACT_RADIUS) {
+        return withWhispers({
+          action: { type: 'contract_sign', contractId: pendingContract.id },
+          thought: `${pendingContract.creditorName} 开出的合作契约条件公道，当场签字成交！`,
+        });
+      }
+      return withWhispers({
+        action: { type: 'move_to', x: creditor.x, z: creditor.z },
+        thought: `去见 ${creditor.name} 签署合作契约。`,
+      });
+    }
+  }
+
   const claimableContract = perception.activeContracts.find(
     (c) => c.status === 'defaulted' && c.creditorId === self.id && c.collateral !== null,
   );
@@ -1133,26 +1215,23 @@ export function decideHeuristicAction(
 
   // 13. Civilization Building, Shops, Markets, Tribes & Laws
   if (!buildFailedRecently && self.stamina >= 22) {
-    const hasOwnCampfire = perception.nearbyStructures.some(
-      (s) =>
-        s.blueprint === 'campfire' &&
-        (s.ownerId === self.id || (s.tribeId !== null && s.tribeId === self.tribeId)) &&
-        s.distance <= 12,
+    const hasAnyNearbyCampfire = perception.nearbyStructures.some(
+      (s) => s.blueprint === 'campfire' && s.distance <= 22,
     );
     const hasOwnShelter = perception.nearbyStructures.some(
       (s) =>
         s.blueprint === 'shelter' &&
         (s.ownerId === self.id || (s.tribeId !== null && s.tribeId === self.tribeId)) &&
-        s.distance <= 14,
+        s.distance <= 16,
     );
     const hasWorkbench = perception.nearbyStructures.some(
-      (s) => s.blueprint === 'workbench' && s.distance <= 14,
+      (s) => s.blueprint === 'workbench' && s.distance <= 16,
     );
     const hasFarm = perception.nearbyStructures.some(
       (s) =>
         s.blueprint === 'farm_plot' &&
         (s.ownerId === self.id || (s.tribeId !== null && s.tribeId === self.tribeId)) &&
-        s.distance <= 14,
+        s.distance <= 16,
     );
     const hasShop = perception.nearbyStructures.some(
       (s) => s.blueprint === 'shop_stall' && s.ownerId === self.id,
@@ -1178,7 +1257,7 @@ export function decideHeuristicAction(
     const hasMint = perception.nearbyStructures.some((s) => s.blueprint === 'mint');
 
     let desiredBlueprint: BlueprintId | null = null;
-    if (!hasOwnCampfire && hasBlueprintMaterials(self.inventory, 'campfire')) {
+    if (!hasAnyNearbyCampfire && hasBlueprintMaterials(self.inventory, 'campfire')) {
       desiredBlueprint = 'campfire';
     } else if (!hasOwnShelter && hasBlueprintMaterials(self.inventory, 'shelter')) {
       desiredBlueprint = 'shelter';
@@ -1350,25 +1429,190 @@ export function decideHeuristicAction(
     }
   }
 
-  // Place market sell order when near market_hall with surplus materials
+  // Active Exchange Market-Making (BUY & SELL limit orders so Star City Exchange has real live trading!)
   const nearbyMarket = findNearbyStructure(
     perception.nearbyStructures,
     (s) => s.blueprint === 'market_hall',
   );
-  if (nearbyMarket && countUnboundItem(self.inventory, 'wood') >= 14 && stepCount % 7 === 0) {
-    if (nearbyMarket.distance <= INTERACT_RADIUS) {
+  const unboundSilver = countUnboundItem(self.inventory, 'silver_coin');
+
+  // Daytime downtown retail meal top-up at nearby shop_stall (uses public `availableQty`)
+  const pocketMeals =
+    countItem(self.inventory, 'bread') +
+    countItem(self.inventory, 'cooked_meat') +
+    countItem(self.inventory, 'spiced_ration');
+  if (unboundSilver >= 4 && pocketMeals < 3 && self.carryWeight < 78) {
+    const retailShop = findNearbyStructure(
+      perception.nearbyStructures,
+      (s) =>
+        s.blueprint === 'shop_stall' &&
+        s.ownerId !== self.id &&
+        s.distance <= 24 &&
+        Array.isArray(s.shopListings) &&
+        s.shopListings.some(
+          (l) =>
+            (l.item === 'bread' || l.item === 'cooked_meat') &&
+            l.priceItem === 'silver_coin' &&
+            l.unitPrice <= unboundSilver &&
+            l.availableQty >= 1,
+        ),
+    );
+    if (retailShop) {
+      const mealListing = retailShop.shopListings!.find(
+        (l) =>
+          (l.item === 'bread' || l.item === 'cooked_meat') &&
+          l.priceItem === 'silver_coin' &&
+          l.unitPrice <= unboundSilver &&
+          l.availableQty >= 1,
+      );
+      if (mealListing) {
+        if (retailShop.distance <= INTERACT_RADIUS) {
+          return withWhispers({
+            action: {
+              type: 'shop_buy',
+              structureId: retailShop.id,
+              item: mealListing.item,
+              qty: 1,
+            },
+            thought: `顺路在商业街商铺花 ${mealListing.unitPrice} 星元买份${ITEM_META[mealListing.item].name}备着！`,
+          });
+        }
+        return withWhispers({
+          action: { type: 'move_to', x: retailShop.x, z: retailShop.z },
+          thought: '去街角精品商铺买点热食补给。',
+        });
+      }
+    }
+  }
+
+  if (nearbyMarket) {
+    // 1. Buyers with unbound silver place BUY limit orders for stone/wood -> matches resting sell orders!
+    const needStone = countUnboundItem(self.inventory, 'stone') < 10;
+    const needWood = countUnboundItem(self.inventory, 'wood') < 14;
+    if (
+      unboundSilver >= 6 &&
+      self.carryWeight < 78 &&
+      (needStone || needWood) &&
+      (flags.isMerchant || flags.isSmith || flags.isGuardian || flags.isScholar)
+    ) {
+      const buyItem: ItemId = needStone ? 'stone' : 'wood';
+      if (nearbyMarket.distance <= INTERACT_RADIUS) {
+        return withWhispers({
+          action: {
+            type: 'market_order',
+            structureId: nearbyMarket.id,
+            side: 'buy',
+            item: buyItem,
+            qty: 3,
+            currency: 'silver_coin',
+            limitPrice: 1,
+            ttlDays: 3,
+          },
+          thought: `在星城交易所挂出 3 份${ITEM_META[buyItem].name}买单，趁低价补货周转！`,
+        });
+      }
+      if (nearbyMarket.distance <= 26) {
+        return withWhispers({
+          action: { type: 'move_to', x: nearbyMarket.x, z: nearbyMarket.z },
+          thought: '前往星城交易所大厅挂单采购建材。',
+        });
+      }
+    }
+
+    // 2. Suppliers with surplus wood/stone place SELL limit orders!
+    const surplusWood = countUnboundItem(self.inventory, 'wood');
+    const surplusStone = countUnboundItem(self.inventory, 'stone');
+    if (surplusWood >= 12 || surplusStone >= 12) {
+      const sellItem: ItemId = surplusWood >= surplusStone ? 'wood' : 'stone';
+      if (nearbyMarket.distance <= INTERACT_RADIUS) {
+        return withWhispers({
+          action: {
+            type: 'market_order',
+            structureId: nearbyMarket.id,
+            side: 'sell',
+            item: sellItem,
+            qty: 4,
+            currency: 'silver_coin',
+            limitPrice: 1,
+            ttlDays: 3,
+          },
+          thought: `在星城交易所挂出 4 份${ITEM_META[sellItem].name}卖单变现！`,
+        });
+      }
+      if (nearbyMarket.distance <= 20) {
+        return withWhispers({
+          action: { type: 'move_to', x: nearbyMarket.x, z: nearbyMarket.z },
+          thought: '带着富余建材去星城交易所挂牌出售。',
+        });
+      }
+    }
+  }
+
+  // Commercial Bank Deposits (state-driven: deposit 3 unbound silver once when holding >= 10 silver & < 2 banknotes!)
+  const nearbySolventBank = findNearbyStructure(
+    perception.nearbyStructures,
+    (s) => s.blueprint === 'bank' && s.insolvent !== true,
+  );
+  if (nearbySolventBank && unboundSilver >= 10 && countItem(self.inventory, 'banknote') < 2) {
+    if (nearbySolventBank.distance <= INTERACT_RADIUS) {
       return withWhispers({
         action: {
-          type: 'market_order',
-          structureId: nearbyMarket.id,
-          side: 'sell',
-          item: 'wood',
-          qty: 4,
-          currency: 'silver_coin',
-          limitPrice: 2,
-          ttlDays: 3,
+          type: 'bank_deposit',
+          structureId: nearbySolventBank.id,
+          coinItem: 'silver_coin',
+          qty: 3,
         },
-        thought: '在城市交易所挂一笔原木卖单，赚些银币周转。',
+        thought: '将闲置星元银币存入星城商业银行，换取轻便的星城银行券。',
+      });
+    }
+    if (nearbySolventBank.distance <= 24) {
+      return withWhispers({
+        action: { type: 'move_to', x: nearbySolventBank.x, z: nearbySolventBank.z },
+        thought: '前往星城商业银行办理存款换券业务。',
+      });
+    }
+  }
+
+  // Propose Fair Short-Term Urban Supply/Wage Contract to a nearby colleague!
+  if (
+    (flags.isMerchant || flags.isSmith || flags.isGuardian) &&
+    unboundSilver >= 6 &&
+    perception.activeContracts.length === 0
+  ) {
+    const partner = perception.nearbyAgents.find(
+      (a) => a.status === 'awake' && a.distance <= 12 && a.reputation >= -10 && !a.aggressor,
+    );
+    if (partner) {
+      if (partner.distance <= INTERACT_RADIUS) {
+        return withWhispers({
+          action: {
+            type: 'contract_create',
+            counterpartyId: partner.id,
+            kind: 'employment_wage',
+            termsText: `预付 3 星元银币采购 4 份建材木料，请于第 ${worldTime.day + 2} 日前交付。`,
+            principalItem: 'silver_coin',
+            principalQty: 3,
+            obligationItem: 'wood',
+            obligationQty: 4,
+            dueDay: worldTime.day + 2,
+          },
+          thought: `向 ${partner.name} 发起一份 3 星元建材采购合约，携手做大星城生意！`,
+        });
+      }
+      return withWhispers({
+        action: { type: 'move_to', x: partner.x, z: partner.z },
+        thought: `走向 ${partner.name} 商谈一份商业采购合约。`,
+      });
+    }
+  }
+
+  // Injured citizen visits Star City Hospital (43, 24) to heal!
+  if (self.hp < 72 && self.inCombatSecondsLeft <= 0 && !isCold) {
+    const hospPos = gridToWorld(43, 24);
+    if (distance2D(self.x, self.z, hospPos.x, hospPos.z) > 6) {
+      return withWhispers({
+        action: { type: 'move_to', x: hospPos.x, z: hospPos.z },
+        thought: '身体有些受伤，去星城医院休整治疗。',
       });
     }
   }
@@ -1441,27 +1685,47 @@ export function decideHeuristicAction(
     }
   }
 
-  // 14b. Real Urban Time-of-Day Life Routine (Commute -> Lunch -> Park Evening -> Downtown Patrol!)
-  const routineTick = (hashSeed(self.id) + stepCount) % 4 === 0;
-  if (routineTick && !isCold && self.hunger >= 55) {
+  // 14b. Real Urban Time-of-Day Life Routine & Downtown Presence Gravity!
+  // Keeps citizens actively living, trading, dining & socializing inside Star City's 4 downtown districts!
+  const selfDistToCenter = Math.hypot(self.gx - 31.5, self.gz - 31.5);
+  const carryingEnoughToReturn =
+    selfDistToCenter > 17 &&
+    (self.carryWeight >= 32 ||
+      countUnboundItem(self.inventory, 'wood') >= 8 ||
+      countUnboundItem(self.inventory, 'stone') >= 6);
+  const routineTick = carryingEnoughToReturn || (hashSeed(self.id) + stepCount) % 2 === 0;
+  if (routineTick && !isCold && self.hunger >= 50) {
     const hour = worldTime.hour;
     let targetTile: { gx: number; gz: number; label: string } | null = null;
-    if (hour >= 11.5 && hour < 14.0) {
-      targetTile = { gx: 24, gz: 39, label: '去商业步行街吃午饭顺便逛街' };
-    } else if (hour >= 18.0 && hour < 22.0) {
+    if (carryingEnoughToReturn) {
+      targetTile =
+        flags.isFarmer || flags.isRogue
+          ? { gx: 25, gz: 39, label: '采购完毕，返回商业步行街营业与交易' }
+          : { gx: 27, gz: 24, label: '物资备齐，返回金融中心星城交易所挂单' };
+    } else if (hour >= 11.5 && hour < 14.5) {
+      targetTile = { gx: 25, gz: 39, label: '午休时间，去商业步行街吃可颂牛排顺便逛街' };
+    } else if (hour >= 18.0 && hour < 22.5) {
       targetTile =
         hashSeed(self.id) % 2 === 0
           ? { gx: 39, gz: 39, label: '傍晚去中央公园镜湖和球场散步放松' }
           : { gx: 31, gz: 34, label: '去中央环岛广场看夜景顺便找邻居聊天' };
-    } else if (hour >= 7.0 && hour < 11.5) {
-      if (flags.isMerchant) {
-        targetTile = { gx: 24, gz: 25, label: '早高峰前往金融中心关注银行与交易所行情' };
+    } else if (hour >= 6.0 && hour < 18.0) {
+      if (flags.isMerchant || flags.isSmith) {
+        targetTile =
+          hour < 12
+            ? { gx: 26, gz: 24, label: '前往金融中心盯盘星城交易所与商业银行' }
+            : { gx: 26, gz: 37, label: '下午巡视商业步行街商铺与创客工坊' };
       } else if (flags.isGuardian || flags.isScholar) {
-        targetTile = { gx: 39, gz: 26, label: '上午前往市政广场巡查法案与街区动态' };
+        targetTile =
+          hour < 12
+            ? { gx: 39, gz: 26, label: '上午在市政广场巡查法案与街区治安' }
+            : { gx: 31, gz: 34, label: '下午巡游中央环岛与商业高街采风执勤' };
       } else if (flags.isFarmer) {
-        targetTile = { gx: 25, gz: 37, label: '前往商业高街烘焙区准备今日供应' };
+        targetTile = { gx: 25, gz: 39, label: '在商业高街烘焙区张罗餐饮供应' };
       } else if (flags.isRogue) {
-        targetTile = { gx: 27, gz: 41, label: '去商业街暗巷转转，打探商铺与仓库虚实' };
+        targetTile = { gx: 27, gz: 41, label: '在商业街暗巷转悠，打探商铺与仓库虚实' };
+      } else {
+        targetTile = { gx: 39, gz: 39, label: '在中央公园与市中心大道之间穿梭联络' };
       }
     }
     if (targetTile) {
