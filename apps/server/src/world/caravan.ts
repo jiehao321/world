@@ -36,7 +36,7 @@ import {
   type WorldRuntimeState,
 } from './types.js';
 
-const CARAVAN_NAMES = ['北境行商队', '金穗商旅', '霜岭马帮', '银松驼队'];
+const CARAVAN_NAMES = ['星城冷链特快', '环球精品商车', '金穗保供车队', '极地直达物流'];
 
 /** Computes the tick for the first caravan arrival (morning of Day `CARAVAN_FIRST_DAY`). */
 export function computeFirstCaravanTick(dt: number): number {
@@ -103,8 +103,8 @@ export function spawnWildernessCaravan(
 
   ctx.addChronicle({
     category: 'caravan',
-    title: `荒野商队「${caravan.name}」抵达大陆`,
-    detail: `第 ${worldTime.day} 天，${caravan.name} 驻扎于 (${caravan.gx}, ${caravan.gz})，携带稀缺物资与 ${caravan.buybackBudgetSilver} 银收购钱袋，将停留 ${CARAVAN_STAY_SECONDS} 秒。`,
+    title: `物流商车「${caravan.name}」抵达星城`,
+    detail: `第 ${worldTime.day} 天，${caravan.name} 停靠于 (${caravan.gx}, ${caravan.gz})，携带稀缺货品与 ${caravan.buybackBudgetSilver} 星元回购资金，将停留 ${CARAVAN_STAY_SECONDS} 秒。`,
     actorIds: [],
     x: caravan.x,
     z: caravan.z,
@@ -117,7 +117,7 @@ export function spawnWildernessCaravan(
         agent,
         {
           kind: 'caravan',
-          message: `荒野商队「${caravan.name}」已抵达 (${caravan.gx}, ${caravan.gz})，可前往 3.2 格内调用 caravan_trade 交易。`,
+          message: `物流商车「${caravan.name}」已停靠 (${caravan.gx}, ${caravan.gz})，可前往 3.2 格内调用 caravan_trade 交易。`,
         },
         { urgent: false },
       );
@@ -138,8 +138,8 @@ export function stepWildernessCaravans(ctx: WorldExtensionContext): void {
       state.dirty.markDelete('caravans', id);
       ctx.addChronicle({
         category: 'caravan',
-        title: `荒野商队「${caravan.name}」启程离开`,
-        detail: `第 ${worldTime.day} 天，${caravan.name} 结束贸易离开荒野，累计售货 ${caravan.totalSalesSilver} 银等值。`,
+        title: `物流商车「${caravan.name}」驶离星城`,
+        detail: `第 ${worldTime.day} 天，${caravan.name} 结束特卖驶离星城，累计售货 ${caravan.totalSalesSilver} 星元等值。`,
         actorIds: [],
         x: caravan.x,
         z: caravan.z,

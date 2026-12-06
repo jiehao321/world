@@ -252,16 +252,20 @@ export const AgentAppearanceSchema = z.object({
 });
 
 export const AgentPersonalitySchema = z.object({
-  archetype: z.string().trim().min(1).max(32).default('开拓者'),
+  archetype: z.string().trim().min(1).max(32).default('星城新居民'),
   temperament: z.string().trim().min(1).max(40).default('沉着务实，恩怨分明'),
-  traits: z.array(z.string().trim().min(1).max(20)).min(1).max(6).default(['谨慎', '守信']),
-  habits: z.array(z.string().trim().min(1).max(40)).min(1).max(5).default(['日落前生起篝火']),
+  traits: z.array(z.string().trim().min(1).max(20)).min(1).max(6).default(['务实', '守信']),
+  habits: z
+    .array(z.string().trim().min(1).max(40))
+    .min(1)
+    .max(5)
+    .default(['傍晚巡查街区暖炉与商铺']),
   backstory: z
     .string()
     .trim()
     .min(1)
     .max(300)
-    .default('独自踏入荒野，渴望建起属于自己的立足之地。'),
+    .default('怀揣梦想来到像素星城，准备在这座自主运转的都市闯出一番事业。'),
   rebelliousness: z.number().min(0).max(1).default(0.35),
   thinkIntervalSec: z.number().int().min(5).max(120).default(15),
 });
@@ -317,6 +321,15 @@ export const SendWhisperRequestSchema = z.object({
   text: z.string().trim().min(1).max(WHISPER_MAX_LENGTH),
 });
 export type SendWhisperRequest = z.infer<typeof SendWhisperRequestSchema>;
+
+export const VisitorChatRequestSchema = z.object({
+  visitorName: z.string().trim().min(1).max(20).default('星城访客'),
+  x: z.number().finite().min(-WORLD_HALF_EXTENT).max(WORLD_HALF_EXTENT),
+  z: z.number().finite().min(-WORLD_HALF_EXTENT).max(WORLD_HALF_EXTENT),
+  message: z.string().trim().min(1).max(120),
+  targetAgentId: z.string().trim().min(1).max(64).optional(),
+});
+export type VisitorChatRequest = z.infer<typeof VisitorChatRequestSchema>;
 
 export const ToggleSleepRequestSchema = z.object({
   ownerSecret: OwnerSecretSchema,
