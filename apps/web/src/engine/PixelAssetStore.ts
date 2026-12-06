@@ -113,11 +113,33 @@ export type PixelAssetKey =
   | 'car_orange_u'
   | 'car_orange_r'
   | 'car_orange_d'
-  // Special Urban Service & Transit Vehicles (v0.9.0)
+  // Special Urban Service & Transit Vehicles (v0.9.0 + v0.12.0 4-dir orthogonal fleet)
   | 'veh_police'
   | 'veh_ambulance'
   | 'veh_taxi'
   | 'veh_scooter'
+  | 'car_taxi_l'
+  | 'car_taxi_u'
+  | 'car_taxi_r'
+  | 'car_taxi_d'
+  | 'car_white_l'
+  | 'car_white_u'
+  | 'car_white_r'
+  | 'car_white_d'
+  | 'car_black_l'
+  | 'car_black_u'
+  | 'car_black_r'
+  | 'car_black_d'
+  | 'car_police_l'
+  | 'car_police_u'
+  | 'car_police_r'
+  | 'car_police_d'
+  | 'bus_mod_l'
+  | 'bus_mod_u'
+  | 'bus_mod_r'
+  | 'bus_mod_d'
+  // HD-2D Cutaway Interior Furniture Atlas (40 orthogonal pieces, v0.12.0)
+  | 'interior_atlas'
   // Animated 4-Direction 32x32 AI-Town Residents
   | 'char_folk';
 
@@ -310,7 +332,122 @@ const ASSET_URLS: Record<PixelAssetKey, string> = {
   veh_taxi: '/assets/modern/cars/veh_taxi.png',
   veh_scooter: '/assets/modern/cars/veh_delivery_scooter.png',
 
+  car_taxi_l: '/assets/modern/cars/car_taxi_l.png',
+  car_taxi_u: '/assets/modern/cars/car_taxi_u.png',
+  car_taxi_r: '/assets/modern/cars/car_taxi_r.png',
+  car_taxi_d: '/assets/modern/cars/car_taxi_d.png',
+  car_white_l: '/assets/modern/cars/car_white_l.png',
+  car_white_u: '/assets/modern/cars/car_white_u.png',
+  car_white_r: '/assets/modern/cars/car_white_r.png',
+  car_white_d: '/assets/modern/cars/car_white_d.png',
+  car_black_l: '/assets/modern/cars/car_black_l.png',
+  car_black_u: '/assets/modern/cars/car_black_u.png',
+  car_black_r: '/assets/modern/cars/car_black_r.png',
+  car_black_d: '/assets/modern/cars/car_black_d.png',
+  car_police_l: '/assets/modern/cars/car_police_l.png',
+  car_police_u: '/assets/modern/cars/car_police_u.png',
+  car_police_r: '/assets/modern/cars/car_police_r.png',
+  car_police_d: '/assets/modern/cars/car_police_d.png',
+  bus_mod_l: '/assets/modern/cars/bus_mod_l.png',
+  bus_mod_u: '/assets/modern/cars/bus_mod_u.png',
+  bus_mod_r: '/assets/modern/cars/bus_mod_r.png',
+  bus_mod_d: '/assets/modern/cars/bus_mod_d.png',
+
+  interior_atlas: '/assets/modern/interiors/interior_atlas.png',
+
   char_folk: '/assets/modern/chars/folk_32x32.png',
+};
+
+export type InteriorSpriteKey =
+  | 'bed_double'
+  | 'sofa_l'
+  | 'dining_set'
+  | 'kitchen_counter'
+  | 'fridge_steel'
+  | 'bookshelf_wide'
+  | 'tv_console'
+  | 'wardrobe_oak'
+  | 'study_desk'
+  | 'plant_monstera'
+  | 'floor_lamp'
+  | 'rug_woven'
+  | 'armchair_set'
+  | 'vanity_sink'
+  | 'island_bar'
+  | 'shoe_cabinet'
+  | 'bakery_counter'
+  | 'cafe_table'
+  | 'jazz_bar_counter'
+  | 'grand_piano'
+  | 'ramen_counter'
+  | 'diner_booth'
+  | 'grocery_shelf'
+  | 'drink_cooler'
+  | 'book_table'
+  | 'checkout_counter'
+  | 'flower_table'
+  | 'jukebox_palm'
+  | 'bank_counter'
+  | 'vault_door'
+  | 'trader_desk'
+  | 'conference_table'
+  | 'hospital_bed'
+  | 'pharmacy_cabinet'
+  | 'reception_desk'
+  | 'police_desk'
+  | 'gym_treadmill'
+  | 'gym_weights'
+  | 'library_table'
+  | 'cooler_filing';
+
+export interface SpriteSliceRect {
+  readonly sx: number;
+  readonly sy: number;
+  readonly sw: number;
+  readonly sh: number;
+}
+
+export const INTERIOR_SPRITE_RECTS: Record<InteriorSpriteKey, SpriteSliceRect> = {
+  bed_double: { sx: 8, sy: 8, sw: 88, sh: 92 },
+  sofa_l: { sx: 106, sy: 8, sw: 109, sh: 68 },
+  dining_set: { sx: 225, sy: 8, sw: 88, sh: 94 },
+  kitchen_counter: { sx: 323, sy: 8, sw: 108, sh: 60 },
+  fridge_steel: { sx: 441, sy: 8, sw: 50, sh: 102 },
+  bookshelf_wide: { sx: 501, sy: 8, sw: 99, sh: 94 },
+  tv_console: { sx: 610, sy: 8, sw: 88, sh: 84 },
+  wardrobe_oak: { sx: 708, sy: 8, sw: 70, sh: 104 },
+  study_desk: { sx: 788, sy: 8, sw: 88, sh: 96 },
+  plant_monstera: { sx: 886, sy: 8, sw: 70, sh: 88 },
+  floor_lamp: { sx: 966, sy: 8, sw: 32, sh: 88 },
+  rug_woven: { sx: 8, sy: 122, sw: 104, sh: 66 },
+  armchair_set: { sx: 122, sy: 122, sw: 102, sh: 65 },
+  vanity_sink: { sx: 234, sy: 122, sw: 50, sh: 100 },
+  island_bar: { sx: 294, sy: 122, sw: 96, sh: 78 },
+  shoe_cabinet: { sx: 400, sy: 122, sw: 73, sh: 90 },
+  bakery_counter: { sx: 483, sy: 122, sw: 146, sh: 89 },
+  cafe_table: { sx: 639, sy: 122, sw: 122, sh: 66 },
+  jazz_bar_counter: { sx: 771, sy: 122, sw: 114, sh: 122 },
+  grand_piano: { sx: 895, sy: 122, sw: 114, sh: 114 },
+  ramen_counter: { sx: 8, sy: 254, sw: 143, sh: 85 },
+  diner_booth: { sx: 161, sy: 254, sw: 127, sh: 97 },
+  grocery_shelf: { sx: 298, sy: 254, sw: 118, sh: 102 },
+  drink_cooler: { sx: 426, sy: 254, sw: 69, sh: 104 },
+  book_table: { sx: 505, sy: 254, sw: 108, sh: 86 },
+  checkout_counter: { sx: 623, sy: 254, sw: 122, sh: 90 },
+  flower_table: { sx: 755, sy: 254, sw: 106, sh: 110 },
+  jukebox_palm: { sx: 871, sy: 254, sw: 114, sh: 103 },
+  bank_counter: { sx: 8, sy: 374, sw: 131, sh: 91 },
+  vault_door: { sx: 149, sy: 374, sw: 100, sh: 101 },
+  trader_desk: { sx: 259, sy: 374, sw: 102, sh: 106 },
+  conference_table: { sx: 371, sy: 374, sw: 128, sh: 116 },
+  hospital_bed: { sx: 509, sy: 374, sw: 106, sh: 130 },
+  pharmacy_cabinet: { sx: 625, sy: 374, sw: 91, sh: 114 },
+  reception_desk: { sx: 726, sy: 374, sw: 122, sh: 84 },
+  police_desk: { sx: 858, sy: 374, sw: 111, sh: 102 },
+  gym_treadmill: { sx: 8, sy: 514, sw: 112, sh: 102 },
+  gym_weights: { sx: 130, sy: 514, sw: 123, sh: 88 },
+  library_table: { sx: 263, sy: 514, sw: 120, sh: 79 },
+  cooler_filing: { sx: 393, sy: 514, sw: 94, sh: 106 },
 };
 
 export type SpriteDirection = 'down' | 'left' | 'right' | 'up';

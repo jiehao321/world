@@ -1193,28 +1193,120 @@ export class WorldScene {
             (adjCrossN || adjCrossS || atRoundaboutCross)
           ) {
             if (imgCwH) gctx.drawImage(imgCwH, x + 2, y + 6, CELL - 4, CELL - 12);
+            // Crisp white stop bar + yellow tactile curb strip on approaching right-hand lane
+            gctx.fillStyle = '#f8fafc';
+            if ((adjCrossS || gz === 28) && gx <= 31) {
+              gctx.fillRect(x + 4, y + 2, CELL - 8, 3);
+            }
+            if ((adjCrossN || gz === 34) && gx >= 31) {
+              gctx.fillRect(x + 4, y + CELL - 5, CELL - 8, 3);
+            }
+            if (gx === 15 || gx === 47) {
+              gctx.fillRect(x + 4, y + 2, CELL - 8, 3);
+            } else if (gx === 16 || gx === 48) {
+              gctx.fillRect(x + 4, y + CELL - 5, CELL - 8, 3);
+            }
           } else if (
             !nearRoundabout &&
             (surf === 'road_h' || surf === 'bridge_h') &&
             (adjCrossW || adjCrossE || atRoundaboutCross)
           ) {
             if (imgCwV) gctx.drawImage(imgCwV, x + 6, y + 2, CELL - 12, CELL - 4);
+            gctx.fillStyle = '#f8fafc';
+            if ((adjCrossE || gx === 28) && gz >= 31) {
+              gctx.fillRect(x + 2, y + 4, 3, CELL - 8);
+            }
+            if ((adjCrossW || gx === 34) && gz <= 31) {
+              gctx.fillRect(x + CELL - 5, y + 4, 3, CELL - 8);
+            }
+            if (gz === 16 || gz === 48) {
+              gctx.fillRect(x + 2, y + 4, 3, CELL - 8);
+            } else if (gz === 15 || gz === 47) {
+              gctx.fillRect(x + CELL - 5, y + 4, 3, CELL - 8);
+            }
           } else if (!nearRoundabout && (surf === 'road_h' || surf === 'bridge_h')) {
             if (gz === 31) {
               // Double solid golden-amber center divider on 3-tile Grand Boulevard
               gctx.fillStyle = '#f5c43d';
               gctx.fillRect(x, y + Math.floor(CELL * 0.5) - 3, CELL, 2);
               gctx.fillRect(x, y + Math.floor(CELL * 0.5) + 1, CELL, 2);
+            } else if (gz === 30 || gz === 32) {
+              // Subtle dashed white lane edge stripe + directional road arrows every 9 tiles
+              gctx.fillStyle = 'rgba(241, 245, 249, 0.36)';
+              if (gz === 30) gctx.fillRect(x + 10, y + CELL - 2, 16, 1.5);
+              else gctx.fillRect(x + 10, y + 1, 16, 1.5);
+              if (
+                gx % 9 === 4 &&
+                gx > 5 &&
+                gx < 58 &&
+                Math.abs(gx - 15.5) > 2 &&
+                Math.abs(gx - 47.5) > 2
+              ) {
+                const dirR = gz === 32;
+                gctx.fillStyle = 'rgba(241, 245, 249, 0.55)';
+                const ay = y + Math.floor(CELL * 0.5);
+                gctx.fillRect(x + 10, ay - 1.5, 16, 3);
+                gctx.beginPath();
+                if (dirR) {
+                  gctx.moveTo(x + 31, ay);
+                  gctx.lineTo(x + 24, ay - 5);
+                  gctx.lineTo(x + 24, ay + 5);
+                } else {
+                  gctx.moveTo(x + 5, ay);
+                  gctx.lineTo(x + 12, ay - 5);
+                  gctx.lineTo(x + 12, ay + 5);
+                }
+                gctx.closePath();
+                gctx.fill();
+              }
             } else if (gz === 15 || gz === 47) {
               // Dashed yellow divider between the 2 lanes of Inner Ring Road
               gctx.fillStyle = '#facc15';
               gctx.fillRect(x + 8, y + CELL - 2, 20, 2);
+            }
+            // Cast-iron manhole covers & storm drain grates for authentic urban asphalt texture
+            if ((gx * 13 + gz * 7) % 17 === 0 && surf === 'road_h') {
+              gctx.fillStyle = '#333942';
+              gctx.beginPath();
+              gctx.arc(x + 20, y + 20, 5.5, 0, Math.PI * 2);
+              gctx.fill();
+              gctx.strokeStyle = '#64748b';
+              gctx.lineWidth = 1;
+              gctx.stroke();
             }
           } else if (!nearRoundabout && (surf === 'road_v' || surf === 'bridge_v')) {
             if (gx === 31) {
               gctx.fillStyle = '#f5c43d';
               gctx.fillRect(x + Math.floor(CELL * 0.5) - 3, y, 2, CELL);
               gctx.fillRect(x + Math.floor(CELL * 0.5) + 1, y, 2, CELL);
+            } else if (gx === 30 || gx === 32) {
+              gctx.fillStyle = 'rgba(241, 245, 249, 0.36)';
+              if (gx === 30) gctx.fillRect(x + CELL - 2, y + 10, 1.5, 16);
+              else gctx.fillRect(x + 1, y + 10, 1.5, 16);
+              if (
+                gz % 9 === 4 &&
+                gz > 5 &&
+                gz < 58 &&
+                Math.abs(gz - 15.5) > 2 &&
+                Math.abs(gz - 47.5) > 2
+              ) {
+                const dirD = gx === 30;
+                gctx.fillStyle = 'rgba(241, 245, 249, 0.55)';
+                const ax = x + Math.floor(CELL * 0.5);
+                gctx.fillRect(ax - 1.5, y + 10, 3, 16);
+                gctx.beginPath();
+                if (dirD) {
+                  gctx.moveTo(ax, y + 31);
+                  gctx.lineTo(ax - 5, y + 24);
+                  gctx.lineTo(ax + 5, y + 24);
+                } else {
+                  gctx.moveTo(ax, y + 5);
+                  gctx.lineTo(ax - 5, y + 12);
+                  gctx.lineTo(ax + 5, y + 12);
+                }
+                gctx.closePath();
+                gctx.fill();
+              }
             } else if (gx === 15 || gx === 47) {
               gctx.fillStyle = '#facc15';
               gctx.fillRect(x + CELL - 2, y + 8, 2, 20);
@@ -1316,6 +1408,31 @@ export class WorldScene {
       gctx.strokeStyle = '#d6ccbc';
       gctx.lineWidth = 2;
       gctx.stroke();
+
+      // Painted curbside Yellow Transit Bus Bays in front of all 4 Bus Stop Shelters!
+      const busBays: ReadonlyArray<{ gx: number; gz: number }> = [
+        { gx: 25.8, gz: 32.35 },
+        { gx: 36.8, gz: 30.62 },
+        { gx: 23.5, gz: 15.46 },
+        { gx: 39.5, gz: 48.54 },
+      ];
+      gctx.save();
+      gctx.strokeStyle = 'rgba(250, 204, 21, 0.78)';
+      gctx.lineWidth = 2;
+      gctx.setLineDash([7, 5]);
+      gctx.font = 'bold 9px monospace';
+      gctx.textAlign = 'center';
+      gctx.textBaseline = 'middle';
+      for (const bay of busBays) {
+        const bx = bay.gx * CELL - 42;
+        const by = bay.gz * CELL - 13;
+        gctx.fillStyle = 'rgba(250, 204, 21, 0.08)';
+        gctx.fillRect(bx, by, 84, 26);
+        gctx.strokeRect(bx, by, 84, 26);
+        gctx.fillStyle = 'rgba(250, 204, 21, 0.72)';
+        gctx.fillText('BUS BAY', bay.gx * CELL, bay.gz * CELL);
+      }
+      gctx.restore();
     }
 
     // Pass 2: Crisp Ground-Flat Landmarks (Central Traffic Roundabout, Soccer Field, Basketball Court, Helipad!)
@@ -1524,6 +1641,23 @@ export class WorldScene {
     this.emitTelemetry(false, dt);
   };
 
+  private getTrafficSignalPhases(): {
+    ew: 'green' | 'amber' | 'red';
+    ns: 'green' | 'amber' | 'red';
+  } {
+    const cycle = ((this.elapsedSec % 22) + 22) % 22;
+    if (cycle < 9.0) {
+      return { ew: 'green', ns: 'red' };
+    }
+    if (cycle < 11.0) {
+      return { ew: 'amber', ns: 'red' };
+    }
+    if (cycle < 20.0) {
+      return { ew: 'red', ns: 'green' };
+    }
+    return { ew: 'red', ns: 'amber' };
+  }
+
   private stepSimulation(dt: number): void {
     // 1. Keyboard input: move Playable Pixel Visitor when active, or pan camera in observer mode
     let moveX = 0;
@@ -1636,11 +1770,42 @@ export class WorldScene {
       }
     }
 
-    // 3. Pedestrian-Yielding City Buses & Colored Sedans (smoothly brake for crossing citizens, visitor & cars ahead!)
+    // 3. Synchronized Traffic Signals, Roundabout Yielding, Bus Stop Dwelling & Inertial Vehicle Physics!
     if (this.cityLayout) {
+      const sig = this.getTrafficSignalPhases();
+      const busStops: ReadonlyArray<{
+        id: string;
+        gx: number;
+        gz: number;
+        dir: 'l' | 'r';
+      }> = [
+        { id: 'bs_w', gx: 25.8, gz: 32.3, dir: 'r' },
+        { id: 'bs_e', gx: 36.8, gz: 30.7, dir: 'l' },
+        { id: 'bs_rn', gx: 23.5, gz: 15.48, dir: 'l' },
+        { id: 'bs_rs', gx: 39.5, gz: 48.52, dir: 'r' },
+      ];
+
       for (const car of this.cityLayout.vehicles) {
-        const fwdX = car.dir === 'r' ? 1 : car.dir === 'l' ? -1 : 0;
-        const fwdZ = car.dir === 'd' ? 1 : car.dir === 'u' ? -1 : 0;
+        const isBus = car.kind === 'bus' || car.kind === 'bus_mod';
+
+        // Active curbside bus stop dwell countdown
+        if (car.dwellTimer > 0) {
+          car.dwellTimer = Math.max(0, car.dwellTimer - dt);
+          car.speed = Math.max(0, car.speed - 9.5 * dt);
+          car.braking = true;
+          car.turnSignal = 'hazard';
+          if (car.dwellTimer > 0) continue;
+        }
+
+        const maxSeg = car.wrapAtEnd ? Math.max(1, car.loop.length - 1) : car.loop.length;
+        const a = car.loop[car.segIndex % maxSeg]!;
+        const b = car.loop[(car.segIndex + 1) % car.loop.length]!;
+        const segDx = b.gx - a.gx;
+        const segDz = b.gz - a.gz;
+        const segLen = Math.max(0.001, Math.hypot(segDx, segDz));
+        const fwdX = segDx / segLen;
+        const fwdZ = segDz / segLen;
+
         const isInBrakingCone = (
           tx: number,
           tz: number,
@@ -1651,43 +1816,159 @@ export class WorldScene {
           const rz = tz - car.gz;
           const ahead = rx * fwdX + rz * fwdZ;
           const side = Math.abs(rx * fwdZ - rz * fwdX);
-          return ahead > 0.25 && ahead <= maxAhead && side <= lateral;
+          return ahead > 0.35 && ahead <= maxAhead && side <= lateral;
         };
 
-        let shouldBrake = false;
-        const pedAhead = car.kind === 'bus' ? 2.1 : 1.7;
-        for (const rec of this.agents.values()) {
-          if (rec.data.status !== 'awake') continue;
-          if (isInBrakingCone(rec.curGx, rec.curGz, pedAhead, 0.95)) {
-            shouldBrake = true;
-            break;
+        let shouldStop = false;
+        let cruiseFactor = 1.0;
+
+        // (a) Slow slightly inside roundabout curves & ring road corners for realistic cornering
+        const distRoundabout = Math.hypot(car.gx - 31.5, car.gz - 31.5);
+        if (distRoundabout < 2.55) {
+          cruiseFactor = 0.78;
+        }
+
+        // (b) Synchronized 4-Way Ring × Boulevard Traffic Light Stop-Line Obedience!
+        const axisSignal = car.dir === 'l' || car.dir === 'r' ? sig.ew : sig.ns;
+        if (axisSignal !== 'green') {
+          const checkStopLine = (
+            pos: number,
+            linePos: number,
+            movingPositive: boolean,
+          ): boolean => {
+            const distToLine = movingPositive ? linePos - pos : pos - linePos;
+            return distToLine >= 0.15 && distToLine <= 1.85;
+          };
+          const onEW =
+            Math.abs(car.gz - 31.5) < 1.6 ||
+            Math.abs(car.gz - 16.0) < 1.2 ||
+            Math.abs(car.gz - 48.0) < 1.2;
+          const onNS =
+            Math.abs(car.gx - 31.5) < 1.6 ||
+            Math.abs(car.gx - 16.0) < 1.2 ||
+            Math.abs(car.gx - 48.0) < 1.2;
+          if (car.dir === 'r' && onEW) {
+            if (checkStopLine(car.gx, 14.15, true) || checkStopLine(car.gx, 46.15, true)) {
+              shouldStop = true;
+            }
+          } else if (car.dir === 'l' && onEW) {
+            if (checkStopLine(car.gx, 17.85, false) || checkStopLine(car.gx, 49.85, false)) {
+              shouldStop = true;
+            }
+          } else if (car.dir === 'd' && onNS) {
+            if (checkStopLine(car.gz, 14.15, true) || checkStopLine(car.gz, 46.15, true)) {
+              shouldStop = true;
+            }
+          } else if (car.dir === 'u' && onNS) {
+            if (checkStopLine(car.gz, 17.85, false) || checkStopLine(car.gz, 49.85, false)) {
+              shouldStop = true;
+            }
           }
         }
-        if (!shouldBrake && this.visitorActive) {
-          if (isInBrakingCone(this.visitorGx, this.visitorGz, pedAhead, 0.95)) {
-            shouldBrake = true;
+
+        // (c) Roundabout Entry Yield: yield to cars already circulating inside the roundabout!
+        if (!shouldStop && distRoundabout >= 2.35 && distRoundabout <= 3.75) {
+          const toCenterDot = (31.5 - car.gx) * fwdX + (31.5 - car.gz) * fwdZ;
+          if (toCenterDot > 0.6) {
+            for (const other of this.cityLayout.vehicles) {
+              if (other.id === car.id) continue;
+              const od = Math.hypot(other.gx - 31.5, other.gz - 31.5);
+              if (od < 2.45 && Math.hypot(other.gx - car.gx, other.gz - car.gz) < 2.75) {
+                shouldStop = true;
+                break;
+              }
+            }
           }
         }
-        if (!shouldBrake) {
+
+        // (d) Crosswalk & Street Pedestrian Yielding (outdoor citizens + playable visitor)
+        const pedAhead = isBus ? 2.55 : 1.95;
+        if (!shouldStop) {
+          for (const rec of this.agents.values()) {
+            if (rec.data.status !== 'awake' || rec.data.insideBuildingId) continue;
+            if (isInBrakingCone(rec.curGx, rec.curGz, pedAhead, 0.92)) {
+              shouldStop = true;
+              break;
+            }
+          }
+        }
+        if (!shouldStop && this.visitorActive) {
+          if (isInBrakingCone(this.visitorGx, this.visitorGz, pedAhead, 0.92)) {
+            shouldStop = true;
+          }
+        }
+
+        // (e) Safe Vehicle-Ahead Following Distance (prevents bumper-to-bumper overlap!)
+        const carAheadDist = isBus ? 2.85 : 2.3;
+        if (!shouldStop) {
           for (const other of this.cityLayout.vehicles) {
             if (other.id === car.id) continue;
-            if (isInBrakingCone(other.gx, other.gz, 2.2, 0.7)) {
-              shouldBrake = true;
+            if (isInBrakingCone(other.gx, other.gz, carAheadDist, 0.68)) {
+              shouldStop = true;
               break;
             }
           }
         }
 
-        car.braking = shouldBrake;
-        if (shouldBrake) continue;
+        // (f) Transit Bus Curbside Stop Detection (`3.0s` passenger boarding dwell)
+        if (isBus && !shouldStop) {
+          for (const stop of busStops) {
+            if (stop.dir !== car.dir) continue;
+            const dStop = Math.hypot(car.gx - stop.gx, car.gz - stop.gz);
+            if (dStop > 2.8 && car.lastStopId === stop.id) {
+              car.lastStopId = null;
+            } else if (dStop <= 0.45 && car.lastStopId !== stop.id) {
+              car.lastStopId = stop.id;
+              car.dwellTimer = 3.0;
+              shouldStop = true;
+              break;
+            } else if (dStop <= 1.9 && car.lastStopId !== stop.id) {
+              cruiseFactor = Math.min(cruiseFactor, 0.45);
+            }
+          }
+        }
 
-        const a = car.loop[car.segIndex]!;
-        const b = car.loop[(car.segIndex + 1) % car.loop.length]!;
-        const segLen = Math.max(0.001, Math.hypot(b.gx - a.gx, b.gz - a.gz));
+        // Smooth acceleration & braking inertia
+        const targetSpeed = shouldStop ? 0 : car.maxSpeed * cruiseFactor;
+        if (car.speed > targetSpeed) {
+          car.speed = Math.max(targetSpeed, car.speed - 8.8 * dt);
+          car.braking = shouldStop || car.speed - targetSpeed > 0.35;
+        } else {
+          car.speed = Math.min(targetSpeed, car.speed + 4.4 * dt);
+          car.braking = false;
+        }
+
+        // Infer realistic amber turn signal when entering/exiting roundabout or Ring corners
+        if (car.dwellTimer > 0) {
+          car.turnSignal = 'hazard';
+        } else if (distRoundabout < 2.35) {
+          car.turnSignal = distRoundabout > 2.05 ? 'right' : 'left';
+        } else {
+          const nextSegIdx = (car.segIndex + 1) % maxSeg;
+          const na = car.loop[nextSegIdx]!;
+          const nb = car.loop[(nextSegIdx + 1) % car.loop.length]!;
+          const cross = fwdX * (nb.gz - na.gz) - fwdZ * (nb.gx - na.gx);
+          const remDist = (1 - car.segT) * segLen;
+          if (remDist < 2.4 && Math.abs(cross) > 0.22) {
+            car.turnSignal = cross > 0 ? 'right' : 'left';
+          } else {
+            car.turnSignal = null;
+          }
+        }
+
+        if (car.speed <= 0.01) continue;
+
         car.segT += (car.speed * dt) / segLen;
         while (car.segT >= 1) {
           car.segT -= 1;
-          car.segIndex = (car.segIndex + 1) % car.loop.length;
+          car.segIndex += 1;
+          if (car.wrapAtEnd && car.segIndex >= car.loop.length - 1) {
+            car.segIndex = 0;
+            car.segT = 0;
+            car.lastStopId = null;
+            break;
+          }
+          car.segIndex %= car.loop.length;
         }
         const curA = car.loop[car.segIndex]!;
         const curB = car.loop[(car.segIndex + 1) % car.loop.length]!;
@@ -2006,10 +2287,11 @@ export class WorldScene {
             color: 'rgba(255, 218, 128, 0.34)',
           });
         }
+        const isParkedCar = prop.asset.startsWith('car_') || prop.asset.startsWith('veh_');
         const isTreeOrTall =
           prop.asset.startsWith('t_') ||
           prop.asset.startsWith('p_truck') ||
-          prop.asset.startsWith('veh_') ||
+          isParkedCar ||
           prop.asset === 'p_lamp' ||
           prop.asset === 'p_statue_angel' ||
           prop.asset === 'p_statue_civic' ||
@@ -2030,7 +2312,7 @@ export class WorldScene {
               c.ellipse(
                 wx + sunDx * 0.32,
                 wy + sunDy * 0.22 - 2,
-                Math.max(8, dw * 0.36),
+                Math.max(8, dw * 0.38),
                 Math.max(4, dw * 0.16),
                 0,
                 0,
@@ -2039,6 +2321,43 @@ export class WorldScene {
               c.fill();
             }
             c.drawImage(img, drawX, drawY, dw, dh);
+            // Live Red / Amber / Green LED Signal Head Overlay on Intersection Traffic Lights!
+            if (prop.asset === 'p_traffic_light') {
+              const sig = this.getTrafficSignalPhases();
+              // Alternate axis display by corner so drivers see both E-W & N-S signal heads clearly
+              const showEW =
+                prop.id.endsWith('_1') ||
+                prop.id.endsWith('_4') ||
+                prop.id.includes('_rw_') ||
+                prop.id.includes('_re_');
+              const active = showEW ? sig.ew : sig.ns;
+              const hx = Math.round(wx - 4);
+              const hy = Math.round(drawY + 3);
+              c.fillStyle = '#0f172a';
+              c.fillRect(hx, hy, 8, 18);
+              c.strokeStyle = '#475569';
+              c.lineWidth = 1;
+              c.strokeRect(hx, hy, 8, 18);
+              // Red / Amber / Green LEDs
+              c.fillStyle = active === 'red' ? '#ef4444' : '#451a1a';
+              c.fillRect(hx + 2, hy + 2, 4, 4);
+              c.fillStyle = active === 'amber' ? '#facc15' : '#423613';
+              c.fillRect(hx + 2, hy + 7, 4, 4);
+              c.fillStyle = active === 'green' ? '#22c55e' : '#133a23';
+              c.fillRect(hx + 2, hy + 12, 4, 4);
+              // Soft additive LED halo around active lamp
+              const glowY = active === 'red' ? hy + 4 : active === 'amber' ? hy + 9 : hy + 14;
+              const glowCol =
+                active === 'red'
+                  ? 'rgba(239, 68, 68, 0.42)'
+                  : active === 'amber'
+                    ? 'rgba(250, 204, 21, 0.42)'
+                    : 'rgba(34, 197, 94, 0.42)';
+              c.fillStyle = glowCol;
+              c.beginPath();
+              c.arc(hx + 4, glowY, 6.5, 0, Math.PI * 2);
+              c.fill();
+            }
             // Animated water jet sparkles on park fountains!
             if (prop.asset === 'p_fountain_1') {
               const spray = Math.sin(this.elapsedSec * 5.2 + prop.gx) * 2;
@@ -2051,7 +2370,8 @@ export class WorldScene {
         });
       }
 
-      // 4c. Smoothly Cruising Yellow City Buses & Colored Pixel Sedans!
+      // 4c. Authentic Human-Scale HD-2D Orthogonal City Buses, Taxis, Cruisers, SUVs & Sedans!
+      const blinkOn = Math.floor(this.elapsedSec * 3.6) % 2 === 0;
       for (const car of layout.vehicles) {
         const wx = car.gx * CELL;
         const wy = car.gz * CELL;
@@ -2059,26 +2379,49 @@ export class WorldScene {
         const key: PixelAssetKey =
           car.kind === 'bus'
             ? (`bus_${car.dir}` as PixelAssetKey)
-            : (`car_${car.kind}_${car.dir}` as PixelAssetKey);
+            : car.kind === 'bus_mod'
+              ? (`bus_mod_${car.dir}` as PixelAssetKey)
+              : (`car_${car.kind}_${car.dir}` as PixelAssetKey);
         const img = this.assets.get(key);
         if (!img) continue;
-        const scale = car.kind === 'bus' ? 0.64 : 0.72;
+        const scale =
+          car.kind === 'bus'
+            ? 0.8
+            : car.kind === 'bus_mod'
+              ? 1.06
+              : car.kind === 'taxi' ||
+                  car.kind === 'white' ||
+                  car.kind === 'black' ||
+                  car.kind === 'police'
+                ? 1.04
+                : 0.92;
         const dw = Math.round(img.width * scale);
         const dh = Math.round(img.height * scale);
-        nightLights.push({ wx, wy, r: 42, color: 'rgba(254, 240, 138, 0.24)' });
+        const isBus = car.kind === 'bus' || car.kind === 'bus_mod';
+        nightLights.push({ wx, wy, r: isBus ? 54 : 46, color: 'rgba(254, 240, 138, 0.26)' });
         drawables.push({
-          depth: wy + dh * 0.5,
+          depth: wy + dh * 0.48,
           draw: (c) => {
-            c.fillStyle = 'rgba(9, 16, 30, 0.32)';
+            // Ground contact shadow beneath chassis
+            c.fillStyle = 'rgba(9, 16, 30, 0.36)';
             c.beginPath();
-            c.ellipse(wx + sunDx * 0.12, wy + dh * 0.36, dw * 0.44, 4.5, 0, 0, Math.PI * 2);
+            c.ellipse(
+              wx + sunDx * 0.1,
+              wy + (car.dir === 'l' || car.dir === 'r' ? dh * 0.38 : dh * 0.08),
+              dw * 0.46,
+              car.dir === 'l' || car.dir === 'r' ? 5.5 : dh * 0.44,
+              0,
+              0,
+              Math.PI * 2,
+            );
             c.fill();
-            // Warm directional headlight beam cone at dusk/night!
+
+            // Warm dual headlight beams at dusk/night!
             if (phase === 'night' || phase === 'dusk') {
               c.save();
               c.globalCompositeOperation = 'lighter';
-              c.globalAlpha = phase === 'night' ? 0.36 : 0.18;
-              const beamLen = car.kind === 'bus' ? 54 : 44;
+              c.globalAlpha = phase === 'night' ? 0.38 : 0.2;
+              const beamLen = isBus ? 64 : 50;
               const dirVec =
                 car.dir === 'r'
                   ? { dx: 1, dy: 0 }
@@ -2087,35 +2430,71 @@ export class WorldScene {
                     : car.dir === 'd'
                       ? { dx: 0, dy: 1 }
                       : { dx: 0, dy: -1 };
-              const hx = wx + dirVec.dx * dw * 0.42;
-              const hy = wy + dirVec.dy * dh * 0.42;
+              const hx = wx + dirVec.dx * dw * 0.44;
+              const hy = wy + dirVec.dy * dh * 0.44;
               const tx = hx + dirVec.dx * beamLen;
               const ty = hy + dirVec.dy * beamLen;
               const grad = c.createLinearGradient(hx, hy, tx, ty);
-              grad.addColorStop(0, 'rgba(254, 240, 138, 0.9)');
-              grad.addColorStop(1, 'rgba(254, 240, 138, 0)');
+              grad.addColorStop(0, 'rgba(254, 243, 199, 0.92)');
+              grad.addColorStop(1, 'rgba(254, 243, 199, 0)');
               c.fillStyle = grad;
               c.beginPath();
-              c.moveTo(hx - dirVec.dy * 5, hy + dirVec.dx * 5);
-              c.lineTo(hx + dirVec.dy * 5, hy - dirVec.dx * 5);
-              c.lineTo(tx + dirVec.dy * 18, ty - dirVec.dx * 18);
-              c.lineTo(tx - dirVec.dy * 18, ty + dirVec.dx * 18);
+              c.moveTo(hx - dirVec.dy * 7, hy + dirVec.dx * 7);
+              c.lineTo(hx + dirVec.dy * 7, hy - dirVec.dx * 7);
+              c.lineTo(tx + dirVec.dy * 20, ty - dirVec.dx * 20);
+              c.lineTo(tx - dirVec.dy * 20, ty + dirVec.dx * 20);
               c.closePath();
               c.fill();
               c.restore();
             }
+
             c.drawImage(img, Math.round(wx - dw * 0.5), Math.round(wy - dh * 0.5), dw, dh);
-            // Glowing red brake taillights when politely yielding for a crossing pedestrian or vehicle!
+
+            // Subtle patrolling roof beacon on Police Cruisers
+            if (car.kind === 'police') {
+              const pulse = Math.floor(this.elapsedSec * 5) % 2 === 0;
+              c.fillStyle = pulse ? 'rgba(59, 130, 246, 0.65)' : 'rgba(239, 68, 68, 0.65)';
+              c.beginPath();
+              c.arc(wx, wy - 2, 4.2, 0, Math.PI * 2);
+              c.fill();
+            }
+
+            // Glowing dual red brake taillights when decelerating or waiting at red signal!
             if (car.braking) {
-              const bx = car.dir === 'r' ? wx - dw * 0.45 : car.dir === 'l' ? wx + dw * 0.45 : wx;
-              const by = car.dir === 'd' ? wy - dh * 0.44 : car.dir === 'u' ? wy + dh * 0.44 : wy;
+              const bx = car.dir === 'r' ? wx - dw * 0.46 : car.dir === 'l' ? wx + dw * 0.46 : wx;
+              const by = car.dir === 'd' ? wy - dh * 0.46 : car.dir === 'u' ? wy + dh * 0.46 : wy;
+              c.fillStyle = 'rgba(239, 68, 68, 0.35)';
+              c.beginPath();
+              c.arc(bx, by, 7, 0, Math.PI * 2);
+              c.fill();
               c.fillStyle = '#ef4444';
               if (car.dir === 'r' || car.dir === 'l') {
-                c.fillRect(Math.round(bx - 1.5), Math.round(by - 5), 3, 3);
-                c.fillRect(Math.round(bx - 1.5), Math.round(by + 2), 3, 3);
+                c.fillRect(Math.round(bx - 1.5), Math.round(by - 6), 3, 3.5);
+                c.fillRect(Math.round(bx - 1.5), Math.round(by + 2.5), 3, 3.5);
               } else {
-                c.fillRect(Math.round(bx - 5), Math.round(by - 1.5), 3, 3);
-                c.fillRect(Math.round(bx + 2), Math.round(by - 1.5), 3, 3);
+                c.fillRect(Math.round(bx - 6), Math.round(by - 1.5), 3.5, 3);
+                c.fillRect(Math.round(bx + 2.5), Math.round(by - 1.5), 3.5, 3);
+              }
+            }
+
+            // Blinking amber turn indicators / bus stop boarding hazard lights!
+            if (car.turnSignal && blinkOn) {
+              c.fillStyle = '#fbbf24';
+              const fx = car.dir === 'r' ? wx + dw * 0.44 : car.dir === 'l' ? wx - dw * 0.44 : wx;
+              const fy = car.dir === 'd' ? wy + dh * 0.44 : car.dir === 'u' ? wy - dh * 0.44 : wy;
+              const drawLamp = (lx: number, ly: number): void => {
+                c.fillRect(Math.round(lx - 1.5), Math.round(ly - 1.5), 3.2, 3.2);
+              };
+              if (car.dir === 'r' || car.dir === 'l') {
+                const leftY = car.dir === 'r' ? fy - 6 : fy + 6;
+                const rightY = car.dir === 'r' ? fy + 6 : fy - 6;
+                if (car.turnSignal === 'left' || car.turnSignal === 'hazard') drawLamp(fx, leftY);
+                if (car.turnSignal === 'right' || car.turnSignal === 'hazard') drawLamp(fx, rightY);
+              } else {
+                const leftX = car.dir === 'd' ? fx + 6 : fx - 6;
+                const rightX = car.dir === 'd' ? fx - 6 : fx + 6;
+                if (car.turnSignal === 'left' || car.turnSignal === 'hazard') drawLamp(leftX, fy);
+                if (car.turnSignal === 'right' || car.turnSignal === 'hazard') drawLamp(rightX, fy);
               }
             }
           },
