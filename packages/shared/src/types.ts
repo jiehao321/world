@@ -590,6 +590,10 @@ export interface PublicAgentSummary {
   respawnSecondsLeft: number;
   deaths: number;
   kills: number;
+  occupation?: string;
+  workBuildingId?: string | null;
+  homeBuildingId?: string | null;
+  insideBuildingId?: string | null;
 }
 
 /**
@@ -927,6 +931,10 @@ export interface CityLeaderboardEntry {
   civicTitle: string;
   influenceScore: number;
   wanted: boolean;
+  occupation?: string;
+  workBuildingId?: string | null;
+  homeBuildingId?: string | null;
+  insideBuildingId?: string | null;
 }
 
 export interface CityDistrictHeat {

@@ -328,6 +328,8 @@ export const VisitorChatRequestSchema = z.object({
   z: z.number().finite().min(-WORLD_HALF_EXTENT).max(WORLD_HALF_EXTENT),
   message: z.string().trim().min(1).max(120),
   targetAgentId: z.string().trim().min(1).max(64).optional(),
+  buildingId: z.string().trim().min(1).max(80).optional(),
+  buildingName: z.string().trim().min(1).max(40).optional(),
 });
 export type VisitorChatRequest = z.infer<typeof VisitorChatRequestSchema>;
 

@@ -3,6 +3,8 @@ import {
   TILE_SIZE,
   WANTED_REPUTATION_THRESHOLD,
   WORLD_HALF_EXTENT,
+  parseDynamicStructureId,
+  synthesizeLiveStructureBuildingSpec,
   type BlueprintId,
   type CaravanEntity,
   type CombatEffect,
@@ -1400,10 +1402,15 @@ export class WorldScene {
       if (hit) {
         if (hit.kind === 'building') {
           const b = this.cityLayout?.buildings.find((item) => item.id === hit.id);
-          const linkedId = hit.linkedStructureId ?? null;
-          if (this.visitorActive && b?.doorTile) {
-            const doorX = b.doorTile.gx + 0.5;
-            const doorZ = b.doorTile.gz + 0.5;
+          const dynId = parseDynamicStructureId(hit.id);
+          const dynStruct = dynId ? this.structures.get(dynId) : undefined;
+          const doorTile =
+            b?.doorTile ??
+            (dynStruct ? synthesizeLiveStructureBuildingSpec(dynStruct).doorTile : undefined);
+          const linkedId = hit.linkedStructureId ?? dynId ?? null;
+          if (this.visitorActive && doorTile) {
+            const doorX = doorTile.gx + 0.5;
+            const doorZ = doorTile.gz + 0.5;
             const distToDoor = Math.hypot(doorX - this.visitorGx, doorZ - this.visitorGz);
             if (distToDoor <= 1.8) {
               this.pendingEnterBuilding = null;
@@ -1870,7 +1877,18 @@ export class WorldScene {
         }
       }
 
-      // 4a. Hand-Crafted 6-District Masterplan Buildings (ALL 48 buildings clickable to enter 2.5D interiors!)
+      // Count live indoor citizens per building ID so rooftops & windows reflect real human occupancy!
+      const indoorOccupancy = new Map<string, string[]>();
+      for (const rec of this.agents.values()) {
+        if (rec.data.status === 'dead' || rec.data.status === 'soul') continue;
+        const bId = rec.data.insideBuildingId;
+        if (!bId) continue;
+        const arr = indoorOccupancy.get(bId);
+        if (arr) arr.push(rec.data.id);
+        else indoorOccupancy.set(bId, [rec.data.id]);
+      }
+
+      // 4a. Hand-Crafted 6-District Masterplan Buildings (ALL 49 buildings clickable to enter 2.5D interiors!)
       for (const b of layout.buildings) {
         const wx = b.gx * CELL;
         const wy = b.gz * CELL;
@@ -1882,6 +1900,7 @@ export class WorldScene {
         const drawX = Math.round(wx - dw * 0.5);
         const drawY = Math.round(wy - dh);
         const linkedStructureId = fusedStructureByBuildingId.get(b.id) ?? null;
+        const occCount = indoorOccupancy.get(b.id)?.length ?? 0;
         const isHoveredB =
           this.hoveredEntity?.kind === 'building' && this.hoveredEntity.id === b.id;
         const isSelectedB =
@@ -1896,21 +1915,29 @@ export class WorldScene {
           depth: wy,
         });
 
-        if (b.warmGlow) {
+        if (b.warmGlow || occCount > 0) {
           nightLights.push({
             wx,
             wy: wy - dh * 0.22,
-            r: Math.max(70, dw * 0.65),
-            color: 'rgba(255, 204, 112, 0.24)',
+            r: Math.max(70, dw * (occCount > 0 ? 0.78 : 0.65)),
+            color: occCount > 0 ? 'rgba(255, 214, 102, 0.34)' : 'rgba(255, 204, 112, 0.24)',
           });
         }
         if (isHoveredB || isSelectedB) {
           rooftopSigns.push({
             wx,
             wy: drawY - 4,
-            text: `▶ 进入 · ${b.name ?? b.label ?? '星城建筑'}`,
+            text: `▶ 进入 · ${b.name ?? b.label ?? '星城建筑'}${occCount > 0 ? ` (${occCount}人在内)` : ''}`,
             color: '#fde047',
             priority: 0,
+          });
+        } else if (occCount > 0 && this.zoom >= 0.58) {
+          rooftopSigns.push({
+            wx,
+            wy: drawY - 4,
+            text: `${b.label ?? b.name ?? '民居'} · ${occCount}人在内`,
+            color: b.labelColor ?? '#fef08a',
+            priority: 1,
           });
         } else if (b.label && this.zoom >= 0.65) {
           rooftopSigns.push({
@@ -1921,7 +1948,8 @@ export class WorldScene {
             priority: 2,
           });
         }
-        const emImg = emissiveAlpha > 0 ? this.assets.getEmissive(b.asset) : null;
+        const effectiveEmissive = occCount > 0 ? Math.max(emissiveAlpha, 0.28) : emissiveAlpha;
+        const emImg = effectiveEmissive > 0 ? this.assets.getEmissive(b.asset) : null;
         drawables.push({
           depth: wy,
           draw: (c) => {
@@ -1946,11 +1974,11 @@ export class WorldScene {
 
             c.drawImage(img, drawX, drawY, dw, dh);
 
-            // True per-building HD-2D night emissive window & storefront glow!
-            if (emImg && emissiveAlpha > 0) {
+            // True per-building HD-2D night/occupied emissive window & storefront glow!
+            if (emImg && effectiveEmissive > 0) {
               c.save();
               c.globalCompositeOperation = 'lighter';
-              c.globalAlpha = emissiveAlpha;
+              c.globalAlpha = effectiveEmissive;
               c.drawImage(emImg, drawX, drawY, dw, dh);
               c.restore();
             }
@@ -2102,9 +2130,14 @@ export class WorldScene {
       const wy = (s.gz + 0.85) * CELL;
       if (!inView(wx, wy)) continue;
 
+      const dynSpec = synthesizeLiveStructureBuildingSpec(s);
+      const dynBuildingId = dynSpec.id;
       const isSelected =
-        this.selectedEntity?.kind === 'structure' && this.selectedEntity.id === s.id;
-      const isHovered = this.hoveredEntity?.kind === 'structure' && this.hoveredEntity.id === s.id;
+        (this.selectedEntity?.kind === 'structure' && this.selectedEntity.id === s.id) ||
+        (this.selectedEntity?.kind === 'building' && this.selectedEntity.id === dynBuildingId);
+      const isHovered =
+        (this.hoveredEntity?.kind === 'structure' && this.hoveredEntity.id === s.id) ||
+        (this.hoveredEntity?.kind === 'building' && this.hoveredEntity.id === dynBuildingId);
 
       // Skip drawing duplicate visual when fused 1:1 with a permanent Masterplan Hero Landmark in 4a
       let isFusedHero = false;
@@ -2144,7 +2177,7 @@ export class WorldScene {
       }
 
       hitBoxes.push({
-        entity: { kind: 'structure', id: s.id },
+        entity: { kind: 'building', id: dynBuildingId, linkedStructureId: s.id },
         x: worldToScreenX(drawX + dw * 0.1),
         y: worldToScreenY(drawY + dh * 0.1),
         w: dw * 0.8 * this.zoom,
@@ -2152,13 +2185,21 @@ export class WorldScene {
         depth: wy,
       });
 
-      if ((spec.alwaysShowLabel && this.zoom >= 0.72) || isSelected || isHovered) {
+      if (isSelected || isHovered) {
+        rooftopSigns.push({
+          wx,
+          wy: drawY - 4,
+          text: `▶ 进入 · ${dynSpec.name}`,
+          color: '#fde047',
+          priority: 0,
+        });
+      } else if (spec.alwaysShowLabel && this.zoom >= 0.72) {
         rooftopSigns.push({
           wx,
           wy: drawY - 4,
           text: spec.label,
           color: spec.labelColor,
-          priority: isSelected || isHovered ? 0 : 1,
+          priority: 1,
         });
       }
 
@@ -2312,12 +2353,21 @@ export class WorldScene {
       isVisitor?: boolean;
     }> = [];
 
+    // Track per-building porch fan-out so multiple citizens inside the same venue never stack on one pixel
+    const buildingSlotSeen = new Map<string, number>();
+
     for (const rec of this.agents.values()) {
-      const wx = rec.curGx * CELL;
+      const agent = rec.data;
+      let fanDxPx = 0;
+      if (agent.insideBuildingId && !rec.isMoving) {
+        const slotIdx = buildingSlotSeen.get(agent.insideBuildingId) ?? 0;
+        buildingSlotSeen.set(agent.insideBuildingId, slotIdx + 1);
+        const offsets = [0, -16, 16, -32, 32, -48, 48] as const;
+        fanDxPx = offsets[slotIdx % offsets.length] ?? 0;
+      }
+      const wx = rec.curGx * CELL + fanDxPx;
       const wy = rec.curGz * CELL;
       if (!inView(wx, wy)) continue;
-
-      const agent = rec.data;
       const isSelected =
         this.selectedEntity?.kind === 'agent' && this.selectedEntity.id === agent.id;
       const isHovered = this.hoveredEntity?.kind === 'agent' && this.hoveredEntity.id === agent.id;

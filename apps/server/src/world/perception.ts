@@ -8,6 +8,7 @@ import {
   distance2D,
   getBlueprint,
   quantizeCoord,
+  resolveCitizenCivicProfile,
   worldToGrid,
   type CaravanEntity,
   type MarketQuoteView,
@@ -388,6 +389,15 @@ export function toPublicAgentSummary(
     respawnSecondsLeft: Number((Math.max(0, agent.respawnAtTick - tick) * dt).toFixed(1)),
     deaths: agent.deaths,
     kills: agent.kills,
+    ...(() => {
+      const civic = resolveCitizenCivicProfile(agent.name, agent.id, agent.personality.archetype);
+      return {
+        occupation: civic.occupation,
+        workBuildingId: civic.workBuildingId,
+        homeBuildingId: civic.homeBuildingId,
+        insideBuildingId: agent.insideBuildingId,
+      };
+    })(),
   };
 }
 

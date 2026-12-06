@@ -752,6 +752,9 @@ export function executeContractSign(
   state.dirty.markUpsert('agents', creditor.id);
   state.dirty.markUpsert('agents', debtor.id);
 
+  ctx.adjustRelationship(creditor, debtor.id, debtor.name, 6, '签署商业合作契约');
+  ctx.adjustRelationship(debtor, creditor.id, creditor.name, 6, '签署商业合作契约');
+
   ctx.pushEvent(
     creditor,
     {

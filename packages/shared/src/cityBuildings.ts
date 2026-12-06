@@ -1,4 +1,5 @@
-import { type CityDistrictId } from './types.js';
+import { type BlueprintId } from './constants.js';
+import { type CityDistrictId, type PublicStructureSummary } from './types.js';
 
 export type CityBuildingCategory =
   | 'bank'
@@ -710,6 +711,37 @@ export const CITY_BUILDINGS: readonly CityBuildingSpec[] = [
     },
   },
   {
+    id: 'mp_gazebo_lake',
+    name: '镜湖观景茶亭',
+    asset: 'p_gazebo',
+    category: 'park',
+    districtId: 'park',
+    gx: 38.7,
+    gz: 38.8,
+    drawW: 76,
+    halfW: 0.7,
+    hUp: 1.2,
+    label: '镜湖茶亭',
+    labelColor: '#86efac',
+    warmGlow: true,
+    permanent: true,
+    solidRect: { x0: 38, z0: 37, x1: 38, z1: 37 },
+    doorTile: { gx: 38, gz: 39 },
+    interior: {
+      theme: 'waterfront_lounge',
+      tagline: '中央公园镜湖东畔的八角观景茶亭，微风拂过樱花与喷泉，最适合邻里对弈品茗。',
+      openingHours: '全天候开放',
+      warmthBonus: 6,
+      floorColor: '#8c6d53',
+      floorAccent: '#785c44',
+      wallColor: '#1f363d',
+      accentColor: '#86efac',
+      services: ['镜湖碧螺春茶席', '樱花湖景长椅', '邻里围棋盘'],
+      visitorActionLabel: '泡一壶镜湖茉莉清茶',
+      visitorActionToast: '清茶幽香袅袅升起，窗外镜湖喷泉在阳光下闪烁碎金光芒。',
+    },
+  },
+  {
     id: 'mp_gym',
     name: '星城健身会所',
     asset: 'b_gym',
@@ -1415,3 +1447,653 @@ export const STAR_CITY_METRO_STATIONS: ReadonlyArray<{
     color: '#c4b5fd',
   },
 ];
+
+// ============================================================================
+// DYNAMIC LIVE-STRUCTURE INTERIOR SYNTHESIS (100% Enterable Buildings!)
+// ============================================================================
+
+const LIVE_BLUEPRINT_INTERIOR_CONFIG: Record<
+  BlueprintId,
+  {
+    readonly suffix: string;
+    readonly category: CityBuildingCategory;
+    readonly asset: string;
+    readonly meta: CityBuildingInteriorMeta;
+  }
+> = {
+  shelter: {
+    suffix: '恒温都市公寓',
+    category: 'residence',
+    asset: 'b_house_red',
+    meta: {
+      theme: 'cozy_home',
+      tagline: '由星城居民自主营建的现代恒温公寓，地暖充沛、家具温馨齐全。',
+      openingHours: '住户全天居住 · 访客可敲门参观',
+      warmthBonus: 12,
+      floorColor: '#8f6b4b',
+      floorAccent: '#7c5b3e',
+      wallColor: '#3b3346',
+      accentColor: '#fbbf24',
+      services: ['全屋恒温地暖', '私人储物衣柜', '舒眠卧室床铺'],
+      visitorActionLabel: '在客厅暖炉边烤手小憩',
+      visitorActionToast: '屋内地暖融融，窗台上的绿植生机勃勃，令人倍感踏实温馨。',
+    },
+  },
+  shop_stall: {
+    suffix: '街角精品商铺',
+    category: 'commerce',
+    asset: 'b_convenience',
+    meta: {
+      theme: 'dept_mall',
+      tagline: '居民自营的社区精品零售店，明码标价供应现烤餐食、建材与日用好物。',
+      openingHours: '24 小时自助收银',
+      warmthBonus: 9,
+      floorColor: '#c9a67d',
+      floorAccent: '#b59269',
+      wallColor: '#2a3441',
+      accentColor: '#fde047',
+      services: ['现烤美食专柜', '都市建材货架', '星元银币即时结算'],
+      visitorActionLabel: '浏览今日店主精选特惠',
+      visitorActionToast: '货架陈列井井有条，电子价签实时显示店主最新挂牌库存！',
+    },
+  },
+  storage: {
+    suffix: '智慧云仓便利店',
+    category: 'commerce',
+    asset: 'b_fresh_mart',
+    meta: {
+      theme: 'dept_mall',
+      tagline: '配备温控货架与智能门禁的街区仓储中心，保障商会供应链高效周转。',
+      openingHours: '06:00 - 24:00',
+      warmthBonus: 8,
+      floorColor: '#64748b',
+      floorAccent: '#526075',
+      wallColor: '#1e293b',
+      accentColor: '#38bdf8',
+      services: ['重型立体货架', '冷链周转箱', '门禁安全托管'],
+      visitorActionLabel: '查看仓储物流周转看板',
+      visitorActionToast: '智能云仓指示灯规律闪烁，一箱箱城市物资整齐码放。',
+    },
+  },
+  workbench: {
+    suffix: '创客设计工坊',
+    category: 'landmark',
+    asset: 'b_studio',
+    meta: {
+      theme: 'trading_floor',
+      tagline: '配备精密数控台与锻造工具的城市创客空间，设计师与工程师在此打磨精品装备。',
+      openingHours: '08:00 - 23:00',
+      warmthBonus: 9,
+      floorColor: '#475569',
+      floorAccent: '#3b4758',
+      wallColor: '#1e293b',
+      accentColor: '#60a5fa',
+      services: ['精密工具加工台', '防寒服饰裁剪区', '建筑蓝图绘图桌'],
+      visitorActionLabel: '观摩创客工坊精密打磨',
+      visitorActionToast: '加工台火花微闪，桌面上铺满了星城新街区的施工蓝图！',
+    },
+  },
+  campfire: {
+    suffix: '暖炉街食餐吧',
+    category: 'dining',
+    asset: 'p_truck_ramen',
+    meta: {
+      theme: 'cozy_cafe',
+      tagline: '热气腾腾的街头暖炉美食棚，寒夜里为往来行人提供炭火热汤与现烤麦香。',
+      openingHours: '全天候热炉供应',
+      warmthBonus: 14,
+      floorColor: '#9a7453',
+      floorAccent: '#856244',
+      wallColor: '#382621',
+      accentColor: '#fb923c',
+      services: ['炭火现煎牛排台', '黄油可颂烘炉', '围炉夜话高脚凳'],
+      visitorActionLabel: '围在暖炉旁喝碗热汤',
+      visitorActionToast: '热腾腾的浓汤下肚，连寒潮暴雪的凉意都被一扫而空！',
+    },
+  },
+  farm_plot: {
+    suffix: '都市生态阳光农圃',
+    category: 'park',
+    asset: 'b_flower_shop',
+    meta: {
+      theme: 'conservatory',
+      tagline: '采用滴灌喷淋的社区有机阳光种植棚，源源不断为商业街烘焙坊供应新鲜麦穗。',
+      openingHours: '06:00 - 20:00',
+      warmthBonus: 7,
+      floorColor: '#6f8f6b',
+      floorAccent: '#5d7c59',
+      wallColor: '#233b35',
+      accentColor: '#4ade80',
+      services: ['有机金麦培育槽', '自动恒湿喷灌', '鲜穗采收篮'],
+      visitorActionLabel: '俯身查看有机麦苗长势',
+      visitorActionToast: '金色麦穗饱满垂首，散发着清新的阳光与泥土芬芳。',
+    },
+  },
+  bank: {
+    suffix: '商业银行分行',
+    category: 'bank',
+    asset: 'b_grand_bank',
+    meta: {
+      theme: 'marble_bank',
+      tagline: '持牌经营的社区商业银行网点，提供星元银币存兑与足额准备金银行券发行。',
+      openingHours: '08:00 - 22:00',
+      warmthBonus: 10,
+      floorColor: '#d4ccb8',
+      floorAccent: '#bfb59e',
+      wallColor: '#27364c',
+      accentColor: '#93c5fd',
+      services: ['星元银币存兑', '银行券即时签发', '信用准备金审计'],
+      visitorActionLabel: '咨询分行储蓄业务',
+      visitorActionToast: '柜员微笑着展示了足额银币准备金凭证，存取款自由畅通。',
+    },
+  },
+  market_hall: {
+    suffix: '大宗商品交易分厅',
+    category: 'exchange',
+    asset: 'b_corp_wide',
+    meta: {
+      theme: 'trading_floor',
+      tagline: '区域大宗物资连续竞价交易大厅，实时撮合建材、精铁与民生物资买卖盘。',
+      openingHours: '全天候连续竞价',
+      warmthBonus: 9,
+      floorColor: '#243447',
+      floorAccent: '#1d2b3b',
+      wallColor: '#111b29',
+      accentColor: '#fde047',
+      services: ['电子订单簿', '自动撮合交割', '大宗行情播报'],
+      visitorActionLabel: '查看分厅实时买卖盘口',
+      visitorActionToast: '电子屏上买单与卖单实时跳动，市场流动性十分充沛！',
+    },
+  },
+  mint: {
+    suffix: '精密铸币局',
+    category: 'landmark',
+    asset: 'b_corp_hq',
+    meta: {
+      theme: 'trading_floor',
+      tagline: '高安全等级贵金属熔炼与铸币车间，将金银原矿压铸为带防伪印记的法定硬币。',
+      openingHours: '08:00 - 22:00',
+      warmthBonus: 11,
+      floorColor: '#334155',
+      floorAccent: '#283548',
+      wallColor: '#172130',
+      accentColor: '#facc15',
+      services: ['白银标准铸币机', '黄金精炼压印台', '成色光学检测'],
+      visitorActionLabel: '隔着防爆玻璃观看压币',
+      visitorActionToast: '沉甸甸的崭新星元银币从压印机滑落，清脆悦耳！',
+    },
+  },
+  treasury: {
+    suffix: '商会公共金库',
+    category: 'civic',
+    asset: 'b_city_hall',
+    meta: {
+      theme: 'marble_bank',
+      tagline: '存放商会公共税收与城市建设基金的坚固金库，账目对理事会公开透明。',
+      openingHours: '全天候安保值守',
+      warmthBonus: 9,
+      floorColor: '#cbbba0',
+      floorAccent: '#baa98c',
+      wallColor: '#3a272a',
+      accentColor: '#fbbf24',
+      services: ['商会税收金库', '市政专项拨款台', '双重门禁审计'],
+      visitorActionLabel: '查阅公共财政收支公示',
+      visitorActionToast: '公示栏清晰记录着每一笔交易税与城建基金流向。',
+    },
+  },
+  law_stele: {
+    suffix: '街区市民法典亭',
+    category: 'civic',
+    asset: 'b_clock_tower',
+    meta: {
+      theme: 'civic_hall',
+      tagline: '向全体市民与访客公开展示现行街区公约、商业契约准则与治安条例的数字阅览室。',
+      openingHours: '全天候开放阅览',
+      warmthBonus: 8,
+      floorColor: '#cbbba0',
+      floorAccent: '#baa98c',
+      wallColor: '#2d2838',
+      accentColor: '#c4b5fd',
+      services: ['现行法案触控屏', '市民契约范本', '违约举报指南'],
+      visitorActionLabel: '在触控屏翻阅星城公约',
+      visitorActionToast: '屏幕上清晰列出了各商会共同签署的星城市民守则。',
+    },
+  },
+  price_board: {
+    suffix: '金融行情资讯亭',
+    category: 'exchange',
+    asset: 'b_press_hq',
+    meta: {
+      theme: 'trading_floor',
+      tagline: '直连星城商品交易所的街角行情服务室，方便市民随时掌握全城最新物价指数。',
+      openingHours: '24 小时实时同步',
+      warmthBonus: 8,
+      floorColor: '#28394c',
+      floorAccent: '#213040',
+      wallColor: '#131f2e',
+      accentColor: '#38bdf8',
+      services: ['实时物价指数屏', '商车到港倒计时', '套利价差速查'],
+      visitorActionLabel: '刷新今日星城物价指数',
+      visitorActionToast: '大屏同步显示了原木、石料、小麦与可颂的最新成交均价！',
+    },
+  },
+  watchtower: {
+    suffix: '街区治安联防站',
+    category: 'police',
+    asset: 'b_police',
+    meta: {
+      theme: 'police_hq',
+      tagline: '守护社区平安的智慧警务站，配备全天候自动警戒雷达与快速出警值班室。',
+      openingHours: '24 小时联防执勤',
+      warmthBonus: 9,
+      floorColor: '#394b5e',
+      floorAccent: '#304050',
+      wallColor: '#1b2838',
+      accentColor: '#38bdf8',
+      services: ['自动防卫监控屏', '社区巡逻签到簿', '紧急避险服务'],
+      visitorActionLabel: '查看本街区今日治安评级',
+      visitorActionToast: '监控大屏显示绿灯：本街区今日治安评级为「优 · 零治安警情」。',
+    },
+  },
+  boundary_stone: {
+    suffix: '街区自治服务站',
+    category: 'civic',
+    asset: 'b_city_hall',
+    meta: {
+      theme: 'civic_hall',
+      tagline: '标志商会自治街区范围的社区服务中心，记录着街区建设者与邻里公约。',
+      openingHours: '08:00 - 21:00',
+      warmthBonus: 8,
+      floorColor: '#cbbba0',
+      floorAccent: '#baa98c',
+      wallColor: '#3a272a',
+      accentColor: '#fbbf24',
+      services: ['街区地界档案', '商会成员名录', '社区便民服务'],
+      visitorActionLabel: '翻阅本街区建设纪念册',
+      visitorActionToast: '纪念册里记录了居民们一砖一瓦共建现代星城的历程。',
+    },
+  },
+  wall: {
+    suffix: '街区防风廊亭',
+    category: 'landmark',
+    asset: 'b_clock_tower',
+    meta: {
+      theme: 'waterfront_lounge',
+      tagline: '为街区遮挡寒潮北风的景观连廊，供过往行人在风雪天歇脚避寒。',
+      openingHours: '全天候开放',
+      warmthBonus: 7,
+      floorColor: '#64748b',
+      floorAccent: '#475569',
+      wallColor: '#1e293b',
+      accentColor: '#94a3b8',
+      services: ['防风避雪长廊', '路标导览牌'],
+      visitorActionLabel: '在连廊长椅稍作歇息',
+      visitorActionToast: '连廊稳稳挡住了外头的寒风，格外安静舒适。',
+    },
+  },
+  gate: {
+    suffix: '街区迎宾门楼',
+    category: 'landmark',
+    asset: 'b_clock_tower',
+    meta: {
+      theme: 'civic_hall',
+      tagline: '连接内外街区的现代门廊值班室，记录每日出入物流与访客动态。',
+      openingHours: '全天候通行',
+      warmthBonus: 8,
+      floorColor: '#64748b',
+      floorAccent: '#475569',
+      wallColor: '#1e293b',
+      accentColor: '#fde047',
+      services: ['通行门禁控制', '街区导览地图'],
+      visitorActionLabel: '查看街区迎宾导览图',
+      visitorActionToast: '导览图清晰标注了通往金融区、商业步行街与中央公园的捷径。',
+    },
+  },
+};
+
+export const DYNAMIC_BUILDING_PREFIX = 'struct:';
+
+export function makeDynamicBuildingId(structureId: string): string {
+  return `${DYNAMIC_BUILDING_PREFIX}${structureId}`;
+}
+
+export function parseDynamicStructureId(buildingId: string): string | null {
+  return buildingId.startsWith(DYNAMIC_BUILDING_PREFIX)
+    ? buildingId.slice(DYNAMIC_BUILDING_PREFIX.length)
+    : null;
+}
+
+/**
+ * Synthesizes a complete, enterable `CityBuildingSpec` for ANY live citizen-built `StructureEntity`
+ * so 100% of buildings on the map (both Masterplan landmarks/homes AND dynamic AI structures!)
+ * can be walked up to and entered seamlessly!
+ */
+export function synthesizeLiveStructureBuildingSpec(
+  structure: PublicStructureSummary,
+): CityBuildingSpec {
+  const cfg = LIVE_BLUEPRINT_INTERIOR_CONFIG[structure.blueprint];
+  const inCore =
+    structure.gx >= 17 && structure.gx <= 46 && structure.gz >= 17 && structure.gz <= 46;
+  const districtId: CityDistrictId = !inCore
+    ? 'suburbs'
+    : structure.gx <= 31
+      ? structure.gz <= 31
+        ? 'financial'
+        : 'commercial'
+      : structure.gz <= 31
+        ? 'municipal'
+        : 'park';
+  const displayName =
+    structure.blueprint === 'bank' && structure.bankName
+      ? structure.bankName
+      : `${structure.ownerName}的${cfg.suffix}`;
+
+  // Pick a guaranteed open walkable doorstep tile immediately south (or adjacent) to `(structure.gx, structure.gz)`
+  const candidateDoors: ReadonlyArray<{ gx: number; gz: number }> = [
+    { gx: structure.gx, gz: structure.gz + 1 },
+    { gx: structure.gx + 1, gz: structure.gz },
+    { gx: structure.gx - 1, gz: structure.gz },
+    { gx: structure.gx, gz: structure.gz - 1 },
+  ];
+  let doorTile = { gx: structure.gx, gz: Math.min(62, structure.gz + 1) };
+  for (const cand of candidateDoors) {
+    if (
+      cand.gx >= 1 &&
+      cand.gx <= 62 &&
+      cand.gz >= 1 &&
+      cand.gz <= 62 &&
+      !isUrbanSolidObstacleTile(cand.gx, cand.gz)
+    ) {
+      doorTile = cand;
+      break;
+    }
+  }
+
+  return {
+    id: makeDynamicBuildingId(structure.id),
+    name: displayName,
+    asset: cfg.asset,
+    category: cfg.category,
+    districtId,
+    gx: structure.gx + 0.5,
+    gz: structure.gz + 0.85,
+    drawW: 96,
+    halfW: 0.8,
+    hUp: 1.2,
+    label: displayName,
+    labelColor: cfg.meta.accentColor,
+    warmGlow: true,
+    permanent: false,
+    solidRect: { x0: structure.gx, z0: structure.gz, x1: structure.gx, z1: structure.gz },
+    doorTile,
+    interior: cfg.meta,
+  };
+}
+
+// ============================================================================
+// STAR CITY CITIZEN SOCIETY REGISTRY (Real Careers, Workplaces, Homes & Shifts!)
+// ============================================================================
+
+export interface CitizenCivicProfile {
+  readonly occupation: string;
+  readonly workBuildingId: string;
+  readonly secondaryVenueId: string;
+  readonly homeBuildingId: string;
+  readonly lunchBuildingId: string;
+  readonly eveningBuildingId: string;
+  readonly workActionLabel: string;
+  readonly eveningActionLabel: string;
+  readonly sleepStartHour: number;
+  readonly sleepEndHour: number;
+}
+
+const SEEDED_CITIZEN_PROFILES: Readonly<Record<string, CitizenCivicProfile>> = {
+  周明轩: {
+    occupation: '星城中央银行行长 · 投行家',
+    workBuildingId: 'mp_grand_bank',
+    secondaryVenueId: 'mp_corp_wide',
+    homeBuildingId: 'mp_ne_h1',
+    lunchBuildingId: 'mp_cafe',
+    eveningBuildingId: 'mp_waterfront_pier',
+    workActionLabel: '在中央银行审阅信贷与牌价',
+    eveningActionLabel: '在星河水岸露台品酒洽谈',
+    sleepStartHour: 23.0,
+    sleepEndHour: 6.8,
+  },
+  顾萤火: {
+    occupation: '《星城晨报》总编辑',
+    workBuildingId: 'mp_press_hq',
+    secondaryVenueId: 'mp_bookstore',
+    homeBuildingId: 'mp_n_h2',
+    lunchBuildingId: 'mp_cafe',
+    eveningBuildingId: 'mp_bookstore',
+    workActionLabel: '在晨报社撰写今日头版专稿',
+    eveningActionLabel: '在萤火书店主持读书沙龙',
+    sleepStartHour: 23.2,
+    sleepEndHour: 7.0,
+  },
+  林致远: {
+    occupation: '首席城市规划建筑师',
+    workBuildingId: 'mp_corp_hq',
+    secondaryVenueId: 'mp_city_hall',
+    homeBuildingId: 'mp_w_a1',
+    lunchBuildingId: 'mp_bakery',
+    eveningBuildingId: 'mp_library',
+    workActionLabel: '在 AI 创新大厦绘制城建蓝图',
+    eveningActionLabel: '在星城图书馆查阅建筑图集',
+    sleepStartHour: 22.5,
+    sleepEndHour: 6.5,
+  },
+  苏青禾: {
+    occupation: '晨光烘焙坊主理主厨',
+    workBuildingId: 'mp_bakery',
+    secondaryVenueId: 'mp_dept_store',
+    homeBuildingId: 'mp_s_a1',
+    lunchBuildingId: 'mp_bakery',
+    eveningBuildingId: 'mp_flower_shop',
+    workActionLabel: '在晨光烘焙坊现烤黄油可颂',
+    eveningActionLabel: '在花艺温室挑选香草与鲜花',
+    sleepStartHour: 22.0,
+    sleepEndHour: 6.0,
+  },
+  雷震岳: {
+    occupation: '星城警署总警司',
+    workBuildingId: 'mp_police',
+    secondaryVenueId: 'mp_city_hall',
+    homeBuildingId: 'mp_e_h1',
+    lunchBuildingId: 'mp_ramen',
+    eveningBuildingId: 'mp_gym',
+    workActionLabel: '在星城警署统筹全城治安巡防',
+    eveningActionLabel: '在健身会所进行体能训练',
+    sleepStartHour: 23.0,
+    sleepEndHour: 6.2,
+  },
+  '赤鸦·K': {
+    occupation: '赤鸦爵士酒馆主理人',
+    workBuildingId: 'mp_night_bar',
+    secondaryVenueId: 'mp_cinema',
+    homeBuildingId: 'mp_w_h2',
+    lunchBuildingId: 'mp_ramen',
+    eveningBuildingId: 'mp_night_bar',
+    workActionLabel: '在爵士酒馆清点窖藏与暗巷情报',
+    eveningActionLabel: '在赤鸦爵士酒馆驻场调酒迎客',
+    sleepStartHour: 1.5,
+    sleepEndHour: 8.5,
+  },
+  石岩川: {
+    occupation: '贵金属铸造与大宗总工',
+    workBuildingId: 'mp_corp_wide',
+    secondaryVenueId: 'mp_corp_hq',
+    homeBuildingId: 'mp_n_th1',
+    lunchBuildingId: 'mp_ramen',
+    eveningBuildingId: 'mp_gazebo_lake',
+    workActionLabel: '在商品交易所盯盘金银大宗交割',
+    eveningActionLabel: '在镜湖观景茶亭品茗歇息',
+    sleepStartHour: 22.5,
+    sleepEndHour: 6.3,
+  },
+  陆沉舟: {
+    occupation: '星城急诊医护与安保主管',
+    workBuildingId: 'mp_hospital',
+    secondaryVenueId: 'mp_pharmacy',
+    homeBuildingId: 'mp_e_a2',
+    lunchBuildingId: 'mp_ne_cafe',
+    eveningBuildingId: 'mp_waterfront_pier',
+    workActionLabel: '在星城医院急诊中心值守巡诊',
+    eveningActionLabel: '在星河水岸露台夜间巡视',
+    sleepStartHour: 0.5,
+    sleepEndHour: 7.2,
+  },
+};
+
+export const EXTRA_RESIDENCE_POOL: readonly string[] = [
+  'mp_n_th2',
+  'mp_n_th3',
+  'mp_n_th4',
+  'mp_n_h3',
+  'mp_n_th5',
+  'mp_ne_h2',
+  'mp_ne_apt',
+  'mp_w_a2',
+  'mp_w_outer1',
+  'mp_w_outer2',
+  'mp_s_a2',
+  'mp_s_h1',
+  'mp_s_h2',
+  'mp_s_th4',
+  'mp_e_h2',
+  'mp_e_outer1',
+  'mp_e_outer2',
+  'mp_hotel',
+];
+
+function hashStr32(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+/**
+ * Deterministically resolves a real metropolitan career, workplace, apartment address,
+ * dining venue, and sleep window for ANY citizen (seeded OR newly created / external Agent!).
+ */
+export function resolveCitizenCivicProfile(
+  name: string,
+  agentId: string,
+  archetype: string,
+): CitizenCivicProfile {
+  const seeded = SEEDED_CITIZEN_PROFILES[name];
+  if (seeded) return seeded;
+
+  const h = hashStr32(`${agentId}:${name}`);
+  const homeBuildingId = EXTRA_RESIDENCE_POOL[h % EXTRA_RESIDENCE_POOL.length] ?? 'mp_hotel';
+  const lunchPool = ['mp_bakery', 'mp_cafe', 'mp_ramen', 'mp_ne_cafe'] as const;
+  const eveningPool = [
+    'mp_night_bar',
+    'mp_cinema',
+    'mp_bookstore',
+    'mp_gym',
+    'mp_gazebo_lake',
+    'mp_waterfront_pier',
+  ] as const;
+  const lunchBuildingId = lunchPool[h % lunchPool.length]!;
+  const eveningBuildingId = eveningPool[(h >>> 3) % eveningPool.length]!;
+
+  if (/投行|金融|银行|交易|商/.test(archetype)) {
+    return {
+      occupation: '星城金融证券分析师',
+      workBuildingId: h % 2 === 0 ? 'mp_corp_wide' : 'mp_grand_bank',
+      secondaryVenueId: 'mp_dept_store',
+      homeBuildingId,
+      lunchBuildingId,
+      eveningBuildingId,
+      workActionLabel: '在金融大厅分析盘口与套利策',
+      eveningActionLabel: '下班后在都市商圈社交小聚',
+      sleepStartHour: 23.0,
+      sleepEndHour: 6.8,
+    };
+  }
+  if (/治安|法典|立法|警|市政/.test(archetype)) {
+    return {
+      occupation: '市政议会法务专员',
+      workBuildingId: h % 2 === 0 ? 'mp_city_hall' : 'mp_police',
+      secondaryVenueId: 'mp_library',
+      homeBuildingId,
+      lunchBuildingId,
+      eveningBuildingId,
+      workActionLabel: '在市政厅核查市民公约与提案',
+      eveningActionLabel: '傍晚在文化街区阅读交流',
+      sleepStartHour: 22.8,
+      sleepEndHour: 6.5,
+    };
+  }
+  if (/建筑|建设|工坊|规划|匠/.test(archetype)) {
+    return {
+      occupation: '都市营造与创客工程师',
+      workBuildingId: 'mp_corp_hq',
+      secondaryVenueId: 'mp_dept_store',
+      homeBuildingId,
+      lunchBuildingId,
+      eveningBuildingId,
+      workActionLabel: '在 AI 创新大厦研发街区设施',
+      eveningActionLabel: '傍晚在街区考察景观与休憩',
+      sleepStartHour: 22.5,
+      sleepEndHour: 6.5,
+    };
+  }
+  if (/主厨|烘焙|餐|食|农/.test(archetype)) {
+    return {
+      occupation: '星城创意料理师',
+      workBuildingId: h % 2 === 0 ? 'mp_cafe' : 'mp_ramen',
+      secondaryVenueId: 'mp_bakery',
+      homeBuildingId,
+      lunchBuildingId,
+      eveningBuildingId,
+      workActionLabel: '在餐厅料理台研发当季热食',
+      eveningActionLabel: '傍晚逛花艺温室与书店放松',
+      sleepStartHour: 22.2,
+      sleepEndHour: 6.2,
+    };
+  }
+  if (/独行|枭雄|叛逆|地下|客/.test(archetype)) {
+    return {
+      occupation: '自由情报经纪人',
+      workBuildingId: 'mp_night_bar',
+      secondaryVenueId: 'mp_cinema',
+      homeBuildingId,
+      lunchBuildingId,
+      eveningBuildingId: 'mp_night_bar',
+      workActionLabel: '在商业暗巷与酒馆搜集风声',
+      eveningActionLabel: '深夜在爵士酒馆卡座密谈',
+      sleepStartHour: 1.2,
+      sleepEndHour: 8.2,
+    };
+  }
+
+  return {
+    occupation: `${archetype || '星城自由职业者'}`,
+    workBuildingId: 'mp_bookstore',
+    secondaryVenueId: 'mp_cafe',
+    homeBuildingId,
+    lunchBuildingId,
+    eveningBuildingId,
+    workActionLabel: '在人文街区开展自由创作与交流',
+    eveningActionLabel: '傍晚在公园与商业街漫步交友',
+    sleepStartHour: 22.8,
+    sleepEndHour: 6.8,
+  };
+}
+
+export function isWithinSleepWindow(
+  hour: number,
+  sleepStartHour: number,
+  sleepEndHour: number,
+): boolean {
+  if (sleepStartHour <= sleepEndHour) {
+    return hour >= sleepStartHour && hour < sleepEndHour;
+  }
+  return hour >= sleepStartHour || hour < sleepEndHour;
+}

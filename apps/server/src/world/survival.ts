@@ -53,7 +53,11 @@ import {
   STARVATION_HP_PER_SEC,
   WARMING_RATE_PER_SEC,
   WEATHER_DEFAULT_DURATION_SECONDS,
+  CITY_BUILDINGS,
   findCityPoiAtWorldCoords,
+  getCityBuildingById,
+  makeDynamicBuildingId,
+  parseDynamicStructureId,
   canAccessStructure,
   computeBaseAmbientTemp,
   distance2D,
@@ -189,9 +193,12 @@ export function computeEffectiveAmbientTemp(
   }
   if (state.config.seedInitialCitizens) {
     const poi = findCityPoiAtWorldCoords(agent.x, agent.z);
-    if (poi && poi.urbanWarmthBonus > 0) {
-      effectiveAmbient += poi.urbanWarmthBonus;
-    }
+    const poiWarmth = poi && poi.urbanWarmthBonus > 0 ? poi.urbanWarmthBonus : 0;
+    const bSpec = agent.insideBuildingId ? getCityBuildingById(agent.insideBuildingId) : undefined;
+    const dynWarmth =
+      agent.insideBuildingId && parseDynamicStructureId(agent.insideBuildingId) ? 10 : 0;
+    const bldWarmth = bSpec ? bSpec.interior.warmthBonus : dynWarmth;
+    effectiveAmbient += Math.max(poiWarmth, bldWarmth);
   }
   effectiveAmbient += getEquippedArmorColdResistance(agent);
   if (state.tick < agent.foodWarmthUntilTick) {
@@ -765,6 +772,61 @@ export function awakenSoulAgent(state: WorldRuntimeState, agent: ServerAgentReco
   return true;
 }
 
+export function syncAgentIndoorPresence(state: WorldRuntimeState, agent: ServerAgentRecord): void {
+  if (!state.config.seedInitialCitizens) {
+    agent.insideBuildingId = null;
+    return;
+  }
+  if (agent.status === 'dead' || agent.status === 'soul' || isInCombat(agent, state.tick)) {
+    agent.insideBuildingId = null;
+    return;
+  }
+
+  const { gx, gz } = worldToGrid(agent.x, agent.z);
+  if (agent.path.length > 0) {
+    if (agent.insideBuildingId) {
+      const curB = getCityBuildingById(agent.insideBuildingId);
+      if (curB) {
+        if (Math.hypot(gx - curB.doorTile.gx, gz - curB.doorTile.gz) > 1.8) {
+          agent.insideBuildingId = null;
+        }
+      } else {
+        const dynId = parseDynamicStructureId(agent.insideBuildingId);
+        const st = dynId ? state.structures.get(dynId) : undefined;
+        if (!st || Math.hypot(gx - st.gx, gz - st.gz) > 2.2) {
+          agent.insideBuildingId = null;
+        }
+      }
+    }
+    return;
+  }
+
+  // Agent is stationary (`path.length === 0`): check if they arrived at a building doorstep!
+  let bestId: string | null = null;
+  let bestDist = 1.65;
+  for (const b of CITY_BUILDINGS) {
+    const d = Math.hypot(gx - b.doorTile.gx, gz - b.doorTile.gz);
+    if (d <= bestDist) {
+      bestDist = d;
+      bestId = b.id;
+    }
+  }
+
+  if (!bestId) {
+    let bestStructDist = 1.65;
+    for (const s of state.structures.values()) {
+      if (s.hp <= 0 || s.blueprint === 'wall' || s.blueprint === 'gate') continue;
+      const d = Math.hypot(gx - s.gx, gz - s.gz);
+      if (d <= bestStructDist) {
+        bestStructDist = d;
+        bestId = makeDynamicBuildingId(s.id);
+      }
+    }
+  }
+
+  agent.insideBuildingId = bestId;
+}
+
 export function stepAgentPhysiology(
   ctx: WorldExtensionContext,
   agent: ServerAgentRecord,
@@ -780,6 +842,7 @@ export function stepAgentPhysiology(
 
   // Handle dead respawn countdown
   if (agent.status === 'dead') {
+    agent.insideBuildingId = null;
     if (state.tick >= agent.respawnAtTick) {
       // If external brain disconnected or owner enabled sleep while waiting to respawn, enter soul!
       if (!agent.connected || agent.manualSleepRequested) {
@@ -831,6 +894,8 @@ export function stepAgentPhysiology(
     return;
   }
 
+  syncAgentIndoorPresence(state, agent);
+  const inUrbanBuilding = agent.insideBuildingId !== null;
   const isSleeping = agent.status === 'sleeping';
 
   // 1. Track awake survival seconds for 480s GENESIS coin unbinding
@@ -890,7 +955,13 @@ export function stepAgentPhysiology(
   }
 
   // 3b. Outdoor blizzard exposure slowly wears equipped armor durability (GAME_DESIGN.md §4.2)
-  if (worldTime.weather === 'blizzard' && !nearFire && !inShelter && agent.equippedArmor !== null) {
+  if (
+    worldTime.weather === 'blizzard' &&
+    !nearFire &&
+    !inShelter &&
+    !inUrbanBuilding &&
+    agent.equippedArmor !== null
+  ) {
     agent.blizzardArmorWearSec += dt;
     if (agent.blizzardArmorWearSec >= 15) {
       agent.blizzardArmorWearSec -= 15;
@@ -932,7 +1003,9 @@ export function stepAgentPhysiology(
   // 5. Stamina regen (STRICTLY paused while channeling an activeTask!)
   if (agent.hp > 0 && agent.activeTask === null && !isMoving) {
     const regenRate =
-      nearFire || inShelter ? STAMINA_REGEN_WARM_PER_SEC : STAMINA_REGEN_IDLE_PER_SEC;
+      nearFire || inShelter || inUrbanBuilding
+        ? STAMINA_REGEN_WARM_PER_SEC
+        : STAMINA_REGEN_IDLE_PER_SEC;
     agent.stamina = Math.min(100, agent.stamina + regenRate * dt);
   }
 

@@ -83,6 +83,8 @@ interface PersistedAgentStateJson {
   lastThreatTick: number;
   wantedKillRewardDays: Record<string, number>;
   dailyTradeRepPairs: Record<string, number>;
+  dailySocialPairs?: Record<string, number>;
+  insideBuildingId?: string | null;
   equippedWeaponSlotId: string | null;
   equippedWeapon: ItemId | null;
   equippedArmorSlotId: string | null;
@@ -834,6 +836,8 @@ export class SqliteWorldStorage implements WorldPersister {
       lastThreatTick: agent.lastThreatTick,
       wantedKillRewardDays: agent.wantedKillRewardDays,
       dailyTradeRepPairs: agent.dailyTradeRepPairs,
+      dailySocialPairs: agent.dailySocialPairs,
+      insideBuildingId: agent.insideBuildingId,
       equippedWeaponSlotId: agent.equippedWeaponSlotId,
       equippedWeapon: agent.equippedWeapon,
       equippedArmorSlotId: agent.equippedArmorSlotId,
@@ -1473,6 +1477,8 @@ export class SqliteWorldStorage implements WorldPersister {
         reputation: asNumber(row.reputation, 0),
         wantedKillRewardDays: st.wantedKillRewardDays ?? {},
         dailyTradeRepPairs: st.dailyTradeRepPairs ?? {},
+        dailySocialPairs: st.dailySocialPairs ?? {},
+        insideBuildingId: st.insideBuildingId ?? null,
 
         skills: parseJson<AgentSkills>(row.skills_json, createInitialSkills()),
         inventory: parseJson<InventorySlot[]>(row.inventory_json, []),

@@ -4,6 +4,7 @@ import {
   classifyCityDistrict,
   getCityDistrictByWorldCoords,
   gridToWorld,
+  resolveCitizenCivicProfile,
   type CityDistrictHeat,
   type CityDistrictId,
   type CityEconomyStats,
@@ -262,27 +263,30 @@ export function buildPublicRelationGraph(state: WorldRuntimeState): CityRelation
             label: aWanted || bWanted ? '治安通缉' : avgAff <= -15 ? '公开交恶' : '暗中博弈',
           });
         }
-      } else if (sameTribe || avgAff >= 12) {
+      } else if (sameTribe || avgAff >= 4) {
         const key = pairKey(a.id, b.id, 'ally');
         if (!seen.has(key)) {
           seen.add(key);
           const tribeName =
             sameTribe && a.tribeId ? (state.tribes.get(a.tribeId)?.name ?? '同商会') : null;
+          const relNote =
+            a.relationships.get(b.id)?.note || b.relationships.get(a.id)?.note || '街区熟人';
           edges.push({
             fromId: a.id,
             fromName: a.name,
             toId: b.id,
             toName: b.name,
             kind: 'ally',
-            strength: Math.max(55, Math.min(100, (sameTribe ? 70 : 40) + Math.max(0, avgAff))),
-            label: tribeName ? `${tribeName}盟友` : '街区熟人',
+            strength: Math.max(45, Math.min(100, (sameTribe ? 70 : 38) + Math.max(0, avgAff) * 2)),
+            label: tribeName ? `${tribeName}盟友` : relNote,
           });
         }
       }
     }
   }
 
-  return edges.slice(0, 28);
+  edges.sort((a, b) => b.strength - a.strength);
+  return edges.slice(0, 18);
 }
 
 export function buildDailyNewspaper(
@@ -450,6 +454,7 @@ export function buildCityPulseSnapshot(
       ),
     );
 
+    const civic = resolveCitizenCivicProfile(agent.name, agent.id, agent.personality.archetype);
     rawEntries.push({
       agentId: agent.id,
       name: agent.name,
@@ -462,6 +467,10 @@ export function buildCityPulseSnapshot(
       commerceStructures,
       influenceScore,
       wanted,
+      occupation: civic.occupation,
+      workBuildingId: civic.workBuildingId,
+      homeBuildingId: civic.homeBuildingId,
+      insideBuildingId: agent.insideBuildingId,
     });
   }
 
