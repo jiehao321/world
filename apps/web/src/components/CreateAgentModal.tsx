@@ -18,6 +18,7 @@ import {
   type BrainMode,
   type CreateAgentRequest,
 } from '@world/shared';
+import { AgentPreview3D } from './AgentPreview3D.js';
 import {
   ApiError,
   createAgent,
@@ -53,79 +54,6 @@ function splitTagList(
     .map((s) => Array.from(s.trim()).slice(0, maxCodePoints).join('').trim())
     .filter((s) => s.length > 0);
   return parts.length > 0 ? parts.slice(0, maxItems) : fallback;
-}
-
-function AvatarPreviewSvg({ appearance, name }: { appearance: AgentAppearance; name: string }) {
-  return (
-    <div
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        padding: '12px 10px',
-        borderRadius: 12,
-        background:
-          'radial-gradient(circle at 50% 30%, rgba(230, 168, 76, 0.16), rgba(10, 16, 24, 0.9))',
-        border: '1px solid var(--border-subtle)',
-      }}
-    >
-      <svg viewBox="0 0 140 160" width="128" height="146" role="img" aria-label="角色外观预览">
-        {/* Ground shadow */}
-        <ellipse cx="70" cy="144" rx="34" ry="8" fill="rgba(0,0,0,0.45)" />
-        {/* Cloak back silhouette */}
-        <polygon points="40,66 100,66 112,134 28,134" fill={appearance.cloakColor} opacity="0.92" />
-        {/* Legs */}
-        <rect x="52" y="106" width="14" height="34" rx="3" fill={appearance.outfitColor} />
-        <rect x="74" y="106" width="14" height="34" rx="3" fill={appearance.outfitColor} />
-        {/* Torso */}
-        <polygon points="44,64 96,64 90,110 50,110" fill={appearance.outfitColor} />
-        {/* Belt detail */}
-        <rect x="49" y="96" width="42" height="6" fill="rgba(20, 20, 20, 0.45)" />
-        <rect x="66" y="95" width="8" height="8" fill="#e6a84c" />
-        {/* Arms */}
-        <rect x="33" y="68" width="12" height="34" rx="4" fill={appearance.outfitColor} />
-        <rect x="95" y="68" width="12" height="34" rx="4" fill={appearance.outfitColor} />
-        {/* Scarf accent */}
-        {appearance.accentStyle === 'scarf' && (
-          <path
-            d="M46 62 Q70 76 94 62 L92 74 Q70 84 48 74 Z"
-            fill={appearance.cloakColor}
-            stroke="rgba(255,255,255,0.18)"
-          />
-        )}
-        {/* Head */}
-        <rect x="51" y="28" width="38" height="34" rx="7" fill={appearance.skinColor} />
-        {/* Eyes */}
-        <circle cx="62" cy="46" r="2.6" fill="#1a1f28" />
-        <circle cx="78" cy="46" r="2.6" fill="#1a1f28" />
-        {/* Hair cap */}
-        <path
-          d="M49 38 Q50 22 70 22 Q90 22 91 38 L87 34 Q70 30 53 34 Z"
-          fill={appearance.hairColor}
-        />
-        {/* Head Accents */}
-        {appearance.accentStyle === 'hood' && (
-          <path
-            d="M44 48 Q45 14 70 12 Q95 14 96 48 L88 32 Q70 22 52 32 Z"
-            fill={appearance.cloakColor}
-            stroke="rgba(255,255,255,0.2)"
-          />
-        )}
-        {appearance.accentStyle === 'crown' && (
-          <polygon points="52,26 57,13 65,21 70,10 75,21 83,13 88,26" fill="#f4c430" />
-        )}
-        {appearance.accentStyle === 'feather' && (
-          <path d="M84 26 Q98 6 105 14 Q96 24 86 30 Z" fill="#f4c430" />
-        )}
-      </svg>
-      <div style={{ fontWeight: 700, fontSize: 13, marginTop: 2 }}>
-        {name.trim() || '未命名公民'}
-      </div>
-      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-        初始携带 {GENESIS_STIPEND_SILVER} 创世银币（{GENESIS_BIND_DAYS} 日绑定）
-      </div>
-    </div>
-  );
 }
 
 export function CreateAgentModal({
@@ -446,9 +374,9 @@ export function CreateAgentModal({
                   </div>
                 </div>
 
-                {/* Right Column: Appearance Customizer + Brain Mode */}
+                {/* Right Column: Live 3D Turntable + Appearance Customizer + Brain Mode */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                  <AvatarPreviewSvg appearance={appearance} name={name} />
+                  <AgentPreview3D appearance={appearance} name={name} />
 
                   <div className="section-card">
                     <div className="section-title">低模外观定制</div>

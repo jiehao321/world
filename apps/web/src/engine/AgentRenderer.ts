@@ -51,10 +51,10 @@ interface AgentVisualRecord {
   isMoving: boolean;
   appearanceSig: string;
   // Per-agent dynamic materials (disposed on agent removal)
-  matSkin: THREE.MeshStandardMaterial;
-  matHair: THREE.MeshStandardMaterial;
-  matOutfit: THREE.MeshStandardMaterial;
-  matCloak: THREE.MeshStandardMaterial;
+  matSkin: THREE.MeshLambertMaterial;
+  matHair: THREE.MeshLambertMaterial;
+  matOutfit: THREE.MeshLambertMaterial;
+  matCloak: THREE.MeshLambertMaterial;
 }
 
 const INTERP_DURATION_SEC = 0.16;
@@ -130,15 +130,17 @@ export class AgentRenderer {
   private readonly zzzTexture: THREE.CanvasTexture;
   private readonly matZzz: THREE.SpriteMaterial;
 
-  // Shared geometries
-  private readonly geoHead: THREE.BoxGeometry;
-  private readonly geoHair: THREE.BoxGeometry;
-  private readonly geoTorso: THREE.BoxGeometry;
-  private readonly geoLimb: THREE.BoxGeometry;
-  private readonly geoCloak: THREE.BoxGeometry;
+  // Shared sculpted medieval figurine geometries (NO Minecraft cubes!)
+  private readonly geoHead: THREE.SphereGeometry;
+  private readonly geoHair: THREE.SphereGeometry;
+  private readonly geoTorso: THREE.CylinderGeometry;
+  private readonly geoTunicSkirt: THREE.CylinderGeometry;
+  private readonly geoBelt: THREE.CylinderGeometry;
+  private readonly geoLimb: THREE.CapsuleGeometry;
+  private readonly geoCloak: THREE.CylinderGeometry;
   private readonly geoHood: THREE.ConeGeometry;
   private readonly geoCrown: THREE.CylinderGeometry;
-  private readonly geoScarf: THREE.CylinderGeometry;
+  private readonly geoScarf: THREE.TorusGeometry;
   private readonly geoFeather: THREE.ConeGeometry;
   private readonly geoUnitBox: THREE.BoxGeometry;
   private readonly geoUnitCyl: THREE.CylinderGeometry;
@@ -164,21 +166,28 @@ export class AgentRenderer {
   constructor() {
     this.group.name = 'AgentsRoot';
 
-    this.geoHead = this.trackGeo(new THREE.BoxGeometry(0.42, 0.42, 0.42));
-    this.geoHair = this.trackGeo(new THREE.BoxGeometry(0.46, 0.16, 0.46));
-    this.geoTorso = this.trackGeo(new THREE.BoxGeometry(0.48, 0.62, 0.3));
-    this.geoLimb = this.trackGeo(new THREE.BoxGeometry(0.16, 0.56, 0.16));
-    this.geoCloak = this.trackGeo(new THREE.BoxGeometry(0.52, 0.68, 0.08));
-    this.geoHood = this.trackGeo(new THREE.ConeGeometry(0.32, 0.34, 5));
-    this.geoCrown = this.trackGeo(new THREE.CylinderGeometry(0.24, 0.21, 0.14, 6));
-    this.geoScarf = this.trackGeo(new THREE.CylinderGeometry(0.26, 0.28, 0.12, 7));
-    this.geoFeather = this.trackGeo(new THREE.ConeGeometry(0.08, 0.38, 4));
+    this.geoHead = this.trackGeo(new THREE.SphereGeometry(0.21, 12, 10));
+    this.geoHair = this.trackGeo(
+      new THREE.SphereGeometry(0.225, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
+    );
+    this.geoTorso = this.trackGeo(new THREE.CylinderGeometry(0.22, 0.18, 0.56, 10));
+    this.geoTunicSkirt = this.trackGeo(new THREE.CylinderGeometry(0.18, 0.27, 0.34, 10));
+    this.geoBelt = this.trackGeo(new THREE.CylinderGeometry(0.195, 0.195, 0.08, 10));
+    this.geoLimb = this.trackGeo(new THREE.CapsuleGeometry(0.075, 0.36, 4, 8));
+    this.geoCloak = this.trackGeo(
+      new THREE.CylinderGeometry(0.22, 0.34, 0.78, 10, 1, true, Math.PI * 0.65, Math.PI * 0.7),
+    );
+    this.geoHood = this.trackGeo(new THREE.ConeGeometry(0.26, 0.36, 8));
+    this.geoCrown = this.trackGeo(new THREE.CylinderGeometry(0.21, 0.19, 0.12, 8));
+    this.geoScarf = this.trackGeo(new THREE.TorusGeometry(0.19, 0.065, 6, 12));
+    this.geoScarf.rotateX(Math.PI / 2);
+    this.geoFeather = this.trackGeo(new THREE.ConeGeometry(0.06, 0.38, 6));
     this.geoUnitBox = this.trackGeo(new THREE.BoxGeometry(1, 1, 1));
-    this.geoUnitCyl = this.trackGeo(new THREE.CylinderGeometry(0.5, 0.5, 1, 6));
-    this.geoUnitCone = this.trackGeo(new THREE.ConeGeometry(0.5, 1, 5));
+    this.geoUnitCyl = this.trackGeo(new THREE.CylinderGeometry(0.5, 0.5, 1, 8));
+    this.geoUnitCone = this.trackGeo(new THREE.ConeGeometry(0.5, 1, 6));
     this.geoSoulOrb = this.trackGeo(new THREE.OctahedronGeometry(0.36, 0));
     this.geoSoulHalo = this.trackGeo(new THREE.TorusGeometry(0.52, 0.045, 6, 18));
-    this.geoFootRing = this.trackGeo(new THREE.RingGeometry(0.55, 0.72, 20));
+    this.geoFootRing = this.trackGeo(new THREE.RingGeometry(0.55, 0.72, 24));
     this.geoFootRing.rotateX(-Math.PI / 2);
 
     this.matWood = this.trackMat(
@@ -260,12 +269,12 @@ export class AgentRenderer {
       }),
     );
 
-    const selGeo = new THREE.RingGeometry(0.68, 0.86, 24);
+    const selGeo = new THREE.RingGeometry(0.66, 0.86, 28);
     selGeo.rotateX(-Math.PI / 2);
     const selMat = new THREE.MeshBasicMaterial({
-      color: 0x38e8ff,
+      color: 0xe3b857,
       transparent: true,
-      opacity: 0.95,
+      opacity: 0.94,
       side: THREE.DoubleSide,
     });
     this.selectionRing = new THREE.Mesh(selGeo, selMat);
@@ -401,11 +410,11 @@ export class AgentRenderer {
       const isOwned = this.ownedAgentIds.has(rec.id);
       rec.nameplate.visible = isSelected || isOwned || camDist <= NAMEPLATE_MAX_DISTANCE;
       if (rec.nameplate.visible) {
-        const lodScale = Math.max(0.85, Math.min(1.55, camDist * 0.032));
-        rec.nameplate.scale.set(2.85 * lodScale, 0.78 * lodScale, 1);
+        const lodScale = Math.max(0.88, Math.min(1.45, camDist * 0.03));
+        rec.nameplate.scale.set(3.2 * lodScale, 0.76 * lodScale, 1);
       }
 
-      // Speech bubbles
+      // Speech bubbles (positioned cleanly above nameplate with zero overlap)
       const bubble = allowedSpeechIds.has(rec.id) ? this.activeSpeeches.get(rec.id) : undefined;
       if (bubble && camDist <= 78) {
         const sig = `${bubble.tick}|${bubble.text}`;
@@ -414,8 +423,8 @@ export class AgentRenderer {
           this.redrawSpeechBubble(rec, bubble.text);
         }
         rec.speechSprite.visible = true;
-        const sScale = Math.max(0.85, Math.min(1.35, camDist * 0.03));
-        rec.speechSprite.scale.set(3.8 * sScale, 1.15 * sScale, 1);
+        const sScale = Math.max(0.92, Math.min(1.38, camDist * 0.032));
+        rec.speechSprite.scale.set(4.5 * sScale, 1.3 * sScale, 1);
       } else {
         rec.speechSprite.visible = false;
       }
@@ -487,33 +496,51 @@ export class AgentRenderer {
     const root = new THREE.Group();
     root.userData = { entityKind: 'agent', entityId: agent.id };
 
-    const matSkin = new THREE.MeshStandardMaterial({
+    const matSkin = new THREE.MeshLambertMaterial({
       color: agent.appearance.skinColor,
-      flatShading: true,
-      roughness: 0.78,
     });
-    const matHair = new THREE.MeshStandardMaterial({
+    const matHair = new THREE.MeshLambertMaterial({
       color: agent.appearance.hairColor,
-      flatShading: true,
-      roughness: 0.86,
     });
-    const matOutfit = new THREE.MeshStandardMaterial({
+    const matOutfit = new THREE.MeshLambertMaterial({
       color: agent.appearance.outfitColor,
-      flatShading: true,
-      roughness: 0.82,
     });
-    const matCloak = new THREE.MeshStandardMaterial({
+    const matCloak = new THREE.MeshLambertMaterial({
       color: agent.appearance.cloakColor,
-      flatShading: true,
-      roughness: 0.88,
+      side: THREE.DoubleSide,
     });
 
     const humanoid = new THREE.Group();
+    humanoid.scale.setScalar(1.24);
 
+    // Subtle soft ground contact shadow disc
+    const contactShadowGeo = new THREE.CircleGeometry(0.52, 16);
+    contactShadowGeo.rotateX(-Math.PI / 2);
+    const contactShadowMat = new THREE.MeshBasicMaterial({
+      color: 0x16110c,
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+    });
+    const contactShadow = new THREE.Mesh(contactShadowGeo, contactShadowMat);
+    contactShadow.position.y = 0.04;
+    disableRaycast(contactShadow);
+    root.add(contactShadow);
+
+    // Sculpted medieval torso, flared surcoat tunic & leather belt
     const torso = new THREE.Mesh(this.geoTorso, matOutfit);
-    torso.position.y = 0.88;
+    torso.position.y = 0.94;
     torso.castShadow = true;
     humanoid.add(torso);
+
+    const tunicSkirt = new THREE.Mesh(this.geoTunicSkirt, matOutfit);
+    tunicSkirt.position.y = 0.58;
+    tunicSkirt.castShadow = true;
+    humanoid.add(tunicSkirt);
+
+    const belt = new THREE.Mesh(this.geoBelt, this.matWood);
+    belt.position.y = 0.72;
+    humanoid.add(belt);
 
     const head = new THREE.Mesh(this.geoHead, matSkin);
     head.position.y = 1.44;
@@ -521,72 +548,74 @@ export class AgentRenderer {
     humanoid.add(head);
 
     const hair = new THREE.Mesh(this.geoHair, matHair);
-    hair.position.set(0, 1.63, -0.02);
+    hair.position.set(0, 1.47, -0.015);
+    hair.rotation.x = -0.18;
     hair.castShadow = true;
     humanoid.add(hair);
 
     const cloak = new THREE.Mesh(this.geoCloak, matCloak);
-    cloak.position.set(0, 0.86, -0.2);
-    cloak.rotation.x = 0.12;
+    cloak.position.set(0, 0.88, -0.06);
+    cloak.rotation.x = 0.08;
     cloak.castShadow = true;
     humanoid.add(cloak);
 
-    // Accent style
+    // Medieval headwear & mantle accents
     if (agent.appearance.accentStyle === 'hood') {
       const hood = new THREE.Mesh(this.geoHood, matCloak);
-      hood.position.set(0, 1.72, -0.04);
+      hood.position.set(0, 1.66, -0.05);
+      hood.rotation.x = -0.18;
       humanoid.add(hood);
     } else if (agent.appearance.accentStyle === 'crown') {
       const crown = new THREE.Mesh(this.geoCrown, this.matGold);
-      crown.position.set(0, 1.74, 0);
+      crown.position.set(0, 1.64, 0);
       humanoid.add(crown);
     } else if (agent.appearance.accentStyle === 'scarf') {
       const scarf = new THREE.Mesh(this.geoScarf, matCloak);
-      scarf.position.set(0, 1.22, 0);
+      scarf.position.set(0, 1.24, 0);
       humanoid.add(scarf);
     } else if (agent.appearance.accentStyle === 'feather') {
       const feather = new THREE.Mesh(this.geoFeather, this.matGold);
-      feather.position.set(0.18, 1.78, -0.02);
-      feather.rotation.z = -0.35;
+      feather.position.set(0.16, 1.72, -0.02);
+      feather.rotation.z = -0.38;
       humanoid.add(feather);
     }
 
-    const leftLeg = new THREE.Mesh(this.geoLimb, matOutfit);
-    leftLeg.position.set(-0.14, 0.28, 0);
+    const leftLeg = new THREE.Mesh(this.geoLimb, this.matWood);
+    leftLeg.position.set(-0.12, 0.28, 0);
     leftLeg.castShadow = true;
     humanoid.add(leftLeg);
 
-    const rightLeg = new THREE.Mesh(this.geoLimb, matOutfit);
-    rightLeg.position.set(0.14, 0.28, 0);
+    const rightLeg = new THREE.Mesh(this.geoLimb, this.matWood);
+    rightLeg.position.set(0.12, 0.28, 0);
     rightLeg.castShadow = true;
     humanoid.add(rightLeg);
 
     const leftArm = new THREE.Mesh(this.geoLimb, matOutfit);
-    leftArm.position.set(-0.34, 0.9, 0);
+    leftArm.position.set(-0.29, 0.94, 0);
     leftArm.castShadow = true;
     humanoid.add(leftArm);
 
     const rightArm = new THREE.Mesh(this.geoLimb, matOutfit);
-    rightArm.position.set(0.34, 0.9, 0);
+    rightArm.position.set(0.29, 0.94, 0);
     rightArm.castShadow = true;
     humanoid.add(rightArm);
 
     // Equipped armor overlays
     const armorCloakMesh = new THREE.Mesh(this.geoCloak, this.matFur);
-    armorCloakMesh.scale.set(1.25, 1.12, 1.8);
-    armorCloakMesh.position.set(0, 0.88, -0.22);
+    armorCloakMesh.scale.set(1.12, 1.06, 1.12);
+    armorCloakMesh.position.set(0, 0.9, -0.07);
     armorCloakMesh.visible = false;
     humanoid.add(armorCloakMesh);
 
     const armorPlateMesh = new THREE.Mesh(this.geoTorso, this.matIron);
-    armorPlateMesh.scale.set(1.12, 1.04, 1.18);
-    armorPlateMesh.position.set(0, 0.88, 0);
+    armorPlateMesh.scale.set(1.12, 1.04, 1.14);
+    armorPlateMesh.position.set(0, 0.94, 0);
     armorPlateMesh.visible = false;
     humanoid.add(armorPlateMesh);
 
     const armorParkaMesh = new THREE.Mesh(this.geoTorso, this.matParka);
-    armorParkaMesh.scale.set(1.2, 1.1, 1.24);
-    armorParkaMesh.position.set(0, 0.86, 0);
+    armorParkaMesh.scale.set(1.2, 1.08, 1.2);
+    armorParkaMesh.position.set(0, 0.93, 0);
     armorParkaMesh.visible = false;
     humanoid.add(armorParkaMesh);
 
@@ -648,10 +677,10 @@ export class AgentRenderer {
     disableRaycast(aggressorRing);
     root.add(aggressorRing);
 
-    // Nameplate sprite
+    // Nameplate sprite (high-DPI crisp badge)
     const nameplateCanvas = document.createElement('canvas');
-    nameplateCanvas.width = 320;
-    nameplateCanvas.height = 88;
+    nameplateCanvas.width = 440;
+    nameplateCanvas.height = 104;
     const nameplateTexture = new THREE.CanvasTexture(nameplateCanvas);
     nameplateTexture.colorSpace = THREE.SRGBColorSpace;
     const nameplateMat = new THREE.SpriteMaterial({
@@ -661,15 +690,15 @@ export class AgentRenderer {
       depthWrite: false,
     });
     const nameplate = new THREE.Sprite(nameplateMat);
-    nameplate.position.set(0, 2.38, 0);
-    nameplate.scale.set(2.85, 0.78, 1);
+    nameplate.position.set(0, 2.78, 0);
+    nameplate.scale.set(3.2, 0.76, 1);
     nameplate.renderOrder = 10;
     root.add(nameplate);
 
-    // Speech bubble sprite
+    // Speech bubble sprite (elevated cleanly above nameplate)
     const speechCanvas = document.createElement('canvas');
-    speechCanvas.width = 420;
-    speechCanvas.height = 128;
+    speechCanvas.width = 580;
+    speechCanvas.height = 168;
     const speechTexture = new THREE.CanvasTexture(speechCanvas);
     speechTexture.colorSpace = THREE.SRGBColorSpace;
     const speechMat = new THREE.SpriteMaterial({
@@ -679,8 +708,8 @@ export class AgentRenderer {
       depthWrite: false,
     });
     const speechSprite = new THREE.Sprite(speechMat);
-    speechSprite.position.set(0, 3.35, 0);
-    speechSprite.scale.set(3.8, 1.15, 1);
+    speechSprite.position.set(0, 4.15, 0);
+    speechSprite.scale.set(4.5, 1.3, 1);
     speechSprite.visible = false;
     speechSprite.renderOrder = 12;
     disableRaycast(speechSprite);
@@ -873,83 +902,100 @@ export class AgentRenderer {
     const h = rec.nameplateCanvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Frosted slate badge background
-    drawRoundedRect(ctx, 10, 8, w - 20, h - 16, 16);
-    ctx.fillStyle = isOwned ? 'rgba(20, 34, 46, 0.88)' : 'rgba(13, 19, 28, 0.82)';
-    ctx.fill();
-    ctx.strokeStyle = isOwned
-      ? 'rgba(230, 168, 76, 0.85)'
-      : wanted
-        ? 'rgba(248, 113, 113, 0.8)'
-        : 'rgba(217, 160, 91, 0.35)';
-    ctx.lineWidth = isOwned ? 3 : 2;
-    ctx.stroke();
-
-    // Tribe color dot
-    let textStartX = 28;
-    if (tribeColor) {
-      ctx.beginPath();
-      ctx.arc(32, 34, 8, 0, Math.PI * 2);
-      ctx.fillStyle = tribeColor;
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      textStartX = 48;
-    }
-
-    // Status tag
     const agent = rec.data;
+    const ratio = agent.maxHp > 0 ? Math.max(0, Math.min(1, agent.hp / agent.maxHp)) : 0;
+    const showHpBar = ratio < 0.96 || agent.aggressor || agent.status === 'dead';
+    const boxY = showHpBar ? 10 : 18;
+    const boxH = showHpBar ? h - 20 : h - 36;
+
+    // Tailored Illuminated Parchment Nameplate Banner (auto-sized tightly to text width!)
     let badgeText = '';
     let badgeBg = '';
     if (agent.status === 'soul') {
       badgeText = '魂魄';
-      badgeBg = '#0891b2';
+      badgeBg = '#2c6882';
     } else if (agent.status === 'sleeping') {
-      badgeText = '沉睡';
-      badgeBg = '#3b82f6';
+      badgeText = '安寝';
+      badgeBg = '#3e5c82';
     } else if (agent.status === 'dead') {
       badgeText = '重伤';
-      badgeBg = '#64748b';
+      badgeBg = '#63594f';
     } else if (agent.aggressor) {
       badgeText = '激战';
-      badgeBg = '#dc2626';
+      badgeBg = '#9c2620';
     } else if (wanted) {
       badgeText = '通缉';
-      badgeBg = '#b91c1c';
+      badgeBg = '#8c1d18';
     }
 
-    ctx.font = '600 24px system-ui, -apple-system, sans-serif';
-    ctx.fillStyle = '#f3ead8';
+    ctx.font = '700 30px "Noto Serif SC", "Songti SC", Georgia, serif';
+    const measuredName = Math.min(230, ctx.measureText(agent.name).width);
+    const dotPad = tribeColor ? 34 : 0;
+    const badgePad = badgeText ? 86 : 0;
+    const boxW = Math.min(
+      w - 24,
+      Math.max(showHpBar ? 230 : 148, measuredName + dotPad + badgePad + 54),
+    );
+    const boxX = (w - boxW) * 0.5;
+
+    drawRoundedRect(ctx, boxX, boxY, boxW, boxH, 10);
+    ctx.fillStyle = isOwned ? 'rgba(248, 236, 204, 0.96)' : 'rgba(243, 232, 206, 0.93)';
+    ctx.fill();
+    ctx.strokeStyle = isOwned ? '#b8832c' : wanted ? '#9c2620' : '#7d5c33';
+    ctx.lineWidth = isOwned ? 3.8 : 2.6;
+    ctx.stroke();
+
+    drawRoundedRect(ctx, boxX + 5, boxY + 5, boxW - 10, boxH - 10, 7);
+    ctx.strokeStyle = 'rgba(138, 102, 52, 0.32)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    const textY = showHpBar ? boxY + 30 : boxY + boxH / 2;
+    let cursorX = boxX + 24;
+
+    if (tribeColor) {
+      ctx.beginPath();
+      ctx.arc(cursorX + 8, textY, 9, 0, Math.PI * 2);
+      ctx.fillStyle = tribeColor;
+      ctx.fill();
+      ctx.strokeStyle = '#6b4d27';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      cursorX += 28;
+    }
+
+    ctx.fillStyle = '#2a1d12';
     ctx.textBaseline = 'middle';
-    const maxNameWidth = badgeText ? w - textStartX - 88 : w - textStartX - 24;
-    ctx.fillText(agent.name, textStartX, 35, maxNameWidth);
+    ctx.textAlign = 'left';
+    ctx.fillText(agent.name, cursorX, textY, 230);
 
     if (badgeText) {
-      drawRoundedRect(ctx, w - 82, 18, 60, 30, 8);
+      const bx = boxX + boxW - 88;
+      drawRoundedRect(ctx, bx, textY - 17, 72, 34, 7);
       ctx.fillStyle = badgeBg;
       ctx.fill();
-      ctx.font = '700 17px system-ui, sans-serif';
-      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 19px "Noto Serif SC", serif';
+      ctx.fillStyle = '#fbf3e0';
       ctx.textAlign = 'center';
-      ctx.fillText(badgeText, w - 52, 34);
+      ctx.fillText(badgeText, bx + 36, textY + 1);
       ctx.textAlign = 'left';
     }
 
-    // HP bar
-    const barX = 24;
-    const barY = 58;
-    const barW = w - 48;
-    const barH = 12;
-    drawRoundedRect(ctx, barX, barY, barW, barH, 6);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
-    ctx.fill();
-
-    const ratio = agent.maxHp > 0 ? Math.max(0, Math.min(1, agent.hp / agent.maxHp)) : 0;
-    if (ratio > 0) {
-      drawRoundedRect(ctx, barX, barY, Math.max(10, barW * ratio), barH, 6);
-      ctx.fillStyle = ratio > 0.55 ? '#4ade80' : ratio > 0.25 ? '#f59e0b' : '#ef4444';
+    // Only draw HP bar when injured or in combat
+    if (showHpBar) {
+      const barX = boxX + 20;
+      const barY = boxY + 58;
+      const barW = boxW - 40;
+      const barH = 11;
+      drawRoundedRect(ctx, barX, barY, barW, barH, 5);
+      ctx.fillStyle = 'rgba(42, 29, 18, 0.2)';
       ctx.fill();
+
+      if (ratio > 0) {
+        drawRoundedRect(ctx, barX, barY, Math.max(10, barW * ratio), barH, 5);
+        ctx.fillStyle = ratio > 0.55 ? '#3c7a47' : ratio > 0.25 ? '#c48324' : '#a82924';
+        ctx.fill();
+      }
     }
 
     rec.nameplateTexture.needsUpdate = true;
@@ -962,31 +1008,38 @@ export class AgentRenderer {
     const h = rec.speechCanvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Bubble body
-    drawRoundedRect(ctx, 12, 10, w - 24, h - 32, 18);
-    ctx.fillStyle = 'rgba(246, 239, 226, 0.94)';
+    // Warm parchment comic bubble with subtle drop shadow
+    ctx.save();
+    ctx.shadowColor = 'rgba(10, 15, 22, 0.38)';
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 5;
+    drawRoundedRect(ctx, 18, 14, w - 36, h - 46, 26);
+    ctx.fillStyle = 'rgba(252, 247, 236, 0.96)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(181, 134, 54, 0.9)';
-    ctx.lineWidth = 3;
+    ctx.restore();
+
+    drawRoundedRect(ctx, 18, 14, w - 36, h - 46, 26);
+    ctx.strokeStyle = 'rgba(196, 144, 62, 0.92)';
+    ctx.lineWidth = 3.5;
     ctx.stroke();
 
     // Pointer triangle
     ctx.beginPath();
-    ctx.moveTo(w / 2 - 12, h - 22);
-    ctx.lineTo(w / 2 + 12, h - 22);
-    ctx.lineTo(w / 2, h - 4);
+    ctx.moveTo(w / 2 - 15, h - 32);
+    ctx.lineTo(w / 2 + 15, h - 32);
+    ctx.lineTo(w / 2, h - 8);
     ctx.closePath();
-    ctx.fillStyle = 'rgba(246, 239, 226, 0.94)';
+    ctx.fillStyle = 'rgba(252, 247, 236, 0.96)';
     ctx.fill();
 
-    // Wrap text up to 2 lines cleanly
-    ctx.font = '600 22px system-ui, -apple-system, sans-serif';
+    // Crisp legible 2-line Chinese typography
+    ctx.font = '700 28px "Noto Sans SC", system-ui, -apple-system, sans-serif';
     ctx.fillStyle = '#1b2430';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
     const chars = Array.from(rawText.trim());
-    const maxPerLine = 15;
+    const maxPerLine = 16;
     let line1: string;
     let line2 = '';
     if (chars.length <= maxPerLine) {
@@ -999,10 +1052,10 @@ export class AgentRenderer {
     }
 
     if (line2) {
-      ctx.fillText(line1, w / 2, 42, w - 52);
-      ctx.fillText(line2, w / 2, 72, w - 52);
+      ctx.fillText(line1, w / 2, 56, w - 64);
+      ctx.fillText(line2, w / 2, 94, w - 64);
     } else {
-      ctx.fillText(line1, w / 2, 57, w - 52);
+      ctx.fillText(line1, w / 2, 75, w - 64);
     }
 
     rec.speechTexture.needsUpdate = true;
