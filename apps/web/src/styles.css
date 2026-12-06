@@ -1635,12 +1635,89 @@ input[type='range']::-webkit-slider-thumb {
   padding: 6px 12px;
 }
 
-/* City Pulse / Urban Leaderboard Modal */
+/* City Pulse / Urban Civic Center Modal */
 .city-pulse-modal {
-  width: min(820px, 94vw);
-  max-height: 86vh;
+  width: min(880px, 94vw);
+  max-height: 88vh;
   display: flex;
   flex-direction: column;
+}
+.pulse-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 18px;
+  border-bottom: 1px solid rgba(123, 227, 207, 0.16);
+  background: rgba(8, 17, 25, 0.65);
+  overflow-x: auto;
+}
+.pulse-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(123, 227, 207, 0.18);
+  background: rgba(13, 26, 36, 0.72);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.pulse-tab-btn:hover {
+  border-color: var(--jade-soft);
+  color: #f8fafc;
+}
+.pulse-tab-btn.active {
+  background: linear-gradient(135deg, rgba(250, 204, 21, 0.2), rgba(56, 189, 248, 0.16));
+  border-color: rgba(250, 204, 21, 0.56);
+  color: #fef08a;
+}
+.pulse-tab-pill {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #cbd5e1;
+  font-size: 10px;
+}
+.pulse-tab-btn.active .pulse-tab-pill {
+  background: rgba(250, 204, 21, 0.18);
+  border-color: rgba(250, 204, 21, 0.45);
+  color: #fde047;
+}
+.pulse-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.pulse-kpi-card {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(11, 22, 32, 0.8);
+  border: 1px solid rgba(123, 227, 207, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pulse-kpi-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.pulse-kpi-value {
+  font-size: 16px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+.pulse-kpi-sub {
+  font-size: 10px;
+  color: var(--text-muted);
 }
 .city-pulse-body {
   display: flex;
@@ -1850,4 +1927,675 @@ input[type='range']::-webkit-slider-thumb {
   font-size: 14px;
   font-weight: 700;
   color: #5eead4;
+}
+
+/* === P1 Newspaper Front Page (《星城晨报》) === */
+.newspaper-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(16, 26, 36, 0.92), rgba(10, 18, 26, 0.95));
+  border: 1px solid rgba(250, 204, 21, 0.34);
+}
+.newspaper-masthead {
+  text-align: center;
+  padding-bottom: 12px;
+  border-bottom: 2px double rgba(250, 204, 21, 0.36);
+}
+.newspaper-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+.newspaper-brand {
+  margin: 0;
+  font-size: 24px;
+  letter-spacing: 8px;
+  color: #fef08a;
+  font-weight: 800;
+}
+.newspaper-banner-headline {
+  margin-top: 8px;
+  font-size: 18px;
+  font-weight: 700;
+  color: #ffffff;
+}
+.newspaper-subheadline {
+  margin: 5px 0 0;
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.45;
+}
+.newspaper-brief-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.newspaper-brief-box {
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(8, 16, 24, 0.72);
+  border: 1px solid rgba(123, 227, 207, 0.16);
+}
+.newspaper-brief-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--gold-soft);
+  margin-bottom: 4px;
+}
+.newspaper-brief-box p {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+.newspaper-stories-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.newspaper-story-card {
+  padding: 11px 13px;
+  border-radius: 8px;
+  background: rgba(13, 24, 34, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.newspaper-story-card.lead {
+  grid-column: 1 / -1;
+  border-color: rgba(250, 204, 21, 0.34);
+  background: linear-gradient(90deg, rgba(44, 36, 15, 0.35), rgba(13, 24, 34, 0.85));
+}
+.newspaper-story-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.newspaper-story-head h4 {
+  margin: 0;
+  font-size: 13px;
+  color: #f8fafc;
+}
+.newspaper-story-body {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.newspaper-cat-pill {
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.newspaper-cat-pill.cat-headline {
+  background: rgba(250, 204, 21, 0.2);
+  color: #fde047;
+}
+.newspaper-cat-pill.cat-economy {
+  background: rgba(52, 211, 153, 0.2);
+  color: #6ee7b7;
+}
+.newspaper-cat-pill.cat-politics {
+  background: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+}
+.newspaper-cat-pill.cat-social {
+  background: rgba(192, 132, 252, 0.2);
+  color: #d8b4fe;
+}
+.newspaper-cat-pill.cat-security {
+  background: rgba(248, 113, 113, 0.2);
+  color: #fca5a5;
+}
+
+/* === P1 Public Relationship Network Graph === */
+.relation-graph-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.relation-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.relation-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.relation-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.relation-legend-line {
+  width: 18px;
+  height: 0;
+  border-top: 2px solid #34d399;
+}
+.relation-legend-line.rival {
+  border-top-style: dashed;
+}
+.relation-hint {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.relation-svg-frame {
+  border-radius: 10px;
+  background: rgba(7, 15, 22, 0.9);
+  border: 1px solid rgba(123, 227, 207, 0.2);
+  overflow: hidden;
+}
+.relation-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.relation-node-group {
+  cursor: pointer;
+  transition: opacity 0.16s ease;
+}
+.relation-node-group:hover circle {
+  filter: drop-shadow(0 0 6px rgba(250, 204, 21, 0.65));
+}
+.relation-focus-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(14, 29, 40, 0.86);
+  border: 1px solid rgba(250, 204, 21, 0.4);
+}
+.relation-focus-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+.relation-focus-sub {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.relation-edges-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.relation-empty-note {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(12, 23, 32, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+.relation-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(12, 24, 34, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  font-size: 11px;
+  color: #e2e8f0;
+}
+.relation-chip.ally {
+  border-color: rgba(52, 211, 153, 0.45);
+}
+.relation-chip.contract {
+  border-color: rgba(250, 204, 21, 0.45);
+}
+.relation-chip.rival {
+  border-color: rgba(248, 113, 113, 0.5);
+}
+.relation-chip-label {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+/* === P1 7-Day Mayor Election + Observer Prediction Mini-Game === */
+.election-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.election-board-card,
+.prediction-card {
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: rgba(11, 22, 32, 0.82);
+  border: 1px solid rgba(123, 227, 207, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.election-board-head,
+.prediction-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.election-title,
+.prediction-title {
+  margin: 2px 0 0;
+  font-size: 15px;
+  color: #ffffff;
+}
+.election-countdown {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(250, 204, 21, 0.14);
+  border: 1px solid rgba(250, 204, 21, 0.4);
+  color: #fde047;
+  font-size: 11px;
+}
+.election-policy-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(14, 34, 48, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.26);
+  font-size: 11.5px;
+  color: #bae6fd;
+}
+.election-candidates-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.election-candidate-card {
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: rgba(8, 17, 26, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.election-candidate-card.leader {
+  border-color: rgba(250, 204, 21, 0.5);
+  background: linear-gradient(90deg, rgba(58, 44, 14, 0.36), rgba(8, 17, 26, 0.85));
+}
+.election-cand-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.election-cand-id {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.election-cand-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+.election-cand-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.election-votes {
+  font-size: 13px;
+  font-weight: 700;
+  color: #5eead4;
+}
+.election-vote-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(30, 41, 59, 0.85);
+  overflow: hidden;
+}
+.election-vote-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8, #34d399);
+  transition: width 0.3s ease;
+}
+.election-vote-fill.leader {
+  background: linear-gradient(90deg, #facc15, #f59e0b);
+}
+.election-cand-platform {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+.prediction-stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.observer-badge-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(30, 41, 59, 0.72);
+  color: #cbd5e1;
+}
+.observer-badge-pill.gold {
+  border-color: rgba(250, 204, 21, 0.55);
+  background: rgba(250, 204, 21, 0.16);
+  color: #fef08a;
+}
+.observer-badge-pill.cyan {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+.observer-badge-pill.emerald {
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
+}
+.prediction-stat-chip {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  font-size: 10.5px;
+  color: #e2e8f0;
+}
+.prediction-locked-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.42);
+  font-size: 11.5px;
+  color: #a7f3d0;
+}
+.prediction-cat-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.prediction-cat-btn {
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.prediction-cat-btn.active {
+  border-color: rgba(56, 189, 248, 0.6);
+  background: rgba(14, 116, 144, 0.35);
+  color: #e0f2fe;
+}
+.prediction-options-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 8px;
+}
+.prediction-option-btn {
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(8, 17, 26, 0.82);
+  border: 1px solid rgba(123, 227, 207, 0.2);
+  color: var(--text-primary);
+  font-family: inherit;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.prediction-option-btn:hover {
+  border-color: var(--jade-soft);
+  background: rgba(17, 37, 48, 0.9);
+}
+.prediction-option-btn.selected {
+  border-color: rgba(250, 204, 21, 0.72);
+  background: rgba(66, 51, 15, 0.42);
+}
+.prediction-opt-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+.prediction-opt-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.prediction-history {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+.prediction-hist-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.prediction-hist-detail {
+  flex: 1;
+  color: var(--text-muted);
+  text-align: right;
+}
+.prediction-result-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+}
+.prediction-result-tag.won {
+  background: rgba(52, 211, 153, 0.22);
+  color: #6ee7b7;
+}
+.prediction-result-tag.lost {
+  background: rgba(248, 113, 113, 0.2);
+  color: #fca5a5;
+}
+
+/* === P1 Visitor Contact Book (「熟人名片」) & Gossip Hints === */
+.visitor-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.visitor-contacts-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(14, 116, 144, 0.32);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.visitor-contacts-btn:hover,
+.visitor-contacts-btn.active {
+  background: rgba(250, 204, 21, 0.2);
+  border-color: rgba(250, 204, 21, 0.6);
+  color: #fef08a;
+}
+.visitor-contacts-drawer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  max-height: 290px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  background: rgba(8, 16, 24, 0.96);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 30;
+  box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.55);
+}
+.visitor-contacts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.visitor-contacts-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fef08a;
+}
+.visitor-contacts-empty {
+  padding: 16px 8px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.visitor-contacts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.visitor-contact-card {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(15, 28, 38, 0.85);
+  border: 1px solid rgba(123, 227, 207, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.visitor-contact-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.visitor-contact-id {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11.5px;
+  color: #f8fafc;
+}
+.visitor-contact-arch {
+  color: #7dd3fc;
+  font-size: 10.5px;
+}
+.visitor-contact-meta {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+.visitor-mood-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 600;
+}
+.visitor-mood-pill.warm {
+  background: rgba(52, 211, 153, 0.2);
+  color: #6ee7b7;
+}
+.visitor-mood-pill.neutral {
+  background: rgba(148, 163, 184, 0.2);
+  color: #cbd5e1;
+}
+.visitor-mood-pill.guarded {
+  background: rgba(250, 204, 21, 0.2);
+  color: #fde047;
+}
+.visitor-mood-pill.hostile {
+  background: rgba(248, 113, 113, 0.2);
+  color: #fca5a5;
+}
+.visitor-contact-traits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.visitor-trait-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(30, 41, 59, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  font-size: 10px;
+  color: #cbd5e1;
+}
+.visitor-contact-gossip {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.visitor-gossip-item,
+.visitor-log-gossip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(250, 204, 21, 0.12);
+  border: 1px solid rgba(250, 204, 21, 0.3);
+  font-size: 10.5px;
+  color: #fef08a;
+}
+
+@media (max-width: 780px) {
+  .pulse-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .newspaper-brief-strip,
+  .newspaper-stories-grid {
+    grid-template-columns: 1fr;
+  }
 }

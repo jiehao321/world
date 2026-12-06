@@ -25,6 +25,19 @@ export interface VisitorReplyInput {
 export interface VisitorReplyOutput {
   reply: string;
   mood: 'warm' | 'neutral' | 'guarded' | 'hostile';
+  gossipHint?: string;
+}
+
+export function generateVisitorGossipHint(input: VisitorReplyInput): string {
+  const { agent, nearbyAgentNames, headlineEvent, tribeName, worldTime } = input;
+  const peer = nearbyAgentNames[0];
+  if (peer) {
+    return `街头情报：${agent.name} 悄悄提起「${peer}」刚才就在附近街区活动，似乎正在为「${headlineEvent.title}」奔走。`;
+  }
+  if (tribeName) {
+    return `商会传闻：「${tribeName}」正在星城扩张影响力，${agent.name} 对第 ${Math.floor((worldTime.day - 1) / 7) * 7 + 8} 日的市长换届很上心。`;
+  }
+  return `街区风声：今日「${headlineEvent.title}」带动了${headlineEvent.districtName}人气，不少居民正盯着星城交易所和商业街商铺。`;
 }
 
 function pickVariant(seed: string, options: readonly string[]): string {

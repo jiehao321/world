@@ -14,6 +14,7 @@ import {
   MAX_CARRY_WEIGHT,
   distance2D,
   getQualityMultiplier,
+  gridToWorld,
   type ActionResult,
   type CaravanEntity,
   type CurrencyCoinId,
@@ -60,8 +61,28 @@ export function spawnWildernessCaravan(
     }
   }
 
+  // Prefer parking Express Caravan right in Downtown South Roundabout Plaza (31, 35) on Star City worlds!
+  let downtownSlot: { gx: number; gz: number; x: number; z: number } | undefined;
+  if (!posOverride && state.config.seedInitialCitizens) {
+    const candidates: ReadonlyArray<[number, number]> = [
+      [29, 34],
+      [33, 34],
+      [29, 29],
+      [33, 29],
+    ];
+    for (const [cgx, cgz] of candidates) {
+      const k = `${cgx},${cgz}`;
+      if (!state.structureByTile.has(k) && !state.resourceByTile.has(k)) {
+        const wp = gridToWorld(cgx, cgz);
+        downtownSlot = { gx: cgx, gz: cgz, x: wp.x, z: wp.z };
+        break;
+      }
+    }
+  }
+
   const pos =
     posOverride ??
+    downtownSlot ??
     findSafeSpawn(
       state.terrain,
       state.structures,
