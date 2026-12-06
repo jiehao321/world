@@ -203,14 +203,10 @@ export function buildCityLayout(
     return s === 'grass' || s === 'paver' || s === 'cobble';
   };
 
-  // Track cells occupied by real server structures so ambient masterplan buildings NEVER overlap them!
+  // Track exact tile cells occupied by real server structures so ambient buildings never overlap the exact tile
   const occupiedByLive = new Set<string>();
   for (const s of structures) {
-    for (let dz = -1; dz <= 1; dz += 1) {
-      for (let dx = -1; dx <= 1; dx += 1) {
-        occupiedByLive.add(`${s.gx + dx},${s.gz + dz}`);
-      }
-    }
+    occupiedByLive.add(`${s.gx},${s.gz}`);
   }
 
   // Physically accurate 2.5D top-down footprint test: extends UPWARD from bottom-center anchor (gz - hUp .. gz)
@@ -516,18 +512,10 @@ export function buildCityLayout(
     warmGlow: true,
   });
 
-  // 4. Sidewalk Café Patios, Lakeside Gazebo, Construction Site & Manicured Hedges
+  // 4. Sidewalk Café Patios, Construction Site & Manicured Hedges (`mp_gazebo_lake` is now a clickable building in `CITY_BUILDINGS`!)
   pushSafeProp({ id: 'mp_patio_bakery', asset: 'p_coffee_patio', gx: 26.5, gz: 39.1, drawW: 46 });
   pushSafeProp({ id: 'mp_patio_cafe', asset: 'p_coffee_patio', gx: 22.4, gz: 41.3, drawW: 44 });
   pushSafeProp({ id: 'mp_patio_book', asset: 'p_coffee_patio', gx: 28.0, gz: 46.5, drawW: 46 });
-  pushSafeProp({
-    id: 'mp_gazebo_lake',
-    asset: 'p_gazebo',
-    gx: 38.7,
-    gz: 38.8,
-    drawW: 72,
-    warmGlow: true,
-  });
   pushSafeProp({ id: 'mp_construct_ne', asset: 'p_construction', gx: 45.2, gz: 18.6, drawW: 72 });
   pushSafeProp({ id: 'mp_hedge_1', asset: 'p_planter_hedge', gx: 22.0, gz: 29.6, drawW: 48 });
   pushSafeProp({ id: 'mp_hedge_2', asset: 'p_planter_hedge', gx: 37.0, gz: 34.1, drawW: 46 });

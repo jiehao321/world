@@ -3,9 +3,13 @@ import {
   AlertTriangle,
   Backpack,
   Brain,
+  Briefcase,
+  Building2,
   Coins,
   Crosshair,
+  DoorOpen,
   Flame,
+  Home,
   KeyRound,
   Lock,
   MapPin,
@@ -29,8 +33,11 @@ import {
   SKILL_TOTAL_LEVEL_CAP,
   WANTED_REPUTATION_THRESHOLD,
   getBlueprint,
+  getCityBuildingById,
   getTotalSkillLevels,
   getXpToNextLevel,
+  parseDynamicStructureId,
+  synthesizeLiveStructureBuildingSpec,
   type InventorySlot,
   type OwnerAgentDetail,
 } from '@world/shared';
@@ -60,6 +67,7 @@ export interface InspectorDrawerProps {
   onOwnerDetailPolled: (detail: OwnerAgentDetail) => void;
   onAgentDeleted: (agentId: string) => void;
   onOpenMarkets: () => void;
+  onEnterBuilding?: (buildingId: string, linkedStructureId?: string | null) => void;
   onToast: (message: string) => void;
 }
 
@@ -88,6 +96,7 @@ export function InspectorDrawer({
   onOwnerDetailPolled,
   onAgentDeleted,
   onOpenMarkets,
+  onEnterBuilding,
   onToast,
 }: InspectorDrawerProps) {
   const [ownerTab, setOwnerTab] = useState<OwnerTab>('thoughts');
@@ -408,6 +417,112 @@ export function InspectorDrawer({
               )}
             </div>
           </div>
+
+          {/* Urban Society Identity Card (Career, Workplace, Residence & Live Indoor Entry!) */}
+          {(() => {
+            const workB = agent.workBuildingId
+              ? getCityBuildingById(agent.workBuildingId)
+              : undefined;
+            const homeB = agent.homeBuildingId
+              ? getCityBuildingById(agent.homeBuildingId)
+              : undefined;
+            const insideStatic = agent.insideBuildingId
+              ? getCityBuildingById(agent.insideBuildingId)
+              : undefined;
+            const insideDynId = agent.insideBuildingId
+              ? parseDynamicStructureId(agent.insideBuildingId)
+              : null;
+            const insideDynStruct = insideDynId
+              ? worldState.structures.get(insideDynId)
+              : undefined;
+            const insideB =
+              insideStatic ??
+              (insideDynStruct ? synthesizeLiveStructureBuildingSpec(insideDynStruct) : undefined);
+
+            if (!agent.occupation && !workB && !homeB && !insideB) return null;
+            return (
+              <div className="section-card">
+                <div className="section-title">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <Building2 size={12} color="#38bdf8" /> 都市社会身份档案
+                  </span>
+                  {insideB && onEnterBuilding && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => onEnterBuilding(insideB.id, insideDynId)}
+                    >
+                      <DoorOpen size={11} /> 推门进屋找TA
+                    </button>
+                  )}
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
+                  {agent.occupation && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Briefcase size={12} color="#fde047" />
+                      <span style={{ color: 'var(--text-secondary)' }}>社会职业：</span>
+                      <strong>{agent.occupation}</strong>
+                    </div>
+                  )}
+                  {workB && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 6,
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <Building2 size={12} color="#60a5fa" />
+                        <span style={{ color: 'var(--text-secondary)' }}>工作单位：</span>
+                        <strong>{workB.name}</strong>
+                      </span>
+                      {onEnterBuilding && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => onEnterBuilding(workB.id, null)}
+                        >
+                          进单位
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {homeB && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 6,
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <Home size={12} color="#fbbf24" />
+                        <span style={{ color: 'var(--text-secondary)' }}>登记住宅：</span>
+                        <strong>{homeB.name}</strong>
+                      </span>
+                      {onEnterBuilding && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => onEnterBuilding(homeB.id, null)}
+                        >
+                          去TA家
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {insideB && (
+                    <div style={{ fontSize: 11.5, color: '#86efac' }}>
+                      📍 当前正在「<strong>{insideB.name}</strong>」室内活动
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Owner Private Panel Gate / Content */}
           {!savedSecret || !ownerDetail ? (

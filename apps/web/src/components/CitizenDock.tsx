@@ -62,7 +62,7 @@ export function CitizenDock({
             type="button"
             className={`citizen-chip ${isSelected ? 'selected' : ''} ${isFollowing ? 'following' : ''} ${isOwned ? 'owned' : ''} ${isSpeaking ? 'speaking' : ''}`}
             onClick={() => onSelectAgent(agent)}
-            title={`[${idx + 1}] ${agent.name} · ${agent.currentAction || '漫步像素星城'}（点击跟随观察）`}
+            title={`[${idx + 1}] ${agent.name}${agent.occupation ? `（${agent.occupation}）` : ''} · ${agent.currentAction || '漫步像素星城'}（点击查看与跟随）`}
           >
             <span className="citizen-hotkey mono">{idx + 1}</span>
             <span

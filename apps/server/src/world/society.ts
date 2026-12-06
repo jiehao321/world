@@ -696,6 +696,18 @@ export function executeAcceptInvite(
   state.dirty.markUpsert('tribes', tribe.id);
   state.dirty.markUpsert('agents', agent.id);
 
+  const inviter = state.agents.get(matchedInvite.inviterId);
+  if (inviter) {
+    ctx.adjustRelationship(agent, inviter.id, inviter.name, 12, `加入「${tribe.name}」同商会伙伴`);
+    ctx.adjustRelationship(
+      inviter,
+      agent.id,
+      agent.name,
+      12,
+      `邀请加入「${tribe.name}」同商会伙伴`,
+    );
+  }
+
   ctx.addChronicle({
     category: 'tribe',
     title: `${agent.name} 加入商会「${tribe.name}」`,
@@ -1588,6 +1600,17 @@ export function executeSpeakAction(
     if (distance2D(speaker.x, speaker.z, listener.x, listener.z) > SPEAK_RADIUS) continue;
 
     const isDirected = targetAgentId !== undefined && targetAgentId === listener.id;
+    if ((speaker.dailySocialPairs[listener.id] ?? 0) !== ctx.worldTime.day) {
+      speaker.dailySocialPairs[listener.id] = ctx.worldTime.day;
+      listener.dailySocialPairs[speaker.id] = ctx.worldTime.day;
+      const curAff = speaker.relationships.get(listener.id)?.affinity ?? 0;
+      const delta = curAff <= -25 ? -2 : isDirected ? 4 : 2;
+      const note =
+        curAff <= -25 ? '街头言语交锋' : speaker.insideBuildingId ? '室内同场热聊' : '街区偶遇寒暄';
+      ctx.adjustRelationship(speaker, listener.id, listener.name, delta, note);
+      ctx.adjustRelationship(listener, speaker.id, speaker.name, delta, note);
+    }
+
     ctx.pushEvent(
       listener,
       {

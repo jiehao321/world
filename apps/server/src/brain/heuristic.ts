@@ -4,6 +4,7 @@ import {
   BLUEPRINTS,
   CAMPFIRE_WARMTH_RADIUS,
   CARAVAN_GOLD_SILVER_ANCHOR,
+  CITY_BUILDINGS,
   COMFORT_TEMP_THRESHOLD,
   GRID_SIZE,
   INTERACT_RADIUS,
@@ -14,8 +15,12 @@ import {
   calculateSlotsWeight,
   canEditTribeInstitution,
   distance2D,
+  findCityPoiAtWorldCoords,
+  getCityBuildingById,
   gridToWorld,
   isUrbanNoBuildZone,
+  isWithinSleepWindow,
+  resolveCitizenCivicProfile,
   sanitizeWorldText,
   type ActionResult,
   type AgentPersonality,
@@ -226,6 +231,18 @@ function isNearWarmRefuge(perception: PerceptionPacket): boolean {
       return true;
     }
   }
+  const poi = findCityPoiAtWorldCoords(perception.self.x, perception.self.z);
+  if (poi && poi.urbanWarmthBonus >= 8) {
+    return true;
+  }
+  for (const b of CITY_BUILDINGS) {
+    if (
+      b.interior.warmthBonus >= 8 &&
+      Math.hypot(perception.self.gx - b.doorTile.gx, perception.self.gz - b.doorTile.gz) <= 1.75
+    ) {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -393,40 +410,51 @@ function buildGreetingMessage(
 ): string {
   const flags = getArchetypeFlags(personality);
   const hour = perception.worldTime.hour;
+  const civic = resolveCitizenCivicProfile(
+    perception.self.name,
+    perception.self.id,
+    personality.archetype,
+  );
+  const workName = getCityBuildingById(civic.workBuildingId)?.name ?? '市中心';
+  const eveName = getCityBuildingById(civic.eveningBuildingId)?.name ?? '商业街';
+
   if (affinity <= -35) {
-    return `${target.name}，我们的旧账还没算清，别轻易靠近我的街区和商铺！`;
+    return `${target.name}，咱俩的账还没算清，在星城做事守点规矩！`;
   }
   if (perception.worldTime.weather === 'blizzard') {
-    return `${target.name}，极寒暴雪太冷了，快去商业街暖炉餐车或公寓避寒！`;
+    return `${target.name}，外面暴雪太冷了，快进屋吹暖气喝杯热饮！`;
   }
   if (perception.nearbyCaravans.length > 0) {
-    return `${target.name}，跨境物流商车刚进星城，快去看看有没有热咖能量餐和好货！`;
+    return `${target.name}，跨境物流商车刚停靠步行街，快去看看有没有热咖能量餐和好货！`;
   }
-  if (hour >= 11.5 && hour <= 14) {
-    return `${target.name}，午休啦！商业步行街的黄油可颂和炭烤牛排刚出炉，去吃点吧。`;
+  if (hour >= 11.8 && hour <= 14.2) {
+    return `${target.name}，午休啦！一起去晨光烘焙坊或星城拉面馆拼个桌吃午饭吧？`;
   }
-  if (hour >= 18.5 && hour <= 22) {
-    return `${target.name}，傍晚中央公园镜湖和环岛路灯真好看，出来散步聊两句？`;
+  if (hour >= 18.0 && hour <= 22.5) {
+    return `${target.name}，忙完一天总算下班了！我准备去「${eveName}」坐坐，一块去吗？`;
+  }
+  if (affinity >= 20) {
+    return `${target.name}，老朋友早啊！我在「${workName}」这边一切顺利，回头下班约杯咖啡！`;
   }
   if (flags.isMerchant) {
-    return `${target.name}，手头若有富余建材或原料，不妨去星城交易所议个好价钱！`;
+    return `${target.name}，刚在金融大厅看完盘口，今天交易所挂单很活跃，有合作随时找我！`;
   }
   if (flags.isGuardian) {
-    return `${target.name}，星城繁华来之不易，遵守市政法案、互相照应才能长治久安。`;
+    return `${target.name}，早！警署今天治安巡防一切正常，街坊邻里有什么需要尽管开口。`;
   }
   if (flags.isSmith) {
-    return `${target.name}，创客工坊正满负荷运转，建材木料和合金钢材永远紧俏！`;
+    return `${target.name}，我正在核对新街区的建筑图纸，恒温公寓和工坊都在稳步扩建！`;
   }
   if (flags.isScholar) {
-    return `${target.name}，今天星城金融区和商业街有什么新鲜头条或商机？`;
+    return `${target.name}，正想找你做个简短街访呢——你对这届星城市长施政有什么看法？`;
   }
   if (flags.isRogue) {
-    return `${target.name}，在这座都市里只认实力和星元筹码，自己盯紧点。`;
+    return `${target.name}，晚上有空来赤鸦爵士酒馆喝一杯，城里的风声我这儿最灵通。`;
   }
   if (flags.isFarmer) {
-    return `${target.name}，早上好！商业街新烤的黄油可颂香气四溢，有空来捧场呀。`;
+    return `${target.name}，早上好！晨光烘焙坊新出炉的黄油可颂特别香，记得趁热来尝尝呀。`;
   }
-  return `${target.name}，你好！今天在星城忙什么大项目呢？`;
+  return `${target.name}，早呀！今天在星城忙什么项目？有空常来坐坐！`;
 }
 
 /**
@@ -719,13 +747,32 @@ export function decideHeuristicAction(
         }
       }
 
-      // If no refuge immediately visible in blizzard/cold, head toward downtown heated plazas (24, 41) or (24, 28)!
-      const plazaHeat = hashSeed(self.id) % 2 === 0 ? gridToWorld(24, 41) : gridToWorld(24, 28);
-      if (distance2D(self.x, self.z, plazaHeat.x, plazaHeat.z) > 6) {
-        return {
-          action: { type: 'move_to', x: plazaHeat.x, z: plazaHeat.z },
-          thought: '天太冷了，赶紧赶回市中心暖炉餐车与公寓区避寒！',
-        };
+      // If no refuge immediately visible in blizzard/cold, head into a heated Star City building (home at night, workplace by day)!
+      if (!buildFailedRecently) {
+        const civicWarm = resolveCitizenCivicProfile(self.name, self.id, personality.archetype);
+        const warmBId = isWithinSleepWindow(
+          worldTime.hour,
+          civicWarm.sleepStartHour,
+          civicWarm.sleepEndHour,
+        )
+          ? civicWarm.homeBuildingId
+          : worldTime.hour >= 18
+            ? civicWarm.eveningBuildingId
+            : civicWarm.workBuildingId;
+        const warmB = getCityBuildingById(warmBId);
+        const warmTarget = warmB
+          ? gridToWorld(warmB.doorTile.gx, warmB.doorTile.gz)
+          : hashSeed(self.id) % 2 === 0
+            ? gridToWorld(24, 41)
+            : gridToWorld(24, 28);
+        if (distance2D(self.x, self.z, warmTarget.x, warmTarget.z) > 1.8) {
+          return {
+            action: { type: 'move_to', x: warmTarget.x, z: warmTarget.z },
+            thought: warmB
+              ? `外面天寒风冷，快走进恒温供暖的「${warmB.name}」室内暖和一下！`
+              : '天太冷了，赶紧赶回市中心恒温街区避寒！',
+          };
+        }
       }
 
       if (buildFailedRecently) {
@@ -792,11 +839,11 @@ export function decideHeuristicAction(
         handledWhisperIds,
       };
     }
-    if (/商队|交易|caravan/i.test(wText) && perception.nearbyCaravans[0]) {
+    if (/商队|商车|交易|caravan/i.test(wText) && perception.nearbyCaravans[0]) {
       const c = perception.nearbyCaravans[0];
       return {
         action: { type: 'move_to', x: c.x, z: c.z },
-        thought: '按心声提示，前往荒野商队看看行情。',
+        thought: '按心声提示，前往跨境物流商车看看行情。',
         handledWhisperIds,
       };
     }
@@ -869,7 +916,7 @@ export function decideHeuristicAction(
     if (invite) {
       return withWhispers({
         action: { type: 'accept_invite', tribeId: invite.tribeId },
-        thought: `${invite.inviterName} 邀我加入「${invite.tribeName}」，荒野抱团更稳妥。`,
+        thought: `${invite.inviterName} 邀我加入「${invite.tribeName}」，在都市商会携手合作更有前景。`,
       });
     }
   }
@@ -1087,7 +1134,7 @@ export function decideHeuristicAction(
   ) {
     return withWhispers({
       action: { type: 'craft', recipeId: 'craft_stone_pickaxe' },
-      thought: '先绑一把石镐，采矿效率会高不少。',
+      thought: '组装一把工程勘采镐，城郊采石效率会高不少。',
     });
   }
   if (
@@ -1097,7 +1144,7 @@ export function decideHeuristicAction(
   ) {
     return withWhispers({
       action: { type: 'craft', recipeId: 'craft_stone_spear' },
-      thought: '荒野难测，打制一柄石矛防身。',
+      thought: '备好随身安防长杆，夜间出行更有安全感。',
     });
   }
   if (
@@ -1107,7 +1154,7 @@ export function decideHeuristicAction(
   ) {
     return withWhispers({
       action: { type: 'craft', recipeId: 'craft_wood_club' },
-      thought: '先削根木棒防身。',
+      thought: '先做一根防身短棍备着。',
     });
   }
   if (
@@ -1117,7 +1164,7 @@ export function decideHeuristicAction(
   ) {
     return withWhispers({
       action: { type: 'craft', recipeId: 'craft_fur_cloak' },
-      thought: '凑齐了兽皮，赶紧缝件毛皮斗篷备战寒夜。',
+      thought: '面料齐备，裁剪一件保暖羊绒大衣抵御夜寒。',
     });
   }
   if (nearbyWorkbench && nearbyWorkbench.distance <= INTERACT_RADIUS) {
@@ -1131,7 +1178,7 @@ export function decideHeuristicAction(
     ) {
       return withWhispers({
         action: { type: 'craft', recipeId: 'craft_iron_pickaxe' },
-        thought: '在工匠台锻造一把铁镐，方便深山掘银采金。',
+        thought: '在创客工坊锻造一把合金勘探镐，提升金银原矿开采效率。',
       });
     }
     if (
@@ -1144,7 +1191,7 @@ export function decideHeuristicAction(
     ) {
       return withWhispers({
         action: { type: 'craft', recipeId: 'craft_iron_sword' },
-        thought: '在工匠台打出一把利落铁剑！',
+        thought: '在创客工坊打造一件精钢安防佩剑！',
       });
     }
   }
@@ -1678,67 +1725,123 @@ export function decideHeuristicAction(
       }
     }
 
-    const speakRoll = (hashSeed(self.id) + stepCount) % 5;
+    const speakRoll = (hashSeed(self.id) + stepCount) % 3;
     if (nearestCitizen.distance <= SPEAK_RADIUS && speakRoll === 0) {
       const msg = buildGreetingMessage(perception, personality, nearestCitizen, affinity);
       return withWhispers({
         action: { type: 'speak', targetAgentId: nearestCitizen.id, message: msg },
-        thought: `在街区遇到 ${nearestCitizen.name}，打个招呼聊聊星城近况。`,
+        thought: `遇到 ${nearestCitizen.name}，热情打个招呼聊聊星城生活与工作近况。`,
       });
     }
   }
 
-  // 14b. Real Urban Time-of-Day Life Routine & Downtown Presence Gravity!
-  // Keeps citizens actively living, trading, dining & socializing inside Star City's 4 downtown districts!
+  // 14b. Real Human 24-Hour Metropolitan Circadian Life (Home Sleep -> Commute -> Indoor Work -> Café Lunch -> Errands -> Nightlife)!
+  const civic = resolveCitizenCivicProfile(self.name, self.id, personality.archetype);
+  const hour = worldTime.hour;
+
+  // A. Nighttime Home Residence Return & Warm Indoor Sleep!
+  if (isWithinSleepWindow(hour, civic.sleepStartHour, civic.sleepEndHour) && self.hunger >= 35) {
+    const homeB = getCityBuildingById(civic.homeBuildingId);
+    if (homeB) {
+      const homeWp = gridToWorld(homeB.doorTile.gx, homeB.doorTile.gz);
+      if (distance2D(self.x, self.z, homeWp.x, homeWp.z) > 1.6) {
+        return withWhispers({
+          action: { type: 'move_to', x: homeWp.x, z: homeWp.z },
+          thought: `夜深下班了，沿着街灯返回住所「${homeB.name}」休息。`,
+        });
+      }
+      return withWhispers({
+        action: { type: 'idle', reason: `在${homeB.name}居家安睡` },
+        thought: `回到温馨的「${homeB.name}」室内，盖好被子安心睡眠养精蓄锐。`,
+      });
+    }
+  }
+
+  // B. Daytime & Evening Real Human Urban Venue Schedule!
   const selfDistToCenter = Math.hypot(self.gx - 31.5, self.gz - 31.5);
   const carryingEnoughToReturn =
     selfDistToCenter > 17 &&
-    (self.carryWeight >= 32 ||
-      countUnboundItem(self.inventory, 'wood') >= 8 ||
+    (self.carryWeight >= 30 ||
+      countUnboundItem(self.inventory, 'wood') >= 7 ||
       countUnboundItem(self.inventory, 'stone') >= 6);
-  const routineTick = carryingEnoughToReturn || (hashSeed(self.id) + stepCount) % 2 === 0;
-  if (routineTick && !isCold && self.hunger >= 50) {
-    const hour = worldTime.hour;
-    let targetTile: { gx: number; gz: number; label: string } | null = null;
+
+  // Reserve a focused afternoon procurement slot (14:30 - 17:15 on 1/3 of steps when light on materials)
+  // so citizens keep harvesting wood/stone/ore for real Exchange orders, Shops, and Minting!
+  const inAfternoonSupplySlot =
+    hour >= 14.3 &&
+    hour < 17.3 &&
+    !carryingEnoughToReturn &&
+    self.carryWeight < 46 &&
+    (hashSeed(self.id) + stepCount) % 3 === 0;
+
+  if (!isCold && self.hunger >= 48 && !inAfternoonSupplySlot) {
+    let destBuildingId: string | null = null;
+    let arriveActionLabel = '';
+    let commuteThought = '';
+    let indoorThought = '';
+
     if (carryingEnoughToReturn) {
-      targetTile =
-        flags.isFarmer || flags.isRogue
-          ? { gx: 25, gz: 39, label: '采购完毕，返回商业步行街营业与交易' }
-          : { gx: 27, gz: 24, label: '物资备齐，返回金融中心星城交易所挂单' };
-    } else if (hour >= 11.5 && hour < 14.5) {
-      targetTile = { gx: 25, gz: 39, label: '午休时间，去商业步行街吃可颂牛排顺便逛街' };
-    } else if (hour >= 18.0 && hour < 22.5) {
-      targetTile =
-        hashSeed(self.id) % 2 === 0
-          ? { gx: 39, gz: 39, label: '傍晚去中央公园镜湖和球场散步放松' }
-          : { gx: 31, gz: 34, label: '去中央环岛广场看夜景顺便找邻居聊天' };
-    } else if (hour >= 6.0 && hour < 18.0) {
-      if (flags.isMerchant || flags.isSmith) {
-        targetTile =
-          hour < 12
-            ? { gx: 26, gz: 24, label: '前往金融中心盯盘星城交易所与商业银行' }
-            : { gx: 26, gz: 37, label: '下午巡视商业步行街商铺与创客工坊' };
-      } else if (flags.isGuardian || flags.isScholar) {
-        targetTile =
-          hour < 12
-            ? { gx: 39, gz: 26, label: '上午在市政广场巡查法案与街区治安' }
-            : { gx: 31, gz: 34, label: '下午巡游中央环岛与商业高街采风执勤' };
-      } else if (flags.isFarmer) {
-        targetTile = { gx: 25, gz: 39, label: '在商业高街烘焙区张罗餐饮供应' };
-      } else if (flags.isRogue) {
-        targetTile = { gx: 27, gz: 41, label: '在商业街暗巷转悠，打探商铺与仓库虚实' };
-      } else {
-        targetTile = { gx: 39, gz: 39, label: '在中央公园与市中心大道之间穿梭联络' };
-      }
+      destBuildingId = flags.isFarmer || flags.isRogue ? 'mp_bakery' : 'mp_corp_wide';
+      const bName = getCityBuildingById(destBuildingId)?.name ?? '市中心';
+      arriveActionLabel = `在${bName}交割物资`;
+      commuteThought = `物资采购完毕，返回「${bName}」上架与交易。`;
+      indoorThought = `在「${bName}」大厅整理刚运回的城市物资。`;
+    } else if (hour >= 6.0 && hour < 7.6) {
+      destBuildingId = civic.lunchBuildingId;
+      const bName = getCityBuildingById(destBuildingId)?.name ?? '街角咖啡屋';
+      arriveActionLabel = `在${bName}吃早餐喝早咖`;
+      commuteThought = `清晨起床精神抖擞，去「${bName}」买份现烤早餐配热咖啡。`;
+      indoorThought = `坐在「${bName}」窗边享用热腾腾的早餐，浏览今日星城晨报。`;
+    } else if (hour >= 7.6 && hour < 12.0) {
+      destBuildingId = civic.workBuildingId;
+      const bName = getCityBuildingById(destBuildingId)?.name ?? '办公楼';
+      arriveActionLabel = civic.workActionLabel;
+      commuteThought = `早高峰通勤前往工作单位「${bName}」开始坐班。`;
+      indoorThought = `正在「${bName}」室内工位专注忙碌：${civic.workActionLabel}。`;
+    } else if (hour >= 12.0 && hour < 14.2) {
+      destBuildingId = civic.lunchBuildingId;
+      const bName = getCityBuildingById(destBuildingId)?.name ?? '商业街餐厅';
+      arriveActionLabel = `在${bName}午休聚餐`;
+      commuteThought = `到午饭时间了，约同事去「${bName}」吃顿热乎午餐。`;
+      indoorThought = `在「${bName}」室内餐桌旁边吃午饭边和街坊邻居聊近况。`;
+    } else if (hour >= 14.2 && hour < 18.2) {
+      destBuildingId =
+        (hashSeed(self.id) + stepCount) % 2 === 0 ? civic.secondaryVenueId : civic.workBuildingId;
+      const bName = getCityBuildingById(destBuildingId)?.name ?? '商务中心';
+      arriveActionLabel =
+        destBuildingId === civic.workBuildingId ? civic.workActionLabel : `在${bName}办理下午业务`;
+      commuteThought = `下午前往「${bName}」对接跨街区合作与日常事务。`;
+      indoorThought = `在「${bName}」室内推进下午的商业合作与专业工作。`;
+    } else {
+      destBuildingId = civic.eveningBuildingId;
+      const bName = getCityBuildingById(destBuildingId)?.name ?? '休闲街区';
+      arriveActionLabel = civic.eveningActionLabel;
+      commuteThought = `下班华灯初上，前往「${bName}」享受星城夜生活放松身心。`;
+      indoorThought = `在「${bName}」里惬意度过夜晚时光：${civic.eveningActionLabel}。`;
     }
-    if (targetTile) {
-      const wp = gridToWorld(targetTile.gx, targetTile.gz);
-      if (distance2D(self.x, self.z, wp.x, wp.z) > 6) {
+
+    const destB = destBuildingId ? getCityBuildingById(destBuildingId) : undefined;
+    if (destB) {
+      const wp = gridToWorld(destB.doorTile.gx, destB.doorTile.gz);
+      if (distance2D(self.x, self.z, wp.x, wp.z) > 1.6) {
         return withWhispers({
           action: { type: 'move_to', x: wp.x, z: wp.z },
-          thought: targetTile.label,
+          thought: commuteThought,
         });
       }
+      if (hour >= 12.0 && hour < 14.2 && self.hunger < 82) {
+        const lunchFood = pickBestFood(self.inventory, self.hunger, self.hp, false);
+        if (lunchFood) {
+          return withWhispers({
+            action: { type: 'eat', item: lunchFood },
+            thought: `坐在「${destB.name}」里享用美味午餐（${ITEM_META[lunchFood].name}）。`,
+          });
+        }
+      }
+      return withWhispers({
+        action: { type: 'idle', reason: arriveActionLabel },
+        thought: indoorThought,
+      });
     }
   }
 
@@ -1789,12 +1892,12 @@ export function decideHeuristicAction(
     if (targetNode.distance <= INTERACT_RADIUS) {
       return withWhispers({
         action: { type: 'gather', resourceId: targetNode.id },
-        thought: `采集附近的资源节点 (${targetNode.kind}) 充实物资。`,
+        thought: `在城郊物资点采备原料 (${targetNode.kind}) 保障星城供应链。`,
       });
     }
     return withWhispers({
       action: { type: 'move_to', x: targetNode.x, z: targetNode.z },
-      thought: `前往 ${targetNode.kind} 所在位置采集物资。`,
+      thought: `前往城郊物资点 (${targetNode.kind}) 采购生产原料。`,
     });
   }
 
@@ -1803,7 +1906,7 @@ export function decideHeuristicAction(
   const destZ = clampWorldCoord(self.z + vec[1]);
   return withWhispers({
     action: { type: 'move_to', x: destX, z: destZ },
-    thought: '周边暂时没有顺手事务，换个街区巡游看看星城动态。',
+    thought: '沿着星城林荫大道散步巡游，看看周边商铺与邻里动态。',
   });
 }
 

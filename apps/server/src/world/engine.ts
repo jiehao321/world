@@ -27,9 +27,11 @@ import {
   createUlidGenerator,
   distance2D,
   getBlueprint,
+  getCityBuildingById,
   gridToWorld,
   isUrbanSolidObstacleTile,
   normalizeNameForUniqueness,
+  resolveCitizenCivicProfile,
   sanitizeWorldText,
   type ActionResult,
   type AgentAction,
@@ -233,11 +235,11 @@ const DEFAULT_APPEARANCE: AgentAppearance = {
 };
 
 const DEFAULT_PERSONALITY: AgentPersonality = {
-  archetype: '开拓者',
-  temperament: '沉着务实，恩怨分明',
+  archetype: '星城新居民',
+  temperament: '沉着务实，重诺守信',
   traits: ['谨慎', '守信'],
-  habits: ['日落前生起篝火'],
-  backstory: '独自踏入荒野，渴望建起属于自己的立足之地。',
+  habits: ['傍晚在商业街与咖啡馆交友'],
+  backstory: '搬入像素星城的新居民，渴望在这座现代都市开启自己的事业与生活。',
   rebelliousness: 0.35,
   thinkIntervalSec: 15,
 };
@@ -368,6 +370,10 @@ export class WorldEngine {
 
     if (loaded) {
       this.hydrateFromLoaded(loaded);
+      if (this.state.config.seedInitialCitizens) {
+        this.ensureUrbanSocialTies();
+        this.flushSafe();
+      }
       this.lastPersistTick = this.state.tick;
     } else {
       this.initializeFreshWorld();
@@ -723,12 +729,14 @@ export class WorldEngine {
       }
     }
 
-    // Place all 8 modern urban citizens directly inside downtown districts & plazas!
+    // Place all 8 modern urban citizens directly at their workplaces/downtown plazas & seed real social ties!
     for (let i = 0; i < seededAgents.length; i += 1) {
       const agent = seededAgents[i]!;
+      const civic = resolveCitizenCivicProfile(agent.name, agent.id, agent.personality.archetype);
+      const workB = getCityBuildingById(civic.workBuildingId);
       const spec = SEED_CITIZENS[i];
-      const targetGx = spec?.homeGx ?? 31;
-      const targetGz = spec?.homeGz ?? 34;
+      const targetGx = workB?.doorTile.gx ?? spec?.homeGx ?? 31;
+      const targetGz = workB?.doorTile.gz ?? spec?.homeGz ?? 34;
       const openTile = findSlotNear(targetGx, targetGz);
       if (!openTile) continue;
       const wp = gridToWorld(openTile.gx, openTile.gz);
@@ -737,7 +745,52 @@ export class WorldEngine {
       agent.targetX = wp.x;
       agent.targetZ = wp.z;
       agent.path = [];
+      agent.insideBuildingId = workB?.id ?? null;
+      agent.currentAction = civic.workActionLabel;
       this.state.dirty.markUpsert('agents', agent.id);
+    }
+
+    this.ensureUrbanSocialTies();
+  }
+
+  /**
+   * Ensures Star City residents begin with authentic interpersonal bonds (colleagues, café friends,
+   * commercial partners, and law-vs-underground rivals) — also seamlessly upgrades existing worlds
+   * whose relationship graph was previously empty!
+   */
+  private ensureUrbanSocialTies(): void {
+    const byName = new Map<string, ServerAgentRecord>();
+    for (const a of this.state.agents.values()) {
+      byName.set(a.name, a);
+    }
+
+    const ties: ReadonlyArray<{
+      a: string;
+      b: string;
+      affinity: number;
+      note: string;
+    }> = [
+      { a: '周明轩', b: '林致远', affinity: 28, note: '金融与城建黄金搭档' },
+      { a: '周明轩', b: '石岩川', affinity: 24, note: '铸币与大宗长期伙伴' },
+      { a: '苏青禾', b: '顾萤火', affinity: 32, note: '商业街下午茶闺蜜' },
+      { a: '林致远', b: '雷震岳', affinity: 22, note: '市政规划与治安同盟' },
+      { a: '顾萤火', b: '陆沉舟', affinity: 18, note: '夜间新闻线索挚友' },
+      { a: '苏青禾', b: '石岩川', affinity: 20, note: '轻食公社创业伙伴' },
+      { a: '雷震岳', b: '陆沉舟', affinity: 20, note: '医护与警务联防战友' },
+      { a: '雷震岳', b: '赤鸦·K', affinity: -28, note: '警署与暗巷老对手' },
+      { a: '周明轩', b: '赤鸦·K', affinity: -18, note: '明暗商圈博弈对手' },
+    ];
+
+    for (const tie of ties) {
+      const agA = byName.get(tie.a);
+      const agB = byName.get(tie.b);
+      if (!agA || !agB) continue;
+      if (!agA.relationships.has(agB.id)) {
+        adjustAgentRelationship(this.state, agA, agB.id, agB.name, tie.affinity, tie.note);
+      }
+      if (!agB.relationships.has(agA.id)) {
+        adjustAgentRelationship(this.state, agB, agA.id, agA.name, tie.affinity, tie.note);
+      }
     }
   }
 
@@ -1035,6 +1088,8 @@ export class WorldEngine {
       reputation: 0,
       wantedKillRewardDays: {},
       dailyTradeRepPairs: {},
+      dailySocialPairs: {},
+      insideBuildingId: null,
 
       skills: createInitialSkills(),
       inventory,
@@ -1046,7 +1101,7 @@ export class WorldEngine {
       equippedTool: null,
       activeTask: null,
       standingOrders: { ...DEFAULT_STANDING_ORDERS, ...(options.standingOrders ?? {}) },
-      currentAction: '初入荒野',
+      currentAction: this.state.config.seedInitialCitizens ? '初入星城' : '初入荒野',
 
       tribeId: null,
       tribeRole: null,
@@ -1543,14 +1598,18 @@ export class WorldEngine {
           message: '目标居民不存在。',
         };
       }
-      if (explicit.status !== 'awake') {
+      if (explicit.status === 'dead' || explicit.status === 'soul') {
         return {
           ok: false,
           code: ERROR_CODES.DEAD_OR_SOUL,
-          message: `${explicit.name} 当前正在休息或离线，暂时无法交谈。`,
+          message: `${explicit.name} 当前正在康复休整，暂时无法交谈。`,
         };
       }
-      if (distance2D(req.x, req.z, explicit.x, explicit.z) > MAX_VISITOR_CHAT_RADIUS) {
+      const isIndoorRoomChat = Boolean(req.buildingId || req.buildingName);
+      if (
+        !isIndoorRoomChat &&
+        distance2D(req.x, req.z, explicit.x, explicit.z) > MAX_VISITOR_CHAT_RADIUS
+      ) {
         return {
           ok: false,
           code: ERROR_CODES.TOO_FAR,
@@ -1602,6 +1661,12 @@ export class WorldEngine {
     }
     target.currentAction = '与访客交谈';
 
+    const cleanBuildingName = req.buildingName
+      ? sanitizeWorldText(req.buildingName, 36)
+      : target.insideBuildingId
+        ? (getCityBuildingById(target.insideBuildingId)?.name ?? undefined)
+        : undefined;
+
     const replyInput = {
       agent: target,
       visitorName: cleanVisitorName,
@@ -1612,6 +1677,8 @@ export class WorldEngine {
       tribeName,
       structuresOwned,
       nearbyAgentNames,
+      ...(req.buildingId ? { buildingId: req.buildingId } : {}),
+      ...(cleanBuildingName ? { buildingName: cleanBuildingName } : {}),
     };
 
     let replySource: 'llm' | 'urban_persona' = 'urban_persona';

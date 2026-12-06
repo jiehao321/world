@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  Briefcase,
   Building2,
   Clock,
   DoorOpen,
   ExternalLink,
   HeartPulse,
+  Home,
   MapPin,
   MessageCircle,
   Scale,
   ScrollText,
+  Send,
+  SlidersHorizontal,
   Sparkles,
   Store,
   Thermometer,
@@ -24,6 +28,8 @@ import {
   STAR_CITY_METRO_STATIONS,
   getBlueprint,
   getCityBuildingById,
+  parseDynamicStructureId,
+  synthesizeLiveStructureBuildingSpec,
   type CityBuildingSpec,
   type CityPulseSnapshot,
   type PublicAgentSummary,
@@ -39,6 +45,14 @@ import {
 import { worldToGridFloat } from '../engine/CityLayout.js';
 import { type WorldState } from '../store/worldStore.js';
 
+export interface IndoorChatExchange {
+  id: string;
+  speaker: string;
+  isSelf: boolean;
+  text: string;
+  gossipHint?: string;
+}
+
 export interface BuildingInteriorModalProps {
   buildingId: string;
   linkedStructureId: string | null;
@@ -48,16 +62,30 @@ export interface BuildingInteriorModalProps {
   visitorName: string;
   onClose: () => void;
   onSelectAgent: (agent: PublicAgentSummary) => void;
+  onSwitchBuilding?: (buildingId: string, linkedStructureId?: string | null) => void;
+  onInspectStructure?: (structureId: string) => void;
   onOpenMarkets: () => void;
   onOpenPulse: () => void;
   onOpenChronicles: () => void;
   onMetroTravel: (gx: number, gz: number, stationName: string) => void;
   onTalkToAgent?: (agent: PublicAgentSummary) => void;
+  onIndoorChat?: (
+    agent: PublicAgentSummary,
+    message: string,
+    buildingId: string,
+    buildingName: string,
+  ) => Promise<{ reply: string; gossipHint?: string } | null>;
   onToast: (message: string) => void;
 }
 
 const ROOM_W = 620;
 const ROOM_H = 264;
+
+function computeOccupantRoomSlot(idx: number, elapsedSec: number): { x: number; y: number } {
+  const slotX = 118 + (idx % 3) * 190 + Math.sin(elapsedSec * 0.7 + idx * 2.1) * 14;
+  const slotY = 160 + Math.floor(idx / 3) * 44;
+  return { x: slotX, y: slotY };
+}
 
 function drawRoomInteriorCanvas(
   ctx: CanvasRenderingContext2D,
@@ -66,6 +94,8 @@ function drawRoomInteriorCanvas(
   occupants: readonly PublicAgentSummary[],
   visitorPos: { x: number; y: number; dir: SpriteDirection; walking: boolean; phase: number },
   visitorName: string,
+  activeChatAgentId: string | null,
+  roomBubbles: ReadonlyMap<string, string>,
   elapsedSec: number,
 ): void {
   const { interior } = spec;
@@ -338,8 +368,39 @@ function drawRoomInteriorCanvas(
     }
     drawDesk(100, 134, 110, 30, '#a16207', '#713f12');
     drawDesk(410, 134, 110, 30, '#a16207', '#713f12');
+  } else if (t === 'cozy_home') {
+    // Cozy Residential Apartment / Villa: woven living-room rug, comfy bed + pillow, bookshelf, sofa & warm lamp!
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.14)';
+    ctx.fillRect(198, 128, 224, 72);
+    ctx.strokeStyle = interior.accentColor;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(198.5, 128.5, 223, 71);
+    // Cozy Bed on left
+    drawDesk(46, 94, 108, 64, '#f8fafc', '#7c5b3e');
+    ctx.fillStyle = interior.accentColor;
+    ctx.fillRect(52, 114, 96, 32);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(58, 98, 34, 12);
+    // Bookshelf + Warm Floor Lamp at center-top
+    drawDesk(238, 84, 144, 26, '#78350f', '#451a03');
+    for (let s = 0; s < 12; s += 1) {
+      ctx.fillStyle = ['#f87171', '#38bdf8', '#facc15', '#4ade80'][s % 4]!;
+      ctx.fillRect(246 + s * 11, 88, 7, 10);
+    }
+    // Sofa & Coffee Table on right
+    drawDesk(452, 104, 116, 34, interior.accentColor, '#475569');
+    drawDesk(472, 150, 76, 24, '#e7c697', '#78350f');
+  } else if (t === 'fitness_club') {
+    // Cardio Treadmills + Rubber Gym Mat + Free-Weight Rack
+    ctx.fillStyle = 'rgba(52, 211, 153, 0.12)';
+    ctx.fillRect(190, 130, 240, 68);
+    for (const tx of [64, 154, 396, 486]) {
+      drawDesk(tx, 96, 68, 42, '#1e293b', '#475569');
+      ctx.fillStyle = '#34d399';
+      ctx.fillRect(tx + 12, 98, 44, 6);
+    }
   } else {
-    // Civic Hall / Police HQ / Hotel / Gym / Cozy Home
+    // Civic Hall / Police HQ / Grand Hotel
     drawDesk(210, 96, 200, 30, '#cbd5e1', '#475569');
     drawDesk(74, 158, 92, 34, interior.accentColor, '#334155');
     drawDesk(454, 158, 92, 34, interior.accentColor, '#334155');
@@ -349,6 +410,7 @@ function drawRoomInteriorCanvas(
   const assets = getSharedPixelAssets();
   const folkSheet = assets.get('char_folk');
   const characters: Array<{
+    id: string;
     x: number;
     y: number;
     label: string;
@@ -356,12 +418,16 @@ function drawRoomInteriorCanvas(
     dir: SpriteDirection;
     frame: 0 | 1 | 2;
     isVisitor: boolean;
+    isChatTarget: boolean;
+    speech?: string;
   }> = [];
 
   occupants.slice(0, 6).forEach((agent, idx) => {
-    const slotX = 118 + (idx % 3) * 190 + Math.sin(elapsedSec * 0.7 + idx * 2.1) * 14;
-    const slotY = 160 + Math.floor(idx / 3) * 44;
+    const { x: slotX, y: slotY } = computeOccupantRoomSlot(idx, elapsedSec);
+    const liveSpeech =
+      roomBubbles.get(agent.id) ?? worldState.speeches.find((s) => s.agentId === agent.id)?.text;
     characters.push({
+      id: agent.id,
       x: slotX,
       y: slotY,
       label: agent.name,
@@ -369,11 +435,15 @@ function drawRoomInteriorCanvas(
       dir: Math.cos(elapsedSec * 0.7 + idx * 2.1) >= 0 ? 'right' : 'left',
       frame: Math.floor(elapsedSec * 4 + idx) % 2 === 0 ? 0 : 2,
       isVisitor: false,
+      isChatTarget: activeChatAgentId === agent.id,
+      ...(liveSpeech ? { speech: liveSpeech } : {}),
     });
   });
 
+  const visitorBubble = roomBubbles.get('__visitor__');
   const walkCycle: readonly (0 | 1 | 2)[] = [0, 1, 2, 1];
   characters.push({
+    id: '__visitor__',
     x: visitorPos.x,
     y: visitorPos.y,
     label: `★ ${visitorName}`,
@@ -381,6 +451,8 @@ function drawRoomInteriorCanvas(
     dir: visitorPos.dir,
     frame: visitorPos.walking ? walkCycle[Math.floor(visitorPos.phase) % 4]! : 1,
     isVisitor: true,
+    isChatTarget: false,
+    ...(visitorBubble ? { speech: visitorBubble } : {}),
   });
 
   characters.sort((a, b) => a.y - b.y);
@@ -390,8 +462,8 @@ function drawRoomInteriorCanvas(
     ctx.ellipse(ch.x, ch.y + 2, 12, 5, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    if (ch.isVisitor) {
-      ctx.strokeStyle = '#facc15';
+    if (ch.isVisitor || ch.isChatTarget) {
+      ctx.strokeStyle = ch.isVisitor ? '#facc15' : '#38bdf8';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.ellipse(ch.x, ch.y + 2, 15, 6.5, 0, 0, Math.PI * 2);
@@ -425,6 +497,23 @@ function drawRoomInteriorCanvas(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(ch.label, Math.round(ch.x), Math.round(ch.y + 14));
+
+    // Render live indoor speech bubble right above speaking character!
+    if (ch.speech) {
+      const clipped = ch.speech.length > 26 ? `${ch.speech.slice(0, 25)}…` : ch.speech;
+      ctx.font = '600 10px "PingFang SC", sans-serif';
+      const bw = Math.min(260, Math.ceil(ctx.measureText(clipped).width) + 14);
+      const bx = Math.max(8, Math.min(ROOM_W - bw - 8, Math.round(ch.x - bw * 0.5)));
+      const by = Math.max(8, Math.round(ch.y - 56));
+      ctx.fillStyle = ch.isVisitor ? 'rgba(254, 249, 195, 0.96)' : 'rgba(248, 250, 252, 0.96)';
+      ctx.fillRect(bx, by, bw, 18);
+      ctx.strokeStyle = ch.isVisitor ? '#eab308' : '#0284c7';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, 17);
+      ctx.fillStyle = '#0f172a';
+      ctx.textAlign = 'center';
+      ctx.fillText(clipped, Math.round(bx + bw * 0.5), Math.round(by + 9.5));
+    }
   }
 
   // Subtle cozy warm interior lighting vignette at dusk/night
@@ -444,24 +533,43 @@ function drawRoomInteriorCanvas(
   }
 }
 
+const INDOOR_QUICK_PROMPTS = [
+  '你好！你平时在这儿做什么工作？',
+  '你家住在哪栋楼呀？',
+  '你在星城和谁关系最好？',
+  '今天城里有什么新鲜八卦？',
+] as const;
+
 export function BuildingInteriorModal({
   buildingId,
   linkedStructureId,
   worldState,
   cityPulse,
-  visitorMode,
   visitorName,
   onClose,
   onSelectAgent,
+  onSwitchBuilding,
+  onInspectStructure,
   onOpenMarkets,
   onOpenPulse,
   onOpenChronicles,
   onMetroTravel,
-  onTalkToAgent,
+  onIndoorChat,
   onToast,
 }: BuildingInteriorModalProps) {
-  const spec = getCityBuildingById(buildingId);
+  const dynStructId = parseDynamicStructureId(buildingId);
+  const spec = useMemo(() => {
+    const staticSpec = getCityBuildingById(buildingId);
+    if (staticSpec) return staticSpec;
+    if (dynStructId) {
+      const st = worldState.structures.get(dynStructId);
+      if (st) return synthesizeLiveStructureBuildingSpec(st);
+    }
+    return undefined;
+  }, [buildingId, dynStructId, worldState.structures]);
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const elapsedRef = useRef(0);
   const visitorRef = useRef<{
     x: number;
     y: number;
@@ -480,10 +588,18 @@ export function BuildingInteriorModal({
     phase: 0,
   });
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [chatTargetId, setChatTargetId] = useState<string | null>(null);
+  const [chatInput, setChatInput] = useState('');
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatHistory, setChatHistory] = useState<IndoorChatExchange[]>([]);
+  const [roomBubbles, setRoomBubbles] = useState<Map<string, string>>(() => new Map());
 
   const linkedStructure: PublicStructureSummary | null = useMemo(() => {
     if (linkedStructureId) {
       return worldState.structures.get(linkedStructureId) ?? null;
+    }
+    if (dynStructId) {
+      return worldState.structures.get(dynStructId) ?? null;
     }
     if (!spec) return null;
     for (const s of worldState.structures.values()) {
@@ -492,21 +608,68 @@ export function BuildingInteriorModal({
       }
     }
     return null;
-  }, [linkedStructureId, spec, worldState.structures]);
+  }, [linkedStructureId, dynStructId, spec, worldState.structures]);
 
-  // Real AI citizens currently inside or visiting right around this venue!
+  // Real AI citizens currently inside (`insideBuildingId === spec.id`) or right outside this venue!
   const occupants = useMemo(() => {
     if (!spec) return [];
     const gridSize = worldState.terrain?.gridSize ?? 64;
     const result: PublicAgentSummary[] = [];
     for (const a of worldState.agents.values()) {
+      if (a.insideBuildingId === spec.id) {
+        result.push(a);
+        continue;
+      }
       const { gx, gz } = worldToGridFloat(a.x, a.z, gridSize);
-      if (Math.hypot(gx - spec.gx, gz - spec.gz) <= 6.2) {
+      if (Math.hypot(gx - spec.gx, gz - spec.gz) <= 5.2) {
         result.push(a);
       }
     }
+    result.sort((a, b) => {
+      const aIn = a.insideBuildingId === spec.id ? 1 : 0;
+      const bIn = b.insideBuildingId === spec.id ? 1 : 0;
+      return bIn - aIn;
+    });
     return result;
   }, [spec, worldState.agents, worldState.terrain?.gridSize]);
+
+  // Registered Residents (for homes/apartments) & Permanent Staff (for workplaces/landmarks)!
+  const registeredAffiliates = useMemo(() => {
+    if (!spec) return { residents: [] as PublicAgentSummary[], staff: [] as PublicAgentSummary[] };
+    const residents: PublicAgentSummary[] = [];
+    const staff: PublicAgentSummary[] = [];
+    for (const a of worldState.agents.values()) {
+      if (
+        a.homeBuildingId === spec.id ||
+        (dynStructId && linkedStructure?.ownerId === a.id && spec.category === 'residence')
+      ) {
+        residents.push(a);
+      }
+      if (
+        a.workBuildingId === spec.id ||
+        (dynStructId && linkedStructure?.ownerId === a.id && spec.category !== 'residence')
+      ) {
+        staff.push(a);
+      }
+    }
+    return { residents, staff };
+  }, [spec, worldState.agents, dynStructId, linkedStructure]);
+
+  // Auto-select first occupant for quick indoor chat when entering a populated room
+  useEffect(() => {
+    if (occupants.length > 0) {
+      setChatTargetId((prev) =>
+        prev && occupants.some((o) => o.id === prev) ? prev : occupants[0]!.id,
+      );
+    } else {
+      setChatTargetId(null);
+    }
+  }, [buildingId, occupants]);
+
+  const activeChatAgent = useMemo(
+    () => (chatTargetId ? (worldState.agents.get(chatTargetId) ?? null) : null),
+    [chatTargetId, worldState.agents],
+  );
 
   // Shop listings relevant to dining/commerce venues
   const relevantShopListings = useMemo(() => {
@@ -541,6 +704,7 @@ export function BuildingInteriorModal({
       const dt = Math.min(0.06, Math.max(0.001, (nowMs - lastMs) / 1000));
       lastMs = nowMs;
       elapsed += dt;
+      elapsedRef.current = elapsed;
 
       const v = visitorRef.current;
       const dx = v.destX - v.x;
@@ -561,13 +725,23 @@ export function BuildingInteriorModal({
       const canvas = canvasRef.current;
       const ctx = canvas?.getContext('2d');
       if (ctx) {
-        drawRoomInteriorCanvas(ctx, spec, worldState, occupants, v, visitorName, elapsed);
+        drawRoomInteriorCanvas(
+          ctx,
+          spec,
+          worldState,
+          occupants,
+          v,
+          visitorName,
+          chatTargetId,
+          roomBubbles,
+          elapsed,
+        );
       }
     };
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [spec, worldState, occupants, visitorName]);
+  }, [spec, worldState, occupants, visitorName, chatTargetId, roomBubbles]);
 
   if (!spec) return null;
 
@@ -577,10 +751,67 @@ export function BuildingInteriorModal({
   const recentMarketTicks = worldState.marketTicks.slice(-6).reverse();
   const linkedBp = linkedStructure ? getBlueprint(linkedStructure.blueprint) : null;
 
+  const submitIndoorChat = async (
+    rawMsg: string,
+    targetOverride?: PublicAgentSummary,
+  ): Promise<void> => {
+    const target = targetOverride ?? activeChatAgent;
+    const trimmed = rawMsg.trim();
+    if (!target || !trimmed || chatBusy || !onIndoorChat) return;
+    setChatInput('');
+    setChatBusy(true);
+    setChatHistory((prev) => [
+      ...prev.slice(-6),
+      { id: `u_${Date.now()}`, speaker: visitorName || '星城访客', isSelf: true, text: trimmed },
+    ]);
+    setRoomBubbles((prev) => {
+      const next = new Map(prev);
+      next.set('__visitor__', trimmed);
+      return next;
+    });
+
+    try {
+      const out = await onIndoorChat(target, trimmed, spec.id, spec.name);
+      if (out) {
+        setChatHistory((prev) => [
+          ...prev.slice(-6),
+          {
+            id: `a_${Date.now()}`,
+            speaker: target.name,
+            isSelf: false,
+            text: out.reply,
+            ...(out.gossipHint ? { gossipHint: out.gossipHint } : {}),
+          },
+        ]);
+        setRoomBubbles((prev) => {
+          const next = new Map(prev);
+          next.set(target.id, out.reply);
+          return next;
+        });
+      }
+    } finally {
+      setChatBusy(false);
+    }
+  };
+
   const handleRoomClick = (e: React.MouseEvent<HTMLCanvasElement>): void => {
     const rect = e.currentTarget.getBoundingClientRect();
     const rx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * ROOM_W;
     const ry = ((e.clientY - rect.top) / Math.max(1, rect.height)) * ROOM_H;
+
+    // Check if the player clicked directly on one of the indoor AI citizens!
+    const visibleOcc = occupants.slice(0, 6);
+    for (let i = 0; i < visibleOcc.length; i += 1) {
+      const slot = computeOccupantRoomSlot(i, elapsedRef.current);
+      if (Math.abs(rx - slot.x) <= 24 && ry >= slot.y - 38 && ry <= slot.y + 18) {
+        const picked = visibleOcc[i]!;
+        setChatTargetId(picked.id);
+        visitorRef.current.destX = Math.max(36, Math.min(ROOM_W - 36, slot.x));
+        visitorRef.current.destY = Math.max(122, Math.min(ROOM_H - 28, slot.y + 28));
+        return;
+      }
+    }
+
     visitorRef.current.destX = Math.max(32, Math.min(ROOM_W - 32, rx));
     visitorRef.current.destY = Math.max(118, Math.min(ROOM_H - 28, ry));
   };
@@ -617,6 +848,20 @@ export function BuildingInteriorModal({
           </div>
 
           <div style={{ display: 'flex', gap: 6 }}>
+            {linkedStructure && onInspectStructure && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  onClose();
+                  onInspectStructure(linkedStructure.id);
+                }}
+                title="查看该建筑底层权属、锁具与主人设施控制"
+              >
+                <SlidersHorizontal size={12} />
+                <span>设施详情</span>
+              </button>
+            )}
             <button type="button" className="btn btn-sm" onClick={onClose}>
               <DoorOpen size={13} />
               <span>走出大门</span>
@@ -676,6 +921,86 @@ export function BuildingInteriorModal({
               <div className="interior-feedback-banner">
                 <Sparkles size={13} color="#fde047" />
                 <span>{actionMessage}</span>
+              </div>
+            )}
+
+            {/* REGISTERED HOUSEHOLD / STAFF DIRECTORY (True Urban Society Identity!) */}
+            {(registeredAffiliates.residents.length > 0 ||
+              registeredAffiliates.staff.length > 0) && (
+              <div className="section-card">
+                <div className="section-title">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    {spec.category === 'residence' ? (
+                      <>
+                        <Home size={13} color="#fbbf24" /> 房产登记住户名录
+                      </>
+                    ) : (
+                      <>
+                        <Briefcase size={13} color="#38bdf8" /> 机构常驻主理人与职员
+                      </>
+                    )}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {(spec.category === 'residence'
+                    ? registeredAffiliates.residents
+                    : registeredAffiliates.staff
+                  ).map((person) => {
+                    const isHere = person.insideBuildingId === spec.id;
+                    const curB = person.insideBuildingId
+                      ? getCityBuildingById(person.insideBuildingId)
+                      : undefined;
+                    return (
+                      <div key={person.id} className="interior-occupant-card">
+                        <img
+                          src={getAgentPortraitUrl(person.name, person.id)}
+                          alt={person.name}
+                          className="roster-avatar"
+                        />
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <strong style={{ fontSize: 12 }}>{person.name}</strong>
+                            <span className={`badge ${isHere ? 'badge-emerald' : 'badge-muted'}`}>
+                              {isHere ? '当前在内' : curB ? `在${curB.name}` : '外出街区中'}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
+                            {person.occupation ?? '星城居民'} ·{' '}
+                            {person.currentAction || '日常活动中'}
+                          </div>
+                        </div>
+                        {isHere ? (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() => setChatTargetId(person.id)}
+                          >
+                            <MessageCircle size={11} /> 搭话
+                          </button>
+                        ) : curB && onSwitchBuilding ? (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => onSwitchBuilding(curB.id, null)}
+                          >
+                            <MapPin size={11} /> 去找TA
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => {
+                              onClose();
+                              onSelectAgent(person);
+                            }}
+                          >
+                            定位
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
@@ -905,9 +1230,9 @@ export function BuildingInteriorModal({
             )}
           </div>
 
-          {/* Right Column: Live Citizens Inside / Nearby */}
+          {/* Right Column: Live Citizens Inside + Direct In-Room Conversation! */}
           <div className="interior-side-col">
-            <div className="section-card" style={{ height: '100%' }}>
+            <div className="section-card">
               <div className="section-title">
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                   <Users size={13} color="#38bdf8" /> 室内与门前居民 ({occupants.length})
@@ -915,58 +1240,149 @@ export function BuildingInteriorModal({
               </div>
               {occupants.length === 0 ? (
                 <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.55 }}>
-                  眼下店内静悄悄的，居民们正在周边街区忙碌。点击左侧互动按钮或搭乘地铁去其他街区逛逛吧！
+                  眼下屋内暂时没人——居民们正按各自作息在工作单位、餐厅咖啡馆或家中忙碌。可点击左侧「去找TA」或去隔壁热亮窗户的建筑串门！
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-                  {occupants.map((agent) => (
-                    <div key={agent.id} className="interior-occupant-card">
-                      <img
-                        src={getAgentPortraitUrl(agent.name, agent.id)}
-                        alt={agent.name}
-                        className="roster-avatar"
-                      />
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontSize: 12, fontWeight: 700 }}>{agent.name}</div>
-                        <div
-                          style={{
-                            fontSize: 10.5,
-                            color: 'var(--text-muted)',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {agent.currentAction || '漫步星城'}
+                  {occupants.map((agent) => {
+                    const isStrictlyIndoors = agent.insideBuildingId === spec.id;
+                    const isChatSel = activeChatAgent?.id === agent.id;
+                    return (
+                      <div
+                        key={agent.id}
+                        className="interior-occupant-card"
+                        style={
+                          isChatSel
+                            ? { borderColor: '#38bdf8', background: 'rgba(14, 34, 54, 0.92)' }
+                            : undefined
+                        }
+                      >
+                        <img
+                          src={getAgentPortraitUrl(agent.name, agent.id)}
+                          alt={agent.name}
+                          className="roster-avatar"
+                        />
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                            <strong style={{ fontSize: 12 }}>{agent.name}</strong>
+                            <span
+                              className={`badge ${isStrictlyIndoors ? 'badge-emerald' : 'badge-muted'}`}
+                            >
+                              {isStrictlyIndoors ? '室内' : '门前'}
+                            </span>
+                          </div>
+                          <div
+                            style={{
+                              fontSize: 10.5,
+                              color: 'var(--text-muted)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {agent.occupation ? `${agent.occupation} · ` : ''}
+                            {agent.currentAction || '漫步星城'}
+                          </div>
                         </div>
-                      </div>
-                      <div style={{ display: 'flex', gap: 4 }}>
-                        {visitorMode && onTalkToAgent && (
+                        <div style={{ display: 'flex', gap: 4 }}>
                           <button
                             type="button"
-                            className="btn btn-primary btn-sm"
-                            onClick={() => onTalkToAgent(agent)}
-                            title="与该居民交谈"
+                            className={`btn btn-sm ${isChatSel ? 'btn-primary' : ''}`}
+                            onClick={() => setChatTargetId(agent.id)}
+                            title="直接在室内与该居民面对面聊天"
                           >
                             <MessageCircle size={11} />
+                            <span>聊天</span>
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => {
-                            onClose();
-                            onSelectAgent(agent);
-                          }}
-                        >
-                          查看
-                        </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => {
+                              onClose();
+                              onSelectAgent(agent);
+                            }}
+                          >
+                            档案
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
+
+            {/* Direct Face-to-Face In-Room Conversation Box! */}
+            {activeChatAgent && onIndoorChat && (
+              <div className="section-card interior-chat-card" aria-label="室内面对面交谈">
+                <div className="section-title">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <MessageCircle size={13} color="#fde047" /> 与「{activeChatAgent.name}
+                    」室内面对面交谈
+                  </span>
+                </div>
+
+                <div className="interior-quick-chips">
+                  {INDOOR_QUICK_PROMPTS.map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      className="interior-quick-chip"
+                      disabled={chatBusy}
+                      onClick={() => void submitIndoorChat(q, activeChatAgent)}
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+
+                {chatHistory.length > 0 && (
+                  <div className="interior-chat-log">
+                    {chatHistory.slice(-3).map((item) => (
+                      <div
+                        key={item.id}
+                        className={`interior-chat-line ${item.isSelf ? 'self' : 'ai'}`}
+                      >
+                        <strong>{item.speaker}：</strong>
+                        <span>{item.text}</span>
+                        {item.gossipHint && (
+                          <div className="interior-chat-gossip">
+                            <Sparkles size={10} color="#facc15" /> {item.gossipHint}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                  <input
+                    type="text"
+                    className="text-input"
+                    maxLength={100}
+                    placeholder={`对 ${activeChatAgent.name} 说点什么...`}
+                    value={chatInput}
+                    disabled={chatBusy}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void submitIndoorChat(chatInput, activeChatAgent);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={chatBusy || chatInput.trim().length === 0}
+                    onClick={() => void submitIndoorChat(chatInput, activeChatAgent)}
+                  >
+                    <Send size={12} />
+                    <span>{chatBusy ? '对话中' : '发送'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
