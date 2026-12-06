@@ -30,18 +30,18 @@ import {
   getCityBuildingById,
   parseDynamicStructureId,
   synthesizeLiveStructureBuildingSpec,
-  type CityBuildingSpec,
   type CityPulseSnapshot,
   type PublicAgentSummary,
   type PublicStructureSummary,
 } from '@world/shared';
+import { getAgentPortraitUrl, type SpriteDirection } from '../engine/PixelAssetStore.js';
 import {
-  getAgentPortraitUrl,
-  getFolkSpriteRect,
-  getSharedPixelAssets,
-  hashAgentToFolkIndex,
-  type SpriteDirection,
-} from '../engine/PixelAssetStore.js';
+  INDOOR_STAGE_H,
+  INDOOR_STAGE_W,
+  clampIndoorWalkTarget,
+  computeOccupantIndoorSlot,
+  renderHd2dBuildingInterior,
+} from '../engine/InteriorRenderer.js';
 import { worldToGridFloat } from '../engine/CityLayout.js';
 import { type WorldState } from '../store/worldStore.js';
 
@@ -78,460 +78,8 @@ export interface BuildingInteriorModalProps {
   onToast: (message: string) => void;
 }
 
-const ROOM_W = 620;
-const ROOM_H = 264;
-
-function computeOccupantRoomSlot(idx: number, elapsedSec: number): { x: number; y: number } {
-  const slotX = 118 + (idx % 3) * 190 + Math.sin(elapsedSec * 0.7 + idx * 2.1) * 14;
-  const slotY = 160 + Math.floor(idx / 3) * 44;
-  return { x: slotX, y: slotY };
-}
-
-function drawRoomInteriorCanvas(
-  ctx: CanvasRenderingContext2D,
-  spec: CityBuildingSpec,
-  worldState: WorldState,
-  occupants: readonly PublicAgentSummary[],
-  visitorPos: { x: number; y: number; dir: SpriteDirection; walking: boolean; phase: number },
-  visitorName: string,
-  activeChatAgentId: string | null,
-  roomBubbles: ReadonlyMap<string, string>,
-  elapsedSec: number,
-): void {
-  const { interior } = spec;
-  const phase = worldState.worldTime.phase;
-  const isNight = phase === 'night' || phase === 'dusk';
-
-  ctx.imageSmoothingEnabled = false;
-  ctx.clearRect(0, 0, ROOM_W, ROOM_H);
-
-  // 1. Cutaway Back Wall & Architectural Wainscoting
-  ctx.fillStyle = interior.wallColor;
-  ctx.fillRect(0, 0, ROOM_W, 74);
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
-  ctx.fillRect(0, 62, ROOM_W, 12);
-  ctx.fillStyle = interior.accentColor;
-  ctx.globalAlpha = 0.42;
-  ctx.fillRect(0, 60, ROOM_W, 2);
-  ctx.globalAlpha = 1;
-
-  // Live Weather/Time Windows along the back wall (flanking left & right cleanly, skipped for dark cinema & underground metro)
-  const skyColor =
-    phase === 'night'
-      ? '#0f1d38'
-      : phase === 'dusk'
-        ? '#9d4c67'
-        : phase === 'dawn'
-          ? '#d98a5f'
-          : '#69b5e6';
-  if (interior.theme !== 'neon_cinema' && interior.theme !== 'metro_platform') {
-    for (const wx of [40, 500]) {
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(wx - 3, 13, 86, 40);
-      ctx.fillStyle = skyColor;
-      ctx.fillRect(wx, 16, 80, 34);
-      if (isNight) {
-        ctx.fillStyle = '#fde047';
-        ctx.fillRect(wx + 12, 24, 3, 3);
-        ctx.fillRect(wx + 56, 20, 2, 2);
-        ctx.fillRect(wx + 38, 30, 2, 2);
-      } else {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
-        ctx.fillRect(wx + 10, 22, 22, 6);
-        ctx.fillRect(wx + 48, 28, 18, 5);
-      }
-      // Window mullions
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
-      ctx.fillRect(wx + 39, 16, 2, 34);
-      ctx.fillRect(wx, 32, 80, 2);
-    }
-  } else if (interior.theme === 'metro_platform') {
-    // Sleek backlit subway station line strip along the tiled back wall
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(140, 20, 340, 28);
-    ctx.fillStyle = '#38bdf8';
-    ctx.fillRect(144, 24, 332, 4);
-    ctx.fillStyle = '#facc15';
-    ctx.fillRect(144, 42, 332, 3);
-    ctx.font = '700 10px "PingFang SC", sans-serif';
-    ctx.fillStyle = '#f8fafc';
-    ctx.textAlign = 'center';
-    ctx.fillText('STAR CITY METRO · 1号线 环城快线', 310, 38);
-  }
-
-  // 2. Checkered / Tiled Floor
-  const tile = 26;
-  for (let y = 74; y < ROOM_H; y += tile) {
-    for (let x = 0; x < ROOM_W; x += tile) {
-      const alt = ((x / tile + (y - 74) / tile) | 0) % 2 === 0;
-      ctx.fillStyle = alt ? interior.floorColor : interior.floorAccent;
-      ctx.fillRect(x, y, tile, tile);
-    }
-  }
-  // Subtle wall shadow cast on floor
-  ctx.fillStyle = 'rgba(9, 15, 26, 0.25)';
-  ctx.fillRect(0, 74, ROOM_W, 10);
-
-  // Side walls cutaway border
-  ctx.fillStyle = '#0e1624';
-  ctx.fillRect(0, 0, 12, ROOM_H);
-  ctx.fillRect(ROOM_W - 12, 0, 12, ROOM_H);
-  ctx.fillRect(0, ROOM_H - 10, 260, 10);
-  ctx.fillRect(360, ROOM_H - 10, ROOM_W - 360, 10);
-
-  // Welcoming Doorway Welcome Mat at bottom center (260..360)
-  ctx.fillStyle = interior.accentColor;
-  ctx.globalAlpha = 0.26;
-  ctx.fillRect(268, ROOM_H - 22, 84, 16);
-  ctx.globalAlpha = 1;
-  ctx.strokeStyle = interior.accentColor;
-  ctx.lineWidth = 1.5;
-  ctx.strokeRect(268.5, ROOM_H - 21.5, 83, 15);
-  ctx.font = '700 9px "PingFang SC", sans-serif';
-  ctx.fillStyle = '#fef08a';
-  ctx.textAlign = 'center';
-  ctx.fillText('▲ 入口大门', 310, ROOM_H - 11);
-
-  // 3. Theme-Specific 2.5D Pixel Furniture & Props!
-  const drawDesk = (
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    topCol: string,
-    frontCol: string,
-  ) => {
-    ctx.fillStyle = 'rgba(0,0,0,0.28)';
-    ctx.fillRect(x + 3, y + h - 2, w, 6);
-    ctx.fillStyle = topCol;
-    ctx.fillRect(x, y, w, h - 10);
-    ctx.fillStyle = frontCol;
-    ctx.fillRect(x, y + h - 10, w, 10);
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.6)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
-  };
-
-  const t = interior.theme;
-  if (t === 'marble_bank') {
-    // Brass vault door centered on back wall + marble teller counters
-    ctx.fillStyle = '#475569';
-    ctx.fillRect(284, 12, 52, 58);
-    ctx.strokeStyle = '#facc15';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(310, 41, 14, 0, Math.PI * 2);
-    ctx.stroke();
-    drawDesk(60, 102, 180, 32, '#e7dfd0', '#8d7a63');
-    drawDesk(380, 102, 180, 32, '#e7dfd0', '#8d7a63');
-    // Brass teller cages
-    ctx.fillStyle = '#facc15';
-    for (let gx = 76; gx <= 220; gx += 32) ctx.fillRect(gx, 92, 4, 14);
-    for (let gx = 396; gx <= 540; gx += 32) ctx.fillRect(gx, 92, 4, 14);
-  } else if (t === 'trading_floor') {
-    // Giant glowing live stock ticker screen on back wall + dual trading desks
-    ctx.fillStyle = '#09111e';
-    ctx.fillRect(140, 12, 340, 48);
-    ctx.strokeStyle = '#38bdf8';
-    ctx.strokeRect(140.5, 12.5, 339, 47);
-    const pulse = Math.sin(elapsedSec * 2.5);
-    for (let i = 0; i < 16; i += 1) {
-      const barH = 8 + Math.round((Math.sin(elapsedSec * 1.8 + i * 0.7) + 1) * 12);
-      ctx.fillStyle = i % 3 === 0 ? '#f87171' : '#34d399';
-      ctx.fillRect(156 + i * 19, 52 - barH, 10, barH);
-    }
-    ctx.fillStyle = pulse > 0 ? '#fde047' : '#38bdf8';
-    ctx.fillRect(150, 18, 6, 6);
-    drawDesk(68, 114, 160, 28, '#334155', '#1e293b');
-    drawDesk(392, 114, 160, 28, '#334155', '#1e293b');
-  } else if (t === 'hospital_ward' || t === 'pharmacy_shop') {
-    // Crisp hospital beds + green medical cross + triage counter
-    ctx.fillStyle = '#10b981';
-    ctx.fillRect(304, 16, 12, 36);
-    ctx.fillRect(292, 28, 36, 12);
-    drawDesk(226, 98, 168, 28, '#f8fafc', '#94a3b8');
-    if (t === 'hospital_ward') {
-      for (const bx of [54, 480]) {
-        drawDesk(bx, 114, 86, 48, '#f1f5f9', '#64748b');
-        ctx.fillStyle = '#38bdf8';
-        ctx.fillRect(bx + 6, 126, 74, 24);
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(bx + 10, 118, 22, 10);
-      }
-    } else {
-      for (const sx of [46, 434]) {
-        drawDesk(sx, 106, 140, 26, '#ecfeff', '#0e7490');
-        ctx.fillStyle = '#22d3ee';
-        ctx.fillRect(sx + 10, 110, 120, 6);
-      }
-    }
-  } else if (t === 'metro_platform') {
-    // Underground railway track pit at top + animated passing pixel subway train!
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(12, 74, ROOM_W - 24, 58);
-    ctx.fillStyle = '#64748b';
-    ctx.fillRect(12, 92, ROOM_W - 24, 3);
-    ctx.fillRect(12, 114, ROOM_W - 24, 3);
-    // Animated sleek Star City blue-gold metro car!
-    const trainX = ((elapsedSec * 90) % (ROOM_W + 320)) - 260;
-    ctx.fillStyle = '#0284c7';
-    ctx.fillRect(Math.round(trainX), 82, 220, 38);
-    ctx.fillStyle = '#facc15';
-    ctx.fillRect(Math.round(trainX), 112, 220, 4);
-    for (let wx = 16; wx < 200; wx += 36) {
-      ctx.fillStyle = '#e0f2fe';
-      ctx.fillRect(Math.round(trainX + wx), 89, 24, 15);
-    }
-    // Yellow tactile safety line along platform edge
-    ctx.fillStyle = '#facc15';
-    ctx.fillRect(12, 134, ROOM_W - 24, 6);
-    // Ticket turnstiles near bottom
-    for (const gx of [110, 150, 440, 480]) {
-      drawDesk(gx, 198, 24, 22, '#cbd5e1', '#475569');
-    }
-  } else if (t === 'neon_cinema') {
-    // Wide glowing cinema screen + rows of crimson velvet seats!
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(100, 10, 420, 56);
-    const filmGrad = ctx.createLinearGradient(108, 14, 512, 62);
-    filmGrad.addColorStop(0, '#38bdf8');
-    filmGrad.addColorStop(0.5, '#f472b6');
-    filmGrad.addColorStop(1, '#facc15');
-    ctx.fillStyle = filmGrad;
-    ctx.globalAlpha = 0.72 + Math.sin(elapsedSec * 3) * 0.12;
-    ctx.fillRect(108, 14, 404, 48);
-    ctx.globalAlpha = 1;
-    for (const ry of [112, 152]) {
-      for (let sx = 96; sx <= 496; sx += 44) {
-        if (sx >= 260 && sx <= 330) continue; // center aisle
-        drawDesk(sx, ry, 30, 22, '#be123c', '#881337');
-      }
-    }
-  } else if (t === 'jazz_bar') {
-    // Spotlight jazz stage + mahogany bar counter with glowing amber bottles
-    ctx.fillStyle = '#4c1d24';
-    ctx.fillRect(46, 86, 150, 62);
-    ctx.fillStyle = 'rgba(253, 224, 71, 0.18)';
-    ctx.beginPath();
-    ctx.arc(120, 114, 44, 0, Math.PI * 2);
-    ctx.fill();
-    drawDesk(340, 96, 220, 32, '#78350f', '#451a03');
-    for (let bx = 356; bx <= 536; bx += 22) {
-      ctx.fillStyle = bx % 44 === 0 ? '#f59e0b' : '#fb7185';
-      ctx.fillRect(bx, 86, 6, 12);
-    }
-  } else if (t === 'cozy_cafe' || t === 'dept_mall') {
-    drawDesk(180, 94, 260, 30, '#e7c697', '#7c4d2b');
-    // Rising pixel coffee steam!
-    const steamY = Math.round(Math.sin(elapsedSec * 4) * 3);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
-    ctx.fillRect(224, 82 + steamY, 3, 6);
-    ctx.fillRect(232, 78 - steamY, 3, 6);
-    for (const [tx, ty] of [
-      [88, 152],
-      [476, 152],
-      [120, 200],
-      [444, 200],
-    ] as const) {
-      drawDesk(tx, ty, 54, 28, '#fef3c7', '#92400e');
-    }
-  } else if (t === 'bookstore_lib' || t === 'press_newsroom') {
-    for (const bx of [54, 174, 344, 464]) {
-      drawDesk(bx, 88, 96, 30, '#78350f', '#451a03');
-      for (let s = 0; s < 10; s += 1) {
-        ctx.fillStyle = ['#ef4444', '#38bdf8', '#facc15', '#34d399', '#c084fc'][s % 5]!;
-        ctx.fillRect(bx + 6 + s * 8, 92, 6, 10);
-      }
-    }
-    drawDesk(220, 154, 180, 30, '#b45309', '#78350f');
-  } else if (t === 'conservatory') {
-    for (const [fx, fy] of [
-      [64, 104],
-      [446, 104],
-      [64, 178],
-      [446, 178],
-    ] as const) {
-      drawDesk(fx, fy, 110, 36, '#15803d', '#78350f');
-      for (let d = 0; d < 6; d += 1) {
-        ctx.fillStyle = d % 2 === 0 ? '#f472b6' : '#fef08a';
-        ctx.fillRect(fx + 12 + d * 16, fy + 8 + (d % 2) * 8, 6, 6);
-      }
-    }
-  } else if (t === 'waterfront_lounge') {
-    // Shimmering East Canal water right outside top terrace railing!
-    ctx.fillStyle = '#1e6e9b';
-    ctx.fillRect(12, 10, ROOM_W - 24, 58);
-    for (let i = 0; i < 12; i += 1) {
-      const wave = Math.sin(elapsedSec * 2.2 + i) * 8;
-      ctx.fillStyle = 'rgba(186, 230, 253, 0.45)';
-      ctx.fillRect(Math.round(36 + i * 48 + wave), 28 + (i % 3) * 12, 18, 2);
-    }
-    drawDesk(100, 134, 110, 30, '#a16207', '#713f12');
-    drawDesk(410, 134, 110, 30, '#a16207', '#713f12');
-  } else if (t === 'cozy_home') {
-    // Cozy Residential Apartment / Villa: woven living-room rug, comfy bed + pillow, bookshelf, sofa & warm lamp!
-    ctx.fillStyle = 'rgba(251, 191, 36, 0.14)';
-    ctx.fillRect(198, 128, 224, 72);
-    ctx.strokeStyle = interior.accentColor;
-    ctx.lineWidth = 1;
-    ctx.strokeRect(198.5, 128.5, 223, 71);
-    // Cozy Bed on left
-    drawDesk(46, 94, 108, 64, '#f8fafc', '#7c5b3e');
-    ctx.fillStyle = interior.accentColor;
-    ctx.fillRect(52, 114, 96, 32);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(58, 98, 34, 12);
-    // Bookshelf + Warm Floor Lamp at center-top
-    drawDesk(238, 84, 144, 26, '#78350f', '#451a03');
-    for (let s = 0; s < 12; s += 1) {
-      ctx.fillStyle = ['#f87171', '#38bdf8', '#facc15', '#4ade80'][s % 4]!;
-      ctx.fillRect(246 + s * 11, 88, 7, 10);
-    }
-    // Sofa & Coffee Table on right
-    drawDesk(452, 104, 116, 34, interior.accentColor, '#475569');
-    drawDesk(472, 150, 76, 24, '#e7c697', '#78350f');
-  } else if (t === 'fitness_club') {
-    // Cardio Treadmills + Rubber Gym Mat + Free-Weight Rack
-    ctx.fillStyle = 'rgba(52, 211, 153, 0.12)';
-    ctx.fillRect(190, 130, 240, 68);
-    for (const tx of [64, 154, 396, 486]) {
-      drawDesk(tx, 96, 68, 42, '#1e293b', '#475569');
-      ctx.fillStyle = '#34d399';
-      ctx.fillRect(tx + 12, 98, 44, 6);
-    }
-  } else {
-    // Civic Hall / Police HQ / Grand Hotel
-    drawDesk(210, 96, 200, 30, '#cbd5e1', '#475569');
-    drawDesk(74, 158, 92, 34, interior.accentColor, '#334155');
-    drawDesk(454, 158, 92, 34, interior.accentColor, '#334155');
-  }
-
-  // 4. Render Real Live Citizens Inside + Visitor Avatar using `folk_32x32.png`!
-  const assets = getSharedPixelAssets();
-  const folkSheet = assets.get('char_folk');
-  const characters: Array<{
-    id: string;
-    x: number;
-    y: number;
-    label: string;
-    folkIdx: number;
-    dir: SpriteDirection;
-    frame: 0 | 1 | 2;
-    isVisitor: boolean;
-    isChatTarget: boolean;
-    speech?: string;
-  }> = [];
-
-  occupants.slice(0, 6).forEach((agent, idx) => {
-    const { x: slotX, y: slotY } = computeOccupantRoomSlot(idx, elapsedSec);
-    const liveSpeech =
-      roomBubbles.get(agent.id) ?? worldState.speeches.find((s) => s.agentId === agent.id)?.text;
-    characters.push({
-      id: agent.id,
-      x: slotX,
-      y: slotY,
-      label: agent.name,
-      folkIdx: hashAgentToFolkIndex(agent.id),
-      dir: Math.cos(elapsedSec * 0.7 + idx * 2.1) >= 0 ? 'right' : 'left',
-      frame: Math.floor(elapsedSec * 4 + idx) % 2 === 0 ? 0 : 2,
-      isVisitor: false,
-      isChatTarget: activeChatAgentId === agent.id,
-      ...(liveSpeech ? { speech: liveSpeech } : {}),
-    });
-  });
-
-  const visitorBubble = roomBubbles.get('__visitor__');
-  const walkCycle: readonly (0 | 1 | 2)[] = [0, 1, 2, 1];
-  characters.push({
-    id: '__visitor__',
-    x: visitorPos.x,
-    y: visitorPos.y,
-    label: `★ ${visitorName}`,
-    folkIdx: 6,
-    dir: visitorPos.dir,
-    frame: visitorPos.walking ? walkCycle[Math.floor(visitorPos.phase) % 4]! : 1,
-    isVisitor: true,
-    isChatTarget: false,
-    ...(visitorBubble ? { speech: visitorBubble } : {}),
-  });
-
-  characters.sort((a, b) => a.y - b.y);
-  for (const ch of characters) {
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.36)';
-    ctx.beginPath();
-    ctx.ellipse(ch.x, ch.y + 2, 12, 5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    if (ch.isVisitor || ch.isChatTarget) {
-      ctx.strokeStyle = ch.isVisitor ? '#facc15' : '#38bdf8';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.ellipse(ch.x, ch.y + 2, 15, 6.5, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    if (folkSheet) {
-      const rect = getFolkSpriteRect(ch.folkIdx, ch.dir, ch.frame);
-      ctx.drawImage(
-        folkSheet,
-        rect.sx,
-        rect.sy,
-        rect.sw,
-        rect.sh,
-        Math.round(ch.x - 20),
-        Math.round(ch.y - 36),
-        40,
-        40,
-      );
-    }
-
-    ctx.font = '700 10px "PingFang SC", sans-serif';
-    const tw = Math.ceil(ctx.measureText(ch.label).width);
-    const pw = tw + 10;
-    ctx.fillStyle = ch.isVisitor ? 'rgba(30, 27, 16, 0.92)' : 'rgba(15, 23, 42, 0.88)';
-    ctx.fillRect(Math.round(ch.x - pw * 0.5), Math.round(ch.y + 6), pw, 15);
-    ctx.strokeStyle = ch.isVisitor ? '#facc15' : '#38bdf8';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(Math.round(ch.x - pw * 0.5) + 0.5, Math.round(ch.y + 6.5), pw - 1, 14);
-    ctx.fillStyle = ch.isVisitor ? '#fef08a' : '#f8fafc';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(ch.label, Math.round(ch.x), Math.round(ch.y + 14));
-
-    // Render live indoor speech bubble right above speaking character!
-    if (ch.speech) {
-      const clipped = ch.speech.length > 26 ? `${ch.speech.slice(0, 25)}…` : ch.speech;
-      ctx.font = '600 10px "PingFang SC", sans-serif';
-      const bw = Math.min(260, Math.ceil(ctx.measureText(clipped).width) + 14);
-      const bx = Math.max(8, Math.min(ROOM_W - bw - 8, Math.round(ch.x - bw * 0.5)));
-      const by = Math.max(8, Math.round(ch.y - 56));
-      ctx.fillStyle = ch.isVisitor ? 'rgba(254, 249, 195, 0.96)' : 'rgba(248, 250, 252, 0.96)';
-      ctx.fillRect(bx, by, bw, 18);
-      ctx.strokeStyle = ch.isVisitor ? '#eab308' : '#0284c7';
-      ctx.lineWidth = 1.2;
-      ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, 17);
-      ctx.fillStyle = '#0f172a';
-      ctx.textAlign = 'center';
-      ctx.fillText(clipped, Math.round(bx + bw * 0.5), Math.round(by + 9.5));
-    }
-  }
-
-  // Subtle cozy warm interior lighting vignette at dusk/night
-  if (isNight) {
-    const grad = ctx.createRadialGradient(
-      ROOM_W * 0.5,
-      ROOM_H * 0.45,
-      40,
-      ROOM_W * 0.5,
-      ROOM_H * 0.45,
-      ROOM_W * 0.56,
-    );
-    grad.addColorStop(0, 'rgba(253, 224, 71, 0.08)');
-    grad.addColorStop(1, 'rgba(9, 15, 28, 0.32)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, ROOM_W, ROOM_H);
-  }
-}
+const ROOM_W = INDOOR_STAGE_W;
+const ROOM_H = INDOOR_STAGE_H;
 
 const INDOOR_QUICK_PROMPTS = [
   '你好！你平时在这儿做什么工作？',
@@ -579,14 +127,23 @@ export function BuildingInteriorModal({
     walking: boolean;
     phase: number;
   }>({
-    x: 310,
-    y: 222,
-    destX: 310,
-    destY: 222,
+    x: 360,
+    y: 296,
+    destX: 360,
+    destY: 296,
     dir: 'up',
     walking: false,
     phase: 0,
   });
+
+  useEffect(() => {
+    visitorRef.current.x = 360;
+    visitorRef.current.y = 296;
+    visitorRef.current.destX = 360;
+    visitorRef.current.destY = 296;
+    visitorRef.current.dir = 'up';
+    visitorRef.current.walking = false;
+  }, [buildingId]);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [chatTargetId, setChatTargetId] = useState<string | null>(null);
   const [chatInput, setChatInput] = useState('');
@@ -725,17 +282,18 @@ export function BuildingInteriorModal({
       const canvas = canvasRef.current;
       const ctx = canvas?.getContext('2d');
       if (ctx) {
-        drawRoomInteriorCanvas(
+        renderHd2dBuildingInterior({
           ctx,
           spec,
-          worldState,
+          phase: worldState.worldTime.phase,
           occupants,
-          v,
+          speeches: worldState.speeches,
+          visitorPos: v,
           visitorName,
-          chatTargetId,
+          activeChatAgentId: chatTargetId,
           roomBubbles,
-          elapsed,
-        );
+          elapsedSec: elapsed,
+        });
       }
     };
 
@@ -802,18 +360,20 @@ export function BuildingInteriorModal({
     // Check if the player clicked directly on one of the indoor AI citizens!
     const visibleOcc = occupants.slice(0, 6);
     for (let i = 0; i < visibleOcc.length; i += 1) {
-      const slot = computeOccupantRoomSlot(i, elapsedRef.current);
-      if (Math.abs(rx - slot.x) <= 24 && ry >= slot.y - 38 && ry <= slot.y + 18) {
+      const slot = computeOccupantIndoorSlot(spec, i, elapsedRef.current);
+      if (Math.abs(rx - slot.x) <= 26 && ry >= slot.y - 42 && ry <= slot.y + 18) {
         const picked = visibleOcc[i]!;
         setChatTargetId(picked.id);
-        visitorRef.current.destX = Math.max(36, Math.min(ROOM_W - 36, slot.x));
-        visitorRef.current.destY = Math.max(122, Math.min(ROOM_H - 28, slot.y + 28));
+        const clamped = clampIndoorWalkTarget(spec, slot.x, slot.y + 28);
+        visitorRef.current.destX = clamped.x;
+        visitorRef.current.destY = clamped.y;
         return;
       }
     }
 
-    visitorRef.current.destX = Math.max(32, Math.min(ROOM_W - 32, rx));
-    visitorRef.current.destY = Math.max(118, Math.min(ROOM_H - 28, ry));
+    const clamped = clampIndoorWalkTarget(spec, rx, ry);
+    visitorRef.current.destX = clamped.x;
+    visitorRef.current.destY = clamped.y;
   };
 
   return (
