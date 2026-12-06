@@ -349,6 +349,12 @@ export function executeShopBuy(
 
   const owner = state.agents.get(shop.ownerId);
   if (owner) {
+    if ((buyer.dailySocialPairs[owner.id] ?? 0) !== ctx.worldTime.day) {
+      buyer.dailySocialPairs[owner.id] = ctx.worldTime.day;
+      owner.dailySocialPairs[buyer.id] = ctx.worldTime.day;
+      ctx.adjustRelationship(buyer, owner.id, owner.name, 3, '光顾街区商铺常客');
+      ctx.adjustRelationship(owner, buyer.id, buyer.name, 3, '商铺优质回头客');
+    }
     ctx.pushEvent(
       owner,
       {

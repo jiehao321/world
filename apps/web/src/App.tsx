@@ -587,6 +587,9 @@ export function App() {
         onOwnerDetailPolled={handleOwnerDetailPolled}
         onAgentDeleted={handleAgentDeleted}
         onOpenMarkets={() => setActiveModal('markets')}
+        onEnterBuilding={(bId, structId) => {
+          setActiveInterior({ buildingId: bId, linkedStructureId: structId ?? null });
+        }}
         onToast={showToast}
       />
 
@@ -641,6 +644,15 @@ export function App() {
           visitorName={visitorName}
           onClose={() => setActiveInterior(null)}
           onSelectAgent={handleSpectateAgent}
+          onSwitchBuilding={(nextBuildingId, nextStructId) => {
+            setActiveInterior({
+              buildingId: nextBuildingId,
+              linkedStructureId: nextStructId ?? null,
+            });
+          }}
+          onInspectStructure={(structureId) => {
+            setSelectedEntity({ kind: 'structure', id: structureId });
+          }}
           onOpenMarkets={() => {
             setActiveInterior(null);
             setActiveModal('markets');
@@ -658,10 +670,40 @@ export function App() {
             sceneRef.current?.teleportToStationTile(gx, gz);
             showToast(`🚇 已搭乘星城环线地铁抵达「${stationName}」！`);
           }}
-          onTalkToAgent={(agent) => {
-            setActiveInterior(null);
-            setSelectedEntity({ kind: 'agent', id: agent.id });
-            void handleSendVisitorChat('你好！刚走进店里就遇到你了，今天在忙什么？', agent.id);
+          onIndoorChat={async (agent, message, bId, bName) => {
+            const cleanName = visitorName.trim() || '星城访客';
+            try {
+              const res = await sendVisitorChat({
+                visitorName: cleanName,
+                x: agent.x,
+                z: agent.z,
+                message,
+                targetAgentId: agent.id,
+                buildingId: bId,
+                buildingName: bName,
+              });
+              sceneRef.current?.pushTemporaryAgentSpeech(res.targetAgentId, res.reply, 7.5);
+              setVisitorContacts((prev) => upsertVisitorContact(prev, res));
+              setVisitorLogs((prev) => [
+                ...prev.slice(-10),
+                { id: `self_${Date.now()}`, speaker: cleanName, isSelf: true, text: message },
+                {
+                  id: `ai_${Date.now() + 1}`,
+                  speaker: res.targetAgentName,
+                  archetype: res.targetArchetype,
+                  isSelf: false,
+                  text: res.reply,
+                  ...(res.gossipHint ? { gossipHint: res.gossipHint } : {}),
+                },
+              ]);
+              return {
+                reply: res.reply,
+                ...(res.gossipHint ? { gossipHint: res.gossipHint } : {}),
+              };
+            } catch (err: unknown) {
+              showToast(err instanceof Error ? err.message : '与居民对话失败，请稍后重试');
+              return null;
+            }
           }}
           onToast={showToast}
         />

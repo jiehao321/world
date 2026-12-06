@@ -194,6 +194,8 @@ export interface ServerAgentRecord {
   reputation: number;
   wantedKillRewardDays: Record<string, number>;
   dailyTradeRepPairs: Record<string, number>;
+  dailySocialPairs: Record<string, number>;
+  insideBuildingId: string | null;
 
   skills: AgentSkills;
   inventory: InventorySlot[];

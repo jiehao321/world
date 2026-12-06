@@ -186,7 +186,26 @@ describe('Star City Urban Metropolis — P0 Economy/Clinic, P1 Civic Pulse & Vis
     expect(JSON.stringify(banker.inventory)).toBe(beforeInvJson);
     expect(JSON.stringify(engine.getMetrics().silver)).toBe(beforeMetricsJson);
 
-    // Out-of-range chat rejected cleanly with TOO_FAR
+    // Indoor face-to-face chat (`buildingId` & `buildingName`) works from any observer camera coord
+    const indoorResp = await fetch(`${baseUrl}/api/v1/visitor/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        visitorName: '阿杰',
+        x: -60,
+        z: -60,
+        message: '你平时住哪？在哪上班？',
+        targetAgentId: banker.id,
+        buildingId: 'mp_grand_bank',
+        buildingName: '星城中央银行',
+      }),
+    });
+    expect(indoorResp.status).toBe(200);
+    const indoorChat = (await indoorResp.json()) as { ok: boolean; reply: string };
+    expect(indoorChat.ok).toBe(true);
+    expect(indoorChat.reply).toContain('星城中央银行');
+
+    // Out-of-range street chat (without buildingId) still rejected cleanly with TOO_FAR
     const farResp = await fetch(`${baseUrl}/api/v1/visitor/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -247,8 +266,10 @@ describe('Star City Urban Metropolis — P0 Economy/Clinic, P1 Civic Pulse & Vis
     }
     expect(badResources).toBe(0);
 
-    // Simulate 3 full game days (3 * 240s = 720s = 7200 ticks at 10 Hz) and verify ZERO wall-clipping!
+    // Simulate 3 full game days (3 * 240s = 720s = 7200 ticks at 10 Hz) and verify ZERO wall-clipping + real indoor & social life!
     let wallClipSamples = 0;
+    let indoorSamples = 0;
+    const visitedBuildings = new Set<string>();
     const totalTicks = DAY_DURATION_SECONDS * 3 * 10;
     const stepSize = 20; // 2s engine step per brain cycle
     for (let t = 0; t < totalTicks; t += stepSize) {
@@ -260,10 +281,16 @@ describe('Star City Urban Metropolis — P0 Economy/Clinic, P1 Civic Pulse & Vis
         if (isUrbanSolidObstacleTile(g.gx, g.gz)) {
           wallClipSamples += 1;
         }
+        if (a.insideBuildingId) {
+          indoorSamples += 1;
+          visitedBuildings.add(a.insideBuildingId);
+        }
       }
     }
     runner.stop();
     expect(wallClipSamples).toBe(0);
+    expect(indoorSamples).toBeGreaterThan(200);
+    expect(visitedBuildings.size).toBeGreaterThanOrEqual(8);
 
     const pulse = engine.getCityPulse();
     const conservation = engine.assertMonetaryConservation();
@@ -290,9 +317,10 @@ describe('Star City Urban Metropolis — P0 Economy/Clinic, P1 Civic Pulse & Vis
     // P0 Downtown Presence invariant: citizens actively operate in Star City core districts
     expect(pulse.economyStats.downtownPresencePct).toBeGreaterThanOrEqual(50);
 
-    // P0 Real Urban Economy invariant: live exchange volume matched + real contracts formed
+    // P0 Real Urban Economy & Living Human Society invariant: live exchange volume, contracts & rich social ties!
     expect(pulse.economyStats.marketVolumeSilver).toBeGreaterThan(0);
     expect(engine.state.contracts.size).toBeGreaterThanOrEqual(1);
+    expect(pulse.relations.length).toBeGreaterThanOrEqual(6);
 
     // P0 Clean Modern Urban Chronicles: zero residual wilderness phrases
     const chronicleDump = engine.state.recentChronicles
